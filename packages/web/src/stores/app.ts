@@ -2,6 +2,7 @@ import { t } from "@/i18n";
 import { latestNewSessionDraft } from "@/lib/drafts";
 import { FOLDERLESS, targetOf } from "@/lib/folderless";
 import { useSidePanel } from "@/stores/side-panel";
+import { useUsers } from "@/stores/users";
 /**
  * App store. Holds UI-facing state only; session state comes from the shared SessionMirror,
  * which owns ordering, gap detection and resync. Nothing here does IO except through AgentClient.
@@ -539,6 +540,7 @@ export const useApp = create<AppState>((set, get) => ({
 					refreshActiveModelScope();
 				}
 				if (event.type === "projects_changed") void get().refreshProjects();
+				if (event.type === "users_changed") void useUsers.getState().refresh(c);
 				if (event.type === "session_requested" && get().activeSessionId === event.fromSessionId)
 					void activatePath(event.sessionPath, undefined, event.fromSessionId).catch((e) =>
 						toast.error(errorMessage(e)),
@@ -563,6 +565,8 @@ export const useApp = create<AppState>((set, get) => ({
 						notifications = notificationService(c, connection, get, () =>
 							toast.error(t("systemNotifications.unavailable")),
 						);
+					if (connection.capabilities.includes("users")) void useUsers.getState().refresh(c);
+					else useUsers.getState().clear();
 					void get().refreshSessions();
 					void get().refreshModels();
 					refreshActiveModelScope();

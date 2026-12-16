@@ -1,6 +1,8 @@
 /**
  * argonium serve            run the gateway (default)
- * argonium pair [name]      print a one-time code that pairs a new device
+ * argonium pair [name]      print a one-time code that pairs a new device of the owner's
+ * argonium invite <person>  print a one-time code that adds a person (--admin, or --project <folder> ...)
+ * argonium users            list the people on this gateway
  * argonium devices          list paired devices
  * argonium revoke <id>      revoke a device
  *
@@ -26,10 +28,23 @@ if (command === "serve") {
 		WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
 	});
 	try {
-		if (command === "pair") {
+		if (command === "users") {
+			const { users } = await client.request("users.list", {});
+			for (const user of users) {
+				const role = user.admin
+					? "administrator"
+					: `works in: ${user.projects.join(", ") || "nothing yet (view only)"}`;
+				console.log(`${user.id.padEnd(12)}  ${user.name.padEnd(20)}  ${role}`);
+			}
+		} else if (command === "pair" || (command === "invite" && args[0] && !args[0].startsWith("--"))) {
+			const projects = args.flatMap((arg, index) => (arg === "--project" && args[index + 1] ? [args[index + 1]!] : []));
 			const { code, linkCode, expiresAt } = await client.request(
 				"devices.createPairing",
-				args[0] ? { name: args[0] } : {},
+				command === "invite"
+					? { newUser: { name: args[0]!, admin: args.includes("--admin"), projects } }
+					: args[0]
+						? { name: args[0] }
+						: {},
 			);
 			const minutes = Math.round((expiresAt - Date.now()) / 60000);
 			console.log(`\nPairing code: ${code}   (one use, expires in ${minutes} min)\n`);
@@ -59,7 +74,9 @@ if (command === "serve") {
 			await client.request("devices.revoke", { deviceId: args[0] });
 			console.log(`Revoked ${args[0]}.`);
 		} else {
-			console.log("Usage: argonium [serve | pair [name] | devices | revoke <id>]");
+			console.log(
+				"Usage: argonium [serve | pair [name] | invite <person> [--admin] [--project <folder>]... | users | devices | revoke <id>]",
+			);
 			process.exitCode = 2;
 		}
 	} catch (error) {

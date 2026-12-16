@@ -35,9 +35,7 @@ const PI_TUI_ONLY = new Set([
 ]);
 
 export type BuiltinMatch =
-	| { kind: "argon"; name: string; argument: string }
-	| { kind: "unsupported"; name: string }
-	| undefined;
+	{ kind: "argon"; name: string; argument: string } | { kind: "unsupported"; name: string } | undefined;
 
 export function matchBuiltin(text: string, extensionCommands: ReadonlySet<string>): BuiltinMatch {
 	const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());

@@ -28,6 +28,7 @@ import {
 	projectSession,
 	queuedSubmissionIds,
 	sleepingTaskIds,
+	USER_ENTRY,
 } from "./project.ts";
 import { RequestError } from "./server.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
@@ -187,8 +188,8 @@ export class SessionRegistry {
 		for (const id of Object.keys(this.engine.sessions())) await this.open(id).catch(() => undefined);
 	}
 
-	async create(cwd: string): Promise<LoadedSession> {
-		const { id } = await this.engine.createSession(cwd);
+	async create(cwd: string, createdBy?: string): Promise<LoadedSession> {
+		const { id } = await this.engine.createSession(cwd, createdBy);
 		this.sessionsChanged();
 		return this.open(id);
 	}
@@ -249,6 +250,7 @@ export class SessionRegistry {
 				...(session && session.state.pendingInteractions.length > 0 ? { awaitingInput: true } : {}),
 				...(record.archived ? { archived: true } : {}),
 				...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
+				...(record.createdBy === undefined ? {} : { createdBy: record.createdBy }),
 			});
 		}
 		return summaries.sort((a, b) => b.modifiedAt - a.modifiedAt);
@@ -263,7 +265,14 @@ export class SessionRegistry {
 		return record;
 	}
 
-	async prompt(id: string, clientMessageId: string, text: string, steer: boolean, images: readonly ImageData[] = []) {
+	async prompt(
+		id: string,
+		clientMessageId: string,
+		text: string,
+		steer: boolean,
+		images: readonly ImageData[] = [],
+		author?: string,
+	) {
 		const session = await this.open(id);
 		const busy = session.running;
 		const content =
@@ -275,7 +284,14 @@ export class SessionRegistry {
 					];
 		// `requestId` makes the submission exactly-once: a resend finds the first one.
 		await session.conversation.submit(
-			{ type: "input", content, requestId: clientMessageId, ...(steer ? { whenBusy: "steer" as const } : {}) },
+			{
+				type: "input",
+				content,
+				requestId: clientMessageId,
+				...(steer ? { whenBusy: "steer" as const } : {}),
+				// Who wrote it travels with the entry itself, so it holds through forks, rewinds and restarts.
+				...(author ? { entry: { kind: USER_ENTRY, data: { author } } } : {}),
+			},
 			context,
 		);
 		await this.update(id, (record) => {
@@ -293,7 +309,7 @@ export class SessionRegistry {
 	}
 
 	/** Replace a user message: the session goes back to just before it and runs `text` from there. */
-	async editMessage(id: string, itemId: string, text: string, clientMessageId: string) {
+	async editMessage(id: string, itemId: string, text: string, clientMessageId: string, author?: string) {
 		const session = await this.open(id);
 		const item = session.state.items.find((candidate) => candidate.id === itemId);
 		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
@@ -305,7 +321,7 @@ export class SessionRegistry {
 		const conversation = await this.engine.conversation(id);
 		if (!conversation) throw new SessionNotFound(id);
 		await session.rebind(conversation, record);
-		return this.prompt(id, clientMessageId, text, false);
+		return this.prompt(id, clientMessageId, text, false, [], author);
 	}
 
 	/** Show the previous or next version of an edited user message, with what followed it. */

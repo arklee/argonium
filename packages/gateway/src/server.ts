@@ -25,7 +25,7 @@ import {
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type GatewayConfig, log } from "./config.ts";
-import { AttemptLimiter, type DeviceStore } from "./devices.ts";
+import { AttemptLimiter, type DeviceStore, OWNER_ID } from "./devices.ts";
 
 export interface ClientConnection {
 	readonly id: string;
@@ -34,6 +34,8 @@ export interface ClientConnection {
 	readonly attached: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
 	readonly deviceId?: string;
+	/** The person behind this connection; the gateway's own token is the owner. */
+	readonly userId: string;
 	readonly via: "direct" | "relay";
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
@@ -230,6 +232,7 @@ export function createGatewayServer(options: {
 					name: String(frame.clientName ?? "client"),
 					attached: new Set(),
 					...(device ? { deviceId: device.id } : {}),
+					userId: device ? devices.userOf(device) : OWNER_ID,
 					via: transport.via,
 					send: (pushed) => sendFrame(transport, pushed),
 					onClose: (listener) => void closeListeners.push(listener),
@@ -242,6 +245,7 @@ export function createGatewayServer(options: {
 					environment: options.environment,
 					instanceId,
 					capabilities: options.capabilities,
+					user: { id: client.userId },
 				});
 				return;
 			}
@@ -275,6 +279,11 @@ export function createGatewayServer(options: {
 			for (const listener of closeListeners.splice(0)) listener();
 		});
 	}
+
+	devices.users.onChanged(() => {
+		for (const transport of clients.keys())
+			sendFrame(transport, { kind: "global_event", event: { type: "users_changed" } });
+	});
 
 	devices.onRevoked((deviceId) => {
 		for (const [transport, client] of clients) {

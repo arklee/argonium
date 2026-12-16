@@ -25,6 +25,7 @@ import {
 	SlidersHorizontal,
 	Store,
 	Trash2,
+	Users,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -45,6 +46,7 @@ import { ImageGenSettingsGroup } from "@/components/settings/ImageGenSettingsGro
 import { SettingsJsonEditor } from "@/components/settings/ModelsJsonEditor";
 import { NotificationSettingsGroup } from "@/components/settings/NotificationSettingsGroup";
 import { OverlaySettingsGroup } from "@/components/settings/OverlaySettingsGroup";
+import { PeopleSection } from "@/components/settings/PeopleSection";
 import { PluginsSection, usePluginUpdateCount } from "@/components/settings/PluginsSection";
 import { PresetsSection } from "@/components/settings/PresetsSection";
 import { Choice, Group, Loading, Row, ScopeSwitch } from "@/components/settings/parts";
@@ -91,6 +93,7 @@ type FixedSectionId =
 	| "extensions"
 	| "resources"
 	| "archived"
+	| "people"
 	| "devices"
 	| "about";
 /** `requires`: shown only when the backend advertises this capability (a gateway without the feature has no page). */
@@ -110,6 +113,7 @@ const FIXED_SECTIONS: {
 	{ id: "extensions", order: 70, icon: Puzzle, component: ExtensionsSection, requires: "extensions" },
 	{ id: "resources", order: 80, icon: FolderTree, component: ResourcesSection, requires: "resources" },
 	{ id: "archived", order: 90, icon: Archive, component: ArchivedSection },
+	{ id: "people", order: 94, icon: Users, component: PeopleSection, requires: "users" },
 	{ id: "devices", order: 95, icon: MonitorSmartphone, component: DevicesSection },
 	{ id: "about", order: 100, icon: Info, component: AboutSection },
 ];

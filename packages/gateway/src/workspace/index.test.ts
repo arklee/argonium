@@ -46,6 +46,7 @@ function connect() {
 	const client: ClientConnection = {
 		id: "test",
 		name: "test",
+		userId: "owner",
 		attached: new Set(),
 		via: "direct",
 		send: (frame) => void frames.push(frame),

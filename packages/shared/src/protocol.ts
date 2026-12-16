@@ -132,6 +132,8 @@ export type Capability =
 	| "network.proxy"
 	| "projects.trust"
 	| "devices"
+	/** People with devices of their own, administrators, and per-project access (users.*, `author`, `createdBy`). */
+	| "users"
 	| "packages.manage"
 	| "packages.search"
 	| "heartbeat"
@@ -368,6 +370,8 @@ export interface SessionSummary {
 	pinnedAt?: number;
 	/** The session works in its own backend-made directory, not a project (decisions D53). */
 	folderless?: true;
+	/** Id of the person who started it (capability "users"). */
+	createdBy?: string;
 }
 
 export type SessionStatus = "idle" | "running";
@@ -2222,6 +2226,8 @@ export type GlobalEvent =
 	| { type: "packages_changed" }
 	| { type: "resources_changed" }
 	| { type: "sessions_changed" }
+	/** People were added, renamed, removed, or what they may do changed (re-query users.list). */
+	| { type: "users_changed" }
 	| { type: "session_unloaded"; sessionId: string }
 	| { type: "projects_changed" }
 	/** An mcp.json or the MCP defaults changed (re-read with mcp.config.get / settings.get). */
@@ -3322,7 +3328,11 @@ export interface Methods {
 	"devices.list": { params: Record<string, never>; result: { devices: DeviceInfo[] } };
 	/** A one-time code a new device trades for its token at `POST /pair`. */
 	"devices.createPairing": {
-		params: { name?: string };
+		/**
+		 * Whose the new device will be: `userId` someone already here (default: the caller), `newUser` a person made
+		 * when the code is used. Only an administrator may pair for anyone but themselves.
+		 */
+		params: { name?: string; userId?: string; newUser?: { name: string; admin?: boolean; projects?: string[] } };
 		result: {
 			/** Short, to type. Works on a direct connection only. */
 			code: string;
@@ -3335,6 +3345,14 @@ export interface Methods {
 	};
 	/** Revoking closes the device's connections; its token stops working at once. */
 	"devices.revoke": { params: { deviceId: string }; result: Record<string, never> };
+	/** The people who use this gateway (capability "users"). */
+	"users.list": { params: Record<string, never>; result: { users: UserInfo[] } };
+	/** Administrators, or anyone for themselves. */
+	"users.rename": { params: { userId: string; name: string }; result: Record<string, never> };
+	/** Administrators only. `projects` replaces the list of folders the person works in. */
+	"users.update": { params: { userId: string; admin?: boolean; projects?: string[] }; result: Record<string, never> };
+	/** Administrators only. Revokes every device of theirs; the owner cannot be removed. */
+	"users.remove": { params: { userId: string }; result: Record<string, never> };
 	"interactions.respond": {
 		params: { sessionId: string; interactionId: string; response: InteractionResponse };
 		result: { accepted: boolean };
@@ -3346,9 +3364,30 @@ export interface Methods {
 	};
 }
 
+export interface UserInfo {
+	id: string;
+	name: string;
+	createdAt: number;
+	deviceCount: number;
+	/** Has a connection open right now. */
+	online?: boolean;
+	/** True for the person asking. */
+	current?: boolean;
+	/** The gateway's own account: always an administrator, cannot be removed. */
+	owner?: boolean;
+	/** The owner has not been given a name yet: a client signed in as them should ask for one (users.rename). */
+	needsSetup?: boolean;
+	/** May do everything. Anyone else works in `projects` and can only look at the rest. */
+	admin?: boolean;
+	/** Project folders this person works in (sessions and files under them). */
+	projects: string[];
+}
+
 export interface DeviceInfo {
 	id: string;
 	name: string;
+	/** Whose device it is (capability "users"). */
+	userId?: string;
 	createdAt: number;
 	lastSeenAt?: number;
 	/** True for the device asking. */
@@ -3378,6 +3417,8 @@ export type ErrorCode =
 	| "protocol_mismatch"
 	| "bad_request"
 	| "not_found"
+	/** The caller is known but may not do this (capability "users"): not an administrator, or not in the project. */
+	| "forbidden"
 	| "conflict"
 	| "internal"
 	| "disconnected"
@@ -3432,6 +3473,8 @@ export type ServerFrame =
 			instanceId?: string;
 			/** Absent on older backends: none. Unknown entries are ignored. */
 			capabilities?: string[];
+			/** The person this connection signed in as (capability "users"); details come from users.list. */
+			user?: { id: string };
 	  }
 	| { kind: "pong"; nonce: string }
 	| { kind: "response"; id: string; ok: true; result: unknown }

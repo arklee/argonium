@@ -39,7 +39,8 @@ export interface TunnelHello {
 /** The key a device's secret stands for. The gateway stores this, never the secret. */
 export const deviceKeyOf = (secret: string): string => bytesToHex(sha256(utf8ToBytes(`argonium-device:${secret}`)));
 export const pairingKeyOf = (code: string): string => bytesToHex(sha256(utf8ToBytes(`argonium-pairing:${code}`)));
-export const pairingIdOf = (code: string): string => bytesToHex(sha256(utf8ToBytes(`argonium-pairing-id:${code}`))).slice(0, 16);
+export const pairingIdOf = (code: string): string =>
+	bytesToHex(sha256(utf8ToBytes(`argonium-pairing-id:${code}`))).slice(0, 16);
 
 /** `dev_<id>.<secret>` -> its parts. */
 export function parseDeviceToken(token: string): { id: string; secret: string } | undefined {
@@ -86,16 +87,28 @@ export class TunnelCipher {
 	}
 }
 
-function derive(shared: Uint8Array, pskHex: string, helloText: string, replyText: string, side: "client" | "gateway"): TunnelCipher {
+function derive(
+	shared: Uint8Array,
+	pskHex: string,
+	helloText: string,
+	replyText: string,
+	side: "client" | "gateway",
+): TunnelCipher {
 	const salt = sha256(utf8ToBytes(`${helloText}\n${replyText}`));
 	const okm = hkdf(sha256, concatBytes(shared, hexToBytes(pskHex)), salt, utf8ToBytes("argonium-tunnel-v1"), 64);
 	const clientToGateway = okm.slice(0, 32);
 	const gatewayToClient = okm.slice(32);
-	return side === "client" ? new TunnelCipher(clientToGateway, gatewayToClient) : new TunnelCipher(gatewayToClient, clientToGateway);
+	return side === "client"
+		? new TunnelCipher(clientToGateway, gatewayToClient)
+		: new TunnelCipher(gatewayToClient, clientToGateway);
 }
 
 /** Client side: make the first frame; `finish` turns the gateway's reply into the cipher. */
-export function startTunnel(kind: TunnelHello["kind"], id: string, pskHex: string): { helloText: string; finish(replyText: string): TunnelCipher } {
+export function startTunnel(
+	kind: TunnelHello["kind"],
+	id: string,
+	pskHex: string,
+): { helloText: string; finish(replyText: string): TunnelCipher } {
 	const secret = x25519.utils.randomSecretKey();
 	const hello: TunnelHello = { v: TUNNEL_VERSION, kind, id, e: toBase64(x25519.getPublicKey(secret)) };
 	const helloText = JSON.stringify(hello);
@@ -103,7 +116,8 @@ export function startTunnel(kind: TunnelHello["kind"], id: string, pskHex: strin
 		helloText,
 		finish(replyText) {
 			const reply = JSON.parse(replyText) as { v?: number; e?: string; error?: string };
-			if (reply.error || reply.v !== TUNNEL_VERSION || typeof reply.e !== "string") throw new Error(reply.error ?? "The gateway refused the tunnel.");
+			if (reply.error || reply.v !== TUNNEL_VERSION || typeof reply.e !== "string")
+				throw new Error(reply.error ?? "The gateway refused the tunnel.");
 			return derive(x25519.getSharedSecret(secret, fromBase64(reply.e)), pskHex, helloText, replyText, "client");
 		},
 	};
@@ -120,7 +134,12 @@ export function answerTunnel(
 	} catch {
 		return { error: "bad hello" };
 	}
-	if (hello.v !== TUNNEL_VERSION || (hello.kind !== "device" && hello.kind !== "pair") || typeof hello.id !== "string" || typeof hello.e !== "string") {
+	if (
+		hello.v !== TUNNEL_VERSION ||
+		(hello.kind !== "device" && hello.kind !== "pair") ||
+		typeof hello.id !== "string" ||
+		typeof hello.e !== "string"
+	) {
 		return { error: "unsupported tunnel version" };
 	}
 	const psk = pskFor(hello);
@@ -128,7 +147,11 @@ export function answerTunnel(
 	const secret = x25519.utils.randomSecretKey();
 	const replyText = JSON.stringify({ v: TUNNEL_VERSION, e: toBase64(x25519.getPublicKey(secret)) });
 	try {
-		return { hello, replyText, cipher: derive(x25519.getSharedSecret(secret, fromBase64(hello.e)), psk, helloText, replyText, "gateway") };
+		return {
+			hello,
+			replyText,
+			cipher: derive(x25519.getSharedSecret(secret, fromBase64(hello.e)), psk, helloText, replyText, "gateway"),
+		};
 	} catch {
 		return { error: "bad key" };
 	}
@@ -138,7 +161,8 @@ export function answerTunnel(
 
 /** `relay:wss://host/c/<gatewayId>`: a gateway reached through a relay. */
 export const isRelayUrl = (url: string) => url.startsWith("relay:");
-export const relayUrlOf = (relay: string, gatewayId: string) => `relay:${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/c/${gatewayId}`;
+export const relayUrlOf = (relay: string, gatewayId: string) =>
+	`relay:${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/c/${gatewayId}`;
 
 type SocketLike = Pick<WebSocket, "send" | "close" | "readyState"> & {
 	onopen: ((event: unknown) => void) | null;
@@ -151,7 +175,12 @@ type SocketLike = Pick<WebSocket, "send" | "close" | "readyState"> & {
  * A WebSocket implementation for `WebSocketAgentClient` that speaks through a relay: it opens only once the tunnel
  * is established, and from then on `send` / `onmessage` carry plaintext while the wire carries sealed frames.
  */
-export function relaySocket(kind: TunnelHello["kind"], id: string, pskHex: string, Underlying: typeof WebSocket = globalThis.WebSocket): typeof WebSocket {
+export function relaySocket(
+	kind: TunnelHello["kind"],
+	id: string,
+	pskHex: string,
+	Underlying: typeof WebSocket = globalThis.WebSocket,
+): typeof WebSocket {
 	class RelaySocket {
 		static readonly CONNECTING = 0;
 		static readonly OPEN = 1;
@@ -197,7 +226,13 @@ export function relaySocket(kind: TunnelHello["kind"], id: string, pskHex: strin
 						this.onmessage?.({ data: this.cipher!.open(data) });
 					}
 				} catch (error) {
-					fail(step === "open" ? "The tunnel was tampered with." : error instanceof Error ? error.message : "The tunnel could not be established.");
+					fail(
+						step === "open"
+							? "The tunnel was tampered with."
+							: error instanceof Error
+								? error.message
+								: "The tunnel could not be established.",
+					);
 				}
 			};
 			raw.onclose = (event) => {
@@ -223,7 +258,11 @@ export function relaySocket(kind: TunnelHello["kind"], id: string, pskHex: strin
 }
 
 /** The socket implementation for a stored connection: plain for a direct URL, tunnelled for a relay URL. */
-export function socketFor(url: string, token: string, Underlying: typeof WebSocket = globalThis.WebSocket): typeof WebSocket {
+export function socketFor(
+	url: string,
+	token: string,
+	Underlying: typeof WebSocket = globalThis.WebSocket,
+): typeof WebSocket {
 	if (!isRelayUrl(url)) return Underlying;
 	const device = parseDeviceToken(token);
 	if (!device) throw new Error("A relay connection needs a paired device.");
@@ -231,7 +270,12 @@ export function socketFor(url: string, token: string, Underlying: typeof WebSock
 }
 
 /** Trade a pairing link's code for a device token, through a relay. The relay sees neither. */
-export function pairThroughRelay(url: string, code: string, name: string, Underlying: typeof WebSocket = globalThis.WebSocket): Promise<{ token: string; deviceId: string }> {
+export function pairThroughRelay(
+	url: string,
+	code: string,
+	name: string,
+	Underlying: typeof WebSocket = globalThis.WebSocket,
+): Promise<{ token: string; deviceId: string }> {
 	const Socket = relaySocket("pair", pairingIdOf(code), pairingKeyOf(code), Underlying);
 	return new Promise((resolve, reject) => {
 		const socket = new Socket(url) as unknown as SocketLike;
@@ -248,7 +292,8 @@ export function pairThroughRelay(url: string, code: string, name: string, Underl
 		};
 		socket.onclose = (event) => {
 			clearTimeout(timer);
-			if (!settled) reject(new Error(event.reason || "Could not reach the gateway through the relay. Is the link still valid?"));
+			if (!settled)
+				reject(new Error(event.reason || "Could not reach the gateway through the relay. Is the link still valid?"));
 		};
 	});
 }

@@ -9,8 +9,7 @@ export interface PairedToolCall<S extends SessionTreeStepSummary = SessionTreeSt
 }
 
 export type TurnTimelineItem<S extends SessionTreeStepSummary = SessionTreeStep> =
-	| { type: "step"; step: S }
-	| { type: "llm"; step: S; calls: PairedToolCall<S>[] };
+	{ type: "step"; step: S } | { type: "llm"; step: S; calls: PairedToolCall<S>[] };
 
 /**
  * Group a node's raw steps into a timeline where each LLM call carries its tool calls and their results.

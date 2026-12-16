@@ -1,6 +1,7 @@
 import type { SessionState } from "@argonium/shared";
 import { InteractionCard } from "@/components/InteractionCard";
 import { useApp } from "@/stores/app";
+import { useCanWorkIn } from "@/stores/users";
 import { findToolCallBlock } from "@/tools";
 
 /** The host owns responses, including when a secondary transcript shows a parent's request. */
@@ -14,12 +15,14 @@ export function PendingInteractions({
 	compact?: boolean;
 }) {
 	const respond = useApp((s) => s.respond);
-	const writable = useApp(
-		(s) =>
-			s.connection?.status === "connected" &&
-			!s.syncingSessions[session.sessionId] &&
-			!s.unloadedSessions[session.sessionId],
-	);
+	const mayWork = useCanWorkIn(session.cwd);
+	const writable =
+		useApp(
+			(s) =>
+				s.connection?.status === "connected" &&
+				!s.syncingSessions[session.sessionId] &&
+				!s.unloadedSessions[session.sessionId],
+		) && mayWork;
 	const pending = child
 		? session.pendingInteractions.filter(
 				(i) => i.subagent?.id === child.id && !child.transcript?.pendingInteractions.some((other) => other.id === i.id),

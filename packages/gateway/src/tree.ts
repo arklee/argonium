@@ -8,7 +8,15 @@
 
 import type { SessionTreeNode, SessionTreeSnapshot, SessionTreeStep, UsageInfo } from "@argonium/shared";
 import type { Branch } from "./branches.ts";
-import { type DurableEntry, type DurableMessage, type DurableView, textOf, toolDisplay, usageOf } from "./project.ts";
+import {
+	type DurableEntry,
+	type DurableMessage,
+	type DurableView,
+	isUserEntry,
+	textOf,
+	toolDisplay,
+	usageOf,
+} from "./project.ts";
 
 export interface TreeSource {
 	conversationId: number | string;
@@ -48,7 +56,7 @@ function itemsOf(view: DurableView): Item[] {
 	const items: Item[] = [];
 	let users = 0;
 	for (const entry of view.entries) {
-		if (entry.kind === "pi.user") {
+		if (isUserEntry(entry)) {
 			items.push({ kind: "turn", users, entries: [entry] });
 			users += 1;
 		} else if (entry.kind === "pi.compaction") items.push({ kind: "compaction", users, entries: [entry] });
@@ -67,7 +75,7 @@ function stepOf(conversationId: number | string, entry: DurableEntry, labels: Re
 	const message = messageOf(entry);
 	const entryId = `${conversationId}:${entry.id}`;
 	const base = { entryId, timestamp: message?.timestamp ?? 0, ...(labels[entryId] ? { label: labels[entryId] } : {}) };
-	if (entry.kind === "pi.user") {
+	if (isUserEntry(entry)) {
 		const text = textOf(message?.content);
 		return { ...base, kind: "user", preview: clip(text, PREVIEW), fullText: clip(text, FULL) };
 	}

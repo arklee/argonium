@@ -69,6 +69,8 @@ export interface SessionRecord {
 	archived?: boolean;
 	pinnedAt?: number;
 	deleted?: boolean;
+	/** The person who started it (devices.ts). Absent on sessions from before people existed. */
+	createdBy?: string;
 	/** Unset: follows the settings' default mode. */
 	permissionMode?: PermissionMode;
 	/** Rules granted with "allow for this session". */
@@ -106,7 +108,7 @@ export interface Engine {
 	/** The index as of the last commit. The gateway is the only writer, so this copy is always current. */
 	sessions(): Record<string, SessionRecord>;
 	updateSession(id: string, change: (record: SessionRecord) => void): Promise<SessionRecord | undefined>;
-	createSession(cwd: string): Promise<{ id: string; record: SessionRecord }>;
+	createSession(cwd: string, createdBy?: string): Promise<{ id: string; record: SessionRecord }>;
 	/**
 	 * A new session that continues from another one's transcript up to and including entry `at`; with no entry, an
 	 * empty session in the same directory with the same model.
@@ -503,7 +505,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			await writeRecord(id, record);
 			return record;
 		},
-		async createSession(cwd) {
+		async createSession(cwd, createdBy) {
 			const conversation = await harness.createConversation(
 				{ ownership: { kind: "ownerless" }, agent: startingAgent(models.model, cwd) },
 				context,
@@ -517,6 +519,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				messageCount: 0,
 				createdAt: now,
 				modifiedAt: now,
+				...(createdBy ? { createdBy } : {}),
 			};
 			await writeRecord(id, record);
 			return { id, record };
@@ -535,6 +538,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				modifiedAt: now,
 				...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
 				...(source.grants ? { grants: source.grants } : {}),
+				...(source.createdBy ? { createdBy: source.createdBy } : {}),
 			};
 			await writeRecord(forkId, record);
 			return { id: forkId, record };

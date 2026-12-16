@@ -163,22 +163,9 @@ export type DesktopRemoteIssue =
 	| "update_available"
 	| "restart_required";
 export type DesktopRemedy =
-	| "retry"
-	| "install"
-	| "update_restart"
-	| "restart"
-	| "force_restart"
-	| "repair"
-	| "update_app";
+	"retry" | "install" | "update_restart" | "restart" | "force_restart" | "repair" | "update_app";
 export type DesktopFixStep =
-	| "probing"
-	| "downloading"
-	| "uploading"
-	| "installing"
-	| "stopping"
-	| "force_stopping"
-	| "starting"
-	| "connecting";
+	"probing" | "downloading" | "uploading" | "installing" | "stopping" | "force_stopping" | "starting" | "connecting";
 export interface DesktopFixConsent {
 	download?: boolean;
 	interrupt?: boolean;

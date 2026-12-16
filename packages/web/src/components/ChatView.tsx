@@ -1,4 +1,5 @@
 import type { SessionState } from "@argonium/shared";
+import { Eye } from "lucide-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnsiBlock } from "@/components/AnsiBlock";
@@ -19,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
+import { useCanWorkIn } from "@/stores/users";
 
 export function ChatView({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
@@ -32,6 +34,7 @@ export function ChatView({ session }: { session: SessionState }) {
 	const hasSkills = connection?.status === "connected" && connection.capabilities.includes("sessions.skills");
 	const writable = useApp((s) => s.connection?.status === "connected" && !s.syncingSessions[session.sessionId]);
 	const sending = useApp((s) => s.sendingPrompt?.sessionId === session.sessionId);
+	const mayWork = useCanWorkIn(session.cwd);
 	// A first message on its way (or a run without one) already shows in the transcript.
 	const empty =
 		session.items.length === 0 && !session.retry && !sending && session.status === "idle" && !session.compacting;
@@ -78,7 +81,7 @@ export function ChatView({ session }: { session: SessionState }) {
 					<div className="flex shrink-0 items-center gap-0.5">
 						<HeaderActions sessionId={session.sessionId} position="status" />
 						<ProjectTrustIndicator session={session} />
-						{!session.readOnly && (
+						{!session.readOnly && mayWork && (
 							<>
 								<PermissionPicker session={session} />
 								<HeaderActions sessionId={session.sessionId} position="controls" />
@@ -120,7 +123,13 @@ export function ChatView({ session }: { session: SessionState }) {
 						)}
 
 						<PendingInteractions session={session} />
-						{!session.readOnly && (
+						{!session.readOnly && !mayWork && (
+							<div className="mx-auto mb-4 flex w-full max-w-3xl items-center gap-2.5 rounded-2xl bg-foreground/[0.04] px-4 py-3 text-[13px] text-muted-foreground">
+								<Eye className="size-4 shrink-0" />
+								{t("chat.viewOnly")}
+							</div>
+						)}
+						{!session.readOnly && mayWork && (
 							<>
 								<Composer key={`composer:${session.sessionId}`} session={session} />
 								{/* Keeps the composer in the middle of a blank session, folder below; it drops to the bottom once the chat starts. */}

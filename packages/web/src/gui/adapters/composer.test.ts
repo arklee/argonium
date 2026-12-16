@@ -1,5 +1,10 @@
 import type { SessionScope } from "@argonium/gui-sdk";
-import { type AgentClient, type ConnectionState, createEmptySessionState, type EnvironmentInfo } from "@argonium/shared";
+import {
+	type AgentClient,
+	type ConnectionState,
+	createEmptySessionState,
+	type EnvironmentInfo,
+} from "@argonium/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getComposerTarget, registerComposer, watchComposer } from "@/lib/composer-insert";
 import { useApp } from "@/stores/app";

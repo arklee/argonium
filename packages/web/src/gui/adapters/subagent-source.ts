@@ -21,10 +21,7 @@ export interface ViewItem extends SubagentViewItem {
 }
 
 type Failure =
-	| "subagents.stopFailed"
-	| "subagents.backgroundFailed"
-	| "subagents.deliverFailed"
-	| "tools.subagent.steerFailed";
+	"subagents.stopFailed" | "subagents.backgroundFailed" | "subagents.deliverFailed" | "tools.subagent.steerFailed";
 
 /** One selection per provider activation and parent. No transcript, mirror or RPC handle in navigation history. */
 export function createSubagentViews(bindings: Bindings, policy: SlotOwner, tab: string) {

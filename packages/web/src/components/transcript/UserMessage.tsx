@@ -9,6 +9,7 @@ import { extractLeadingFileRefs } from "@/lib/file-attachments";
 import type { TranscriptActions } from "@/lib/transcript/actions";
 import { useTranscriptSessionId } from "@/lib/transcript/session-context";
 import type { UserItem } from "@/lib/transcript/types";
+import { useUserName } from "@/stores/users";
 
 export function UserMessage({
 	item,
@@ -26,6 +27,7 @@ export function UserMessage({
 	const { t } = useTranslation();
 	const sessionId = useTranscriptSessionId();
 	const [editing, setEditing] = useState(false);
+	const author = useUserName(item.author);
 	if (editing) {
 		return (
 			<div className="flex justify-end">
@@ -44,6 +46,7 @@ export function UserMessage({
 	const { refs, body } = sessionId ? extractLeadingFileRefs(item.text) : { refs: [], body: item.text };
 	return (
 		<div className="group flex flex-col items-end">
+			{author && <div className="mb-1 px-1 text-xs text-muted-foreground">{author}</div>}
 			{item.imageCount > 0 && sessionId && (
 				<SessionImages
 					sessionId={sessionId}

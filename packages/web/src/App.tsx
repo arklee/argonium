@@ -2,6 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AddProjectDialog } from "@/components/AddProjectDialog";
+import { AdminSetup } from "@/components/AdminSetup";
 import { ChatView } from "@/components/ChatView";
 import { ConnectionFailed, connectionErrorText } from "@/components/ConnectionFailed";
 import { ConnectScreen } from "@/components/ConnectScreen";
@@ -38,6 +39,7 @@ import { useExtensionClientSlots } from "@/slots/extension-clients";
 import { useGlobalExtensionsSync } from "@/slots/hooks";
 import { useActiveSession, useApp } from "@/stores/app";
 import { useActiveConnection, useDesktop } from "@/stores/desktop";
+import { useUsers } from "@/stores/users";
 
 export function App() {
 	const theme = useResolvedTheme();
@@ -88,9 +90,12 @@ function AppCrashFallback({ error }: { error: Error }) {
 }
 
 function Shell() {
+	const needsSetup = useUsers((state) => state.users.some((user) => user.current && user.owner && user.needsSetup));
 	// A pairing link wins over a stored connection: it means "connect this device to that gateway".
 	const [pairing, setPairing] = useState<PendingPairing | undefined>(() => takePendingPairing());
-	const [config, setConfig] = useState<ConnectionConfig | undefined>(() => (pairing ? undefined : readConnectionConfig()));
+	const [config, setConfig] = useState<ConnectionConfig | undefined>(() =>
+		pairing ? undefined : readConnectionConfig(),
+	);
 	const connect = useApp((s) => s.connect);
 	const disconnect = useApp((s) => s.disconnect);
 	const connection = useApp((s) => s.connection);
@@ -159,7 +164,9 @@ function Shell() {
 	return (
 		<div className="flex h-full">
 			<KeyboardShortcuts />
-			<Onboarding />
+			<AdminSetup />
+			{/* One question at a time: the tour waits until the administrator has a name. */}
+			{!needsSetup && <Onboarding />}
 			<SettingsDialog />
 			<GuiDialogHost />
 			<OverlayHost />

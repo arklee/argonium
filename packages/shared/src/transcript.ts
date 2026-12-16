@@ -280,6 +280,8 @@ export type TranscriptItem =
 			text: string;
 			imageCount: number;
 			timestamp: number;
+			/** Id of the person who wrote it (capability "users"). Absent: unknown, or from before people existed. */
+			author?: string;
 	  }
 	| {
 			kind: "assistant";

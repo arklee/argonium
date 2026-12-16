@@ -41,9 +41,13 @@ describe("a built-in provider at another endpoint", () => {
 			expect(moved.baseUrl).toBe(address);
 
 			await setup.models
-				.completeSimple(moved, { messages: [{ role: "user", content: "hi", timestamp: 0 }] } as never, {
-					maxRetries: 0,
-				} as never)
+				.completeSimple(
+					moved,
+					{ messages: [{ role: "user", content: "hi", timestamp: 0 }] } as never,
+					{
+						maxRetries: 0,
+					} as never,
+				)
 				.catch(() => undefined);
 			expect(seen.length).toBeGreaterThan(0);
 			expect(seen[0]!.proxy).toBe("yes");

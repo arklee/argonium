@@ -29,9 +29,18 @@ export interface DurableView {
 	entries: readonly DurableEntry[];
 	docs: Record<string, unknown>;
 }
+/** A person's message placed with its author (sessions.ts); `pi.user` is one without. */
+export const USER_ENTRY = "argonium.user";
+export const isUserEntry = (entry: { kind: string }) => entry.kind === "pi.user" || entry.kind === USER_ENTRY;
+const authorOf = (entry: DurableEntry) => {
+	const author = (entry.data as { author?: unknown } | undefined)?.author;
+	return typeof author === "string" ? author : undefined;
+};
+
 export interface DurableEntry {
 	id: number | string;
 	kind: string;
+	data?: unknown;
 	model?: readonly DurableMessage[];
 }
 export interface DurableMessage {
@@ -164,7 +173,8 @@ export function projectSession(
 		const message = entry.model?.[entry.model.length - 1];
 		if (!message) continue;
 		const entryId = String(entry.id);
-		if (entry.kind === "pi.user") {
+		if (isUserEntry(entry)) {
+			const author = authorOf(entry);
 			items.push({
 				kind: "user",
 				id: unique(`u${entryId}`),
@@ -172,6 +182,7 @@ export function projectSession(
 				text: textOf(message.content),
 				imageCount: countImages(message.content),
 				timestamp: message.timestamp ?? 0,
+				...(author ? { author } : {}),
 			});
 		} else if (entry.kind === "pi.assistant") {
 			addAssistant(message, false, entryId);
@@ -389,7 +400,7 @@ export function imagesOf(view: DurableView, target: { itemId?: string; toolCallI
 		const message = entry.model?.[entry.model.length - 1];
 		if (!message) continue;
 		const wanted =
-			(entry.kind === "pi.user" && target.itemId === `u${entry.id}`) ||
+			(isUserEntry(entry) && target.itemId === `u${entry.id}`) ||
 			(entry.kind === "pi.tool-result" && target.toolCallId !== undefined && message.toolCallId === target.toolCallId);
 		if (!wanted || !Array.isArray(message.content)) continue;
 		return (message.content as Record<string, unknown>[])

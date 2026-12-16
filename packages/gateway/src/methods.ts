@@ -13,9 +13,10 @@ import type {
 	OnboardingState,
 	ProjectPrefs,
 } from "@argonium/shared";
+import { accessTo } from "./access.ts";
 import type { AuthFlows } from "./auth.ts";
 import type { GatewayConfig } from "./config.ts";
-import type { DeviceStore } from "./devices.ts";
+import { type DeviceStore, OWNER_ID } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
@@ -28,6 +29,7 @@ export type Handlers = {
 export const CAPABILITIES: string[] = [
 	"heartbeat",
 	"devices",
+	"users",
 	"onboarding",
 	"sessions.continue",
 	"system.notifications",
@@ -86,7 +88,7 @@ export function createHandler(options: {
 			const cwd = "cwd" in params ? params.cwd : config.defaultCwd;
 			if (!existsSync(cwd) || !statSync(cwd).isDirectory())
 				throw new RequestError("bad_request", `Not a directory: ${cwd}`);
-			const session = await registry.create(cwd);
+			const session = await registry.create(cwd, client.userId);
 			attach(client, session.id);
 			return session.snapshot();
 		},
@@ -105,20 +107,21 @@ export function createHandler(options: {
 			client.attached.delete(sessionId);
 			return empty;
 		},
-		"sessions.prompt": async ({ sessionId, clientMessageId, text, images, streamingBehavior }) => ({
+		"sessions.prompt": async ({ sessionId, clientMessageId, text, images, streamingBehavior }, client) => ({
 			disposition: await registry.prompt(
 				sessionId,
 				clientMessageId,
 				text,
 				streamingBehavior === "steer",
 				settingsOf().pi.blockImages ? [] : images,
+				client.userId,
 			),
 		}),
 		"sessions.continue": async ({ sessionId, clientMessageId }) => ({
 			disposition: await registry.continue(sessionId, clientMessageId),
 		}),
-		"sessions.editMessage": async ({ sessionId, itemId, text, clientMessageId }) => ({
-			disposition: await registry.editMessage(sessionId, itemId, text, clientMessageId),
+		"sessions.editMessage": async ({ sessionId, itemId, text, clientMessageId }, client) => ({
+			disposition: await registry.editMessage(sessionId, itemId, text, clientMessageId, client.userId),
 		}),
 		"sessions.fork": ({ sessionId, itemId }) => registry.fork(sessionId, itemId),
 		"sessions.clone": ({ sessionId }) => registry.clone(sessionId),
@@ -205,15 +208,54 @@ export function createHandler(options: {
 					name: device.name,
 					createdAt: device.createdAt,
 					...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt }),
+					userId: devices.userOf(device),
 					...(client.deviceId === device.id ? { current: true } : {}),
 					...(live ? { connected: live.via } : {}),
 				};
 			}),
 		}),
-		"devices.createPairing": ({ name }) => ({
-			...devices.createPairing(name),
-			...(config.relay ? { relay: config.relay } : {}),
-		}),
+		"devices.createPairing": ({ name, userId, newUser }, client) => {
+			if (userId !== undefined && !devices.users.get(userId))
+				throw new RequestError("not_found", `No such user: ${userId}`);
+			return {
+				// Without a word on whose it is, a new device is the asker's own.
+				...devices.createPairing(name, newUser?.name.trim() ? { newUser } : { userId: userId ?? client.userId }),
+				...(config.relay ? { relay: config.relay } : {}),
+			};
+		},
+		"users.list": (_params, client) => {
+			const all = devices.list();
+			const live = new Set(options.connections().map((connection) => connection.userId));
+			return {
+				users: devices.users.list().map((user) => ({
+					id: user.id,
+					name: user.name,
+					createdAt: user.createdAt,
+					deviceCount: all.filter((device) => devices.userOf(device) === user.id).length,
+					...(live.has(user.id) ? { online: true } : {}),
+					...(client.userId === user.id ? { current: true } : {}),
+					...(user.id === OWNER_ID ? { owner: true } : {}),
+					...(user.admin ? { admin: true } : {}),
+					...(user.unnamed ? { needsSetup: true } : {}),
+					projects: user.projects ?? [],
+				})),
+			};
+		},
+		"users.rename": ({ userId, name }) => {
+			if (!name.trim()) throw new RequestError("bad_request", "A name is needed.");
+			if (!devices.users.rename(userId, name)) throw new RequestError("not_found", `No such user: ${userId}`);
+			return empty;
+		},
+		"users.update": ({ userId, admin, projects }) => {
+			if (!devices.users.update(userId, { admin, projects }))
+				throw new RequestError("not_found", `No such user: ${userId}`);
+			return empty;
+		},
+		"users.remove": ({ userId }) => {
+			if (userId === OWNER_ID) throw new RequestError("bad_request", "The owner cannot be removed.");
+			if (!devices.removeUser(userId)) throw new RequestError("not_found", `No such user: ${userId}`);
+			return empty;
+		},
 		"devices.revoke": ({ deviceId }) => {
 			if (!devices.revoke(deviceId)) throw new RequestError("not_found", `No such device: ${deviceId}`);
 			return empty;
@@ -294,9 +336,29 @@ export function createHandler(options: {
 		...options.workspace,
 	};
 
+	const terminals = () => {
+		const list = options.workspace["terminal.list"] as ((params: object, client?: unknown) => unknown) | undefined;
+		return (list?.({}) as { terminals?: { terminalId: string; cwd: string }[] } | undefined)?.terminals ?? [];
+	};
+
 	return async (method, params, client) => {
 		const handler = handlers[method] as ((params: unknown, client: ClientConnection) => unknown) | undefined;
 		if (!handler) throw new RequestError("not_found", `Not supported by this gateway: ${method}`);
+		const access = accessTo(devices.users.get(client.userId), method, (params ?? {}) as Record<string, unknown>, {
+			sessionFolder: (sessionId) => engine.sessions()[sessionId]?.cwd,
+			terminalFolder: (terminalId) => terminals().find((terminal) => terminal.terminalId === terminalId)?.cwd,
+			deviceUser: (deviceId) => {
+				const device = devices.get(deviceId);
+				return device && devices.userOf(device);
+			},
+		});
+		if (!access.allow)
+			throw new RequestError(
+				"forbidden",
+				access.reason === "admin"
+					? "Only an administrator can do this."
+					: "You can look at this project, but not change it. Ask an administrator for access.",
+			);
 		try {
 			return await handler(params, client);
 		} catch (error) {

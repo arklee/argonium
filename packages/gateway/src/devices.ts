@@ -9,12 +9,120 @@
 
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { deviceKeyOf, pairingIdOf, pairingKeyOf } from "@argonium/shared";
+
+/** The person every device paired before people existed belongs to, and the gateway's own token signs in as. */
+export const OWNER_ID = "owner";
+
+export interface User {
+	id: string;
+	name: string;
+	createdAt: number;
+	/** May do everything: providers, settings, people, every project. The owner always is one. */
+	admin?: boolean;
+	/** The project folders this person works in; elsewhere they can only look (access.ts). */
+	projects?: string[];
+	/** The owner's name is still the guess made at first start: nobody has set the administrator up yet. */
+	unnamed?: boolean;
+}
+
+export interface NewUser {
+	name: string;
+	admin?: boolean;
+	projects?: string[];
+}
+
+/**
+ * The people who use this gateway. Each has devices; what they do (sessions, messages) carries their id. Everyone can
+ * do everything for now: this records who, it does not limit what.
+ */
+export class UserStore {
+	private users: User[];
+	private readonly file: string;
+	private readonly listeners = new Set<() => void>();
+
+	constructor(home: string) {
+		this.file = join(home, "users.json");
+		this.users = existsSync(this.file) ? (JSON.parse(readFileSync(this.file, "utf8")) as User[]) : [];
+		if (!this.get(OWNER_ID))
+			this.users.unshift({ id: OWNER_ID, name: ownerName(), createdAt: Date.now(), unnamed: true });
+		this.get(OWNER_ID)!.admin = true;
+	}
+
+	private save() {
+		writeFileSync(this.file, JSON.stringify(this.users, null, "\t"), { mode: 0o600 });
+		for (const listener of this.listeners) listener();
+	}
+
+	list(): User[] {
+		return this.users.map((user) => ({ ...user }));
+	}
+
+	get(id: string): User | undefined {
+		return this.users.find((user) => user.id === id);
+	}
+
+	add({ name, admin, projects }: NewUser): User {
+		const user: User = {
+			id: randomBytes(5).toString("hex"),
+			name: cleanName(name),
+			createdAt: Date.now(),
+			...(admin ? { admin: true } : {}),
+			projects: [...new Set(projects ?? [])],
+		};
+		this.users.push(user);
+		this.save();
+		return user;
+	}
+
+	rename(id: string, name: string): boolean {
+		const user = this.get(id);
+		if (!user) return false;
+		user.name = cleanName(name);
+		delete user.unnamed;
+		this.save();
+		return true;
+	}
+
+	/** Change what a person may do. The owner stays an administrator. */
+	update(id: string, change: { admin?: boolean; projects?: string[] }): boolean {
+		const user = this.get(id);
+		if (!user) return false;
+		if (change.admin !== undefined && id !== OWNER_ID) user.admin = change.admin;
+		if (change.projects) user.projects = [...new Set(change.projects)];
+		this.save();
+		return true;
+	}
+
+	remove(id: string): boolean {
+		if (id === OWNER_ID || !this.get(id)) return false;
+		this.users = this.users.filter((user) => user.id !== id);
+		this.save();
+		return true;
+	}
+
+	onChanged(listener: () => void) {
+		this.listeners.add(listener);
+	}
+}
+
+const cleanName = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, 40) || "Someone";
+
+function ownerName(): string {
+	try {
+		return cleanName(userInfo().username);
+	} catch {
+		return "Owner";
+	}
+}
 
 export interface Device {
 	id: string;
 	name: string;
+	/** Whose device this is. Absent on devices paired before people existed: the owner's. */
+	userId?: string;
 	/** hex sha256 of the device secret */
 	key: string;
 	createdAt: number;
@@ -32,10 +140,16 @@ export class DeviceStore {
 	 * One pairing has two codes: a short one to type, good only for a direct connection, and a long random one for
 	 * links, which is also strong enough to key a relay tunnel. Redeeming either spends both.
 	 */
-	private readonly pairings = new Map<string, { name?: string; expiresAt: number; code: string; linkCode: string }>();
+	private readonly pairings = new Map<
+		string,
+		{ name?: string; expiresAt: number; code: string; linkCode: string; userId?: string; newUser?: NewUser }
+	>();
 	private readonly revokedListeners = new Set<(deviceId: string) => void>();
 
-	constructor(home: string) {
+	constructor(
+		home: string,
+		readonly users: UserStore = new UserStore(home),
+	) {
 		this.file = join(home, "devices.json");
 		this.devices = existsSync(this.file) ? (JSON.parse(readFileSync(this.file, "utf8")) as Device[]) : [];
 	}
@@ -72,11 +186,29 @@ export class DeviceStore {
 		this.save();
 	}
 
-	createPairing(name?: string): { code: string; linkCode: string; expiresAt: number } {
+	/** Whose a device is. */
+	userOf(device: Device): string {
+		return device.userId && this.users.get(device.userId) ? device.userId : OWNER_ID;
+	}
+
+	/**
+	 * A pairing is for a person: `userId` adds a device to someone already here, `newUser` makes a new person when
+	 * the code is redeemed (so a code nobody used leaves nobody behind). Neither: the owner.
+	 */
+	createPairing(
+		name?: string,
+		who: { userId?: string; newUser?: NewUser } = {},
+	): { code: string; linkCode: string; expiresAt: number } {
 		for (const [code, pairing] of this.pairings) if (pairing.expiresAt < Date.now()) this.pairings.delete(code);
 		const code = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
 		const linkCode = randomBytes(24).toString("base64url");
-		const pairing = { name, expiresAt: Date.now() + PAIRING_TTL_MS, code, linkCode };
+		const pairing = {
+			name,
+			expiresAt: Date.now() + PAIRING_TTL_MS,
+			code,
+			linkCode,
+			...(who.newUser ? { newUser: who.newUser } : who.userId ? { userId: who.userId } : {}),
+		};
 		this.pairings.set(code, pairing);
 		this.pairings.set(linkCode, pairing);
 		return { code, linkCode, expiresAt: pairing.expiresAt };
@@ -104,11 +236,17 @@ export class DeviceStore {
 		if (!pairing || pairing.expiresAt < Date.now()) return undefined;
 		this.pairings.delete(pairing.code);
 		this.pairings.delete(pairing.linkCode);
+		const userId = pairing.newUser
+			? this.users.add(pairing.newUser).id
+			: pairing.userId && this.users.get(pairing.userId)
+				? pairing.userId
+				: OWNER_ID;
 		const id = randomBytes(6).toString("hex");
 		const secret = randomBytes(32).toString("base64url");
 		const device: Device = {
 			id,
 			name: (name || pairing.name || "Device").slice(0, 80),
+			userId,
 			key: deviceKeyOf(secret),
 			createdAt: Date.now(),
 		};
@@ -124,6 +262,13 @@ export class DeviceStore {
 		this.save();
 		for (const listener of this.revokedListeners) listener(id);
 		return true;
+	}
+
+	/** Remove a person and every device of theirs. The owner stays. */
+	removeUser(userId: string): boolean {
+		if (userId === OWNER_ID || !this.users.get(userId)) return false;
+		for (const device of this.devices.filter((candidate) => candidate.userId === userId)) this.revoke(device.id);
+		return this.users.remove(userId);
 	}
 
 	onRevoked(listener: (deviceId: string) => void) {
