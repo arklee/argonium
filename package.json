@@ -1,0 +1,32 @@
+{
+	"name": "argonium",
+	"private": true,
+	"version": "0.1.0",
+	"license": "MIT",
+	"description": "Argonium — an always-on agent gateway on Pi Durable, with desktop and mobile clients",
+	"type": "module",
+	"workspaces": [
+		"packages/*"
+	],
+	"engines": {
+		"node": ">=22.19"
+	},
+	"scripts": {
+		"dev": "node scripts/dev.mjs",
+		"dev:gateway": "npm run dev -w @argonium/gateway",
+		"dev:web": "npm run dev -w @argonium/web",
+		"build": "npm run build -w @argonium/web",
+		"typecheck": "npm run typecheck --workspaces --if-present",
+		"test": "npm run test --workspaces --if-present",
+		"verify": "npm run verify -w @argonium/gateway",
+		"lint": "biome check .",
+		"format": "biome check --write .",
+		"argonium": "npm run cli -w @argonium/gateway --",
+		"desktop": "npm run build -w @argonium/web && npm run start -w @argonium/desktop",
+		"relay": "npm run start -w @argonium/relay"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.4.0",
+		"typescript": "^5.9.0"
+	}
+}

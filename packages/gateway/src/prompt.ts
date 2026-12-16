@@ -1,0 +1,78 @@
+/**
+ * The system prompt: what the agent is, where it runs, and the instruction files of the project it works in.
+ * Sections render before each request; Durable sends one again only when its text changed.
+ */
+
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir, platform, release } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { defineExtension, section } from "@earendil-works/pi-durable";
+
+const ROLE = `You are Argonium, a coding agent working in a directory on the user's machine through tools.
+The user reads your answers in a chat client, often on another device, and may be away while you work.
+
+- Read before you change: look at the files and their surroundings, then make the smallest change that does the job.
+- Use the tools to find out instead of guessing; run the project's own checks (tests, type checks, linters) after a change when they exist.
+- Paths in tool calls are relative to the working directory unless absolute. Prefer the edit tool for changing files and bash for everything the other tools do not cover.
+- A tool call may wait for the user's approval. A declined call is an answer: do not retry it in another form; say what you would need and carry on with what you can do.
+- Do not run commands that are destructive or reach outside the project (deleting data, force-pushing, changing system settings) unless the user asked for exactly that.
+- Answer in the user's language, in GitHub-flavored Markdown. Be brief: say what you did and what you found, and refer to files by path.`;
+
+const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
+const MAX_FILE_CHARS = 40_000;
+
+/** Instruction files that apply in `cwd`: the gateway-wide one, then every one from the outermost directory inwards. */
+export function instructionFiles(cwd: string, home: string): { path: string; text: string }[] {
+	const candidates = [join(home, "AGENTS.md")];
+	const chain: string[] = [];
+	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+		chain.unshift(dir);
+		// Stop at the user's home directory and at the root: what lies above is not the project's.
+		if (dir === homedir() || dirname(dir) === dir) break;
+	}
+	for (const dir of chain) {
+		// The first file a directory has wins, so a repository keeping both names is not read twice.
+		const found = INSTRUCTION_FILES.map((name) => join(dir, name)).find(
+			(path) => existsSync(path) && statSync(path).isFile(),
+		);
+		if (found) candidates.push(found);
+	}
+	const files: { path: string; text: string }[] = [];
+	for (const path of candidates) {
+		try {
+			const text = readFileSync(path, "utf8").trim();
+			if (text)
+				files.push({
+					path,
+					text: text.length > MAX_FILE_CHARS ? `${text.slice(0, MAX_FILE_CHARS)}\n[truncated]` : text,
+				});
+		} catch {
+			// Missing or unreadable: the prompt goes without it.
+		}
+	}
+	return files;
+}
+
+export function createPromptExtension(home: string) {
+	return defineExtension({
+		name: "argonium-prompt",
+		sections: [
+			section("role", () => ROLE, { tag: false }),
+			section("environment", (input) => {
+				const cwd = input.env?.cwd;
+				return [
+					...(cwd
+						? [`Working directory: ${cwd}`, `Git repository: ${existsSync(join(cwd, ".git")) ? "yes" : "no"}`]
+						: []),
+					`Platform: ${platform()} ${release()}`,
+					`Date: ${new Date().toISOString().slice(0, 10)}`,
+				].join("\n");
+			}),
+			section("project-instructions", (input) => {
+				const files = input.env?.cwd ? instructionFiles(input.env.cwd, home) : [];
+				if (files.length === 0) return undefined;
+				return files.map((file) => `# ${file.path}\n\n${file.text}`).join("\n\n");
+			}),
+		],
+	});
+}

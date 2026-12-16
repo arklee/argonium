@@ -1,0 +1,19 @@
+{
+	"name": "@argonium/gui-sdk",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./builtin": "./src/builtin.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc -p tsconfig.json",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@types/react": "^19.2.0",
+		"typescript": "^5.9.3",
+		"vitest": "^4.1.0"
+	}
+}

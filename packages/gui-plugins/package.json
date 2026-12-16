@@ -1,0 +1,25 @@
+{
+	"name": "@argonium/gui-plugins",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/catalog.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc -p tsconfig.json",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@argonium/gui-sdk": "*",
+		"cn": "^0.5.2",
+		"lucide-react": "^1.80.0",
+		"react": "^19.2.0"
+	},
+	"devDependencies": {
+		"@types/react": "^19.2.0",
+		"@types/react-dom": "^19.2.0",
+		"react-dom": "^19.2.0",
+		"vitest": "^4.1.0"
+	}
+}

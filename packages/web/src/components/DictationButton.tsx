@@ -1,0 +1,220 @@
+import type { ConnectionState } from "@argonium/shared";
+import { Check, Loader2, Mic, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { captureComposer } from "@/lib/composer-insert";
+import { startDictation } from "@/lib/dictation";
+import { getClient, useApp } from "@/stores/app";
+import { useSettings } from "@/stores/settings";
+
+const BARS = 24;
+
+type Phase =
+	| { kind: "idle" }
+	| { kind: "starting" }
+	| { kind: "recording"; since: number; finish: () => Promise<void> }
+	| { kind: "transcribing" };
+
+function formatElapsed(ms: number): string {
+	const s = Math.floor(ms / 1000);
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+let lastAvailable: { connection: ConnectionState; value: boolean } | undefined;
+
+/** Whether the backend can transcribe (capability "audio.transcribe" plus credentials), checked once per connection. */
+function useDictationAvailable(): boolean | undefined {
+	const connection = useApp((s) => s.connection);
+	const transcriptionSource = useSettings((s) => s.settings?.argon.transcriptionSource);
+	const transcriptionCustom = useSettings((s) => s.settings?.argon.transcriptionCustom);
+	const supported = connection?.status === "connected" && connection.capabilities.includes("audio.transcribe");
+	// Starts from the last answer: the composer remounts per session, and a fresh "unknown" would flash the button.
+	const [status, setStatus] = useState(lastAvailable);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-check after dictation settings change
+	useEffect(() => {
+		if (!supported || connection !== useApp.getState().connection) return;
+		const client = getClient();
+		let revision = 0;
+		const check = async () => {
+			if (client.connection !== connection) return;
+			const request = ++revision;
+			const value = await client.request("audio.transcriptionStatus", {}).then(
+				(r) => r.available,
+				() => false,
+			);
+			if (request !== revision || client.connection !== connection) return;
+			lastAvailable = { connection, value };
+			setStatus(lastAvailable);
+		};
+		void check();
+		// Signing in or adding a key makes dictation available without reconnecting.
+		const off = client.onGlobalEvent((event) => {
+			if (event.type === "providers_changed") void check();
+		});
+		return () => {
+			revision++;
+			off();
+		};
+	}, [supported, connection, transcriptionSource, transcriptionCustom]);
+	return supported && status?.connection === connection ? status.value : undefined;
+}
+
+/**
+ * Composer microphone (decisions D38): click to record, click again (or ✓) to transcribe into the composer, ✕ or
+ * Escape to discard. Hidden when the backend has no dictation support.
+ */
+export function DictationButton({ sessionId }: { sessionId: string }) {
+	const { t } = useTranslation();
+	const available = useDictationAvailable();
+	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+	const [levels, setLevels] = useState<number[]>(() => Array(BARS).fill(0));
+	const [now, setNow] = useState(0);
+	const active = useRef<AbortController | undefined>(undefined);
+	const cancel = () => active.current?.abort();
+
+	useEffect(() => {
+		if (!available) active.current?.abort();
+		return () => active.current?.abort();
+	}, [available]);
+
+	const recording = phase.kind === "recording";
+	useEffect(() => {
+		if (!recording) return;
+		const timer = setInterval(() => setNow(Date.now()), 250);
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape" && !e.isComposing) {
+				e.preventDefault();
+				active.current?.abort();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => {
+			clearInterval(timer);
+			window.removeEventListener("keydown", onKey);
+		};
+	}, [recording]);
+
+	if (available === undefined) return null;
+
+	const start = async () => {
+		const target = captureComposer(sessionId);
+		if (active.current || !target || target.signal.aborted) return;
+		const client = getClient();
+		if (!client.hasCapability("audio.transcribe")) return;
+		const controller = new AbortController();
+		active.current = controller;
+		const signal = AbortSignal.any([controller.signal, target.signal]);
+		signal.addEventListener(
+			"abort",
+			() => {
+				active.current = undefined;
+				setPhase({ kind: "idle" });
+			},
+			{ once: true },
+		);
+		setPhase({ kind: "starting" });
+		setLevels(Array(BARS).fill(0));
+		const fail = (error: unknown) => {
+			if (signal.aborted) return;
+			controller.abort();
+			const denied =
+				error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
+			toast.error(denied ? t("dictation.micDenied") : t("dictation.failed", { error: errorText(error) }));
+		};
+		try {
+			// No language hint: people often mix languages, and the provider detects it.
+			const started = await startDictation(client, {
+				signal,
+				onLevel: (peak) => setLevels((list) => [...list.slice(1), Math.min(1, peak * 1.6)]),
+				onError: fail,
+			});
+			if (signal.aborted) return;
+			const since = Date.now();
+			setNow(since);
+			setPhase({
+				kind: "recording",
+				since,
+				async finish() {
+					if (signal.aborted) return;
+					setPhase({ kind: "transcribing" });
+					try {
+						const text = (await started.finish()).trim();
+						if (signal.aborted) return;
+						if (text) target.insert(text, "transcript");
+						else toast(t("dictation.empty"));
+					} catch (error) {
+						fail(error);
+					} finally {
+						controller.abort();
+					}
+				},
+			});
+		} catch (error) {
+			fail(error);
+		}
+	};
+
+	if (phase.kind === "recording") {
+		return (
+			<div className="flex items-center gap-1 rounded-full bg-muted/70 py-0.5 pr-0.5 pl-2.5">
+				<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-red-500" />
+				<div className="flex h-5 items-center gap-[2px]" aria-hidden>
+					{levels.map((level, i) => (
+						<span
+							// biome-ignore lint/suspicious/noArrayIndexKey: fixed-length meter
+							key={i}
+							className="w-[2px] rounded-full bg-foreground/70 transition-[height] duration-100"
+							style={{ height: `${Math.max(2, level * 20)}px` }}
+						/>
+					))}
+				</div>
+				<span className="w-9 text-right font-mono text-xs text-muted-foreground tabular-nums">
+					{formatElapsed(now - phase.since)}
+				</span>
+				<Button
+					variant="ghost"
+					size="icon-sm"
+					className="size-7 rounded-full text-muted-foreground"
+					title={t("dictation.cancel")}
+					onClick={cancel}
+				>
+					<X />
+				</Button>
+				<Button
+					size="icon-sm"
+					className="size-7 rounded-full"
+					title={t("dictation.finish")}
+					onClick={() => void phase.finish()}
+				>
+					<Check />
+				</Button>
+			</div>
+		);
+	}
+
+	const busy = phase.kind !== "idle";
+	return (
+		<Button
+			variant="ghost"
+			size="icon-sm"
+			className="rounded-full text-muted-foreground"
+			disabled={busy || !available}
+			title={
+				phase.kind === "transcribing"
+					? t("dictation.transcribing")
+					: available
+						? t("dictation.start")
+						: t("dictation.unavailable")
+			}
+			onClick={() => void start()}
+		>
+			{busy ? <Loader2 className="animate-spin" /> : <Mic />}
+		</Button>
+	);
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}

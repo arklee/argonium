@@ -1,0 +1,153 @@
+import { createEmptySessionState, type EnvironmentInfo, type TranscriptItem } from "@argonium/shared";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { transcriptActions } from "@/lib/transcript/actions";
+import { clearTranscriptCache, transcriptCache } from "@/lib/transcript/cache";
+import { useApp } from "@/stores/app";
+import { useTreeView } from "@/stores/tree-view";
+import { ReadonlyTranscript, Transcript } from "./Transcript";
+
+// Render every projected row. Zustand's server snapshot otherwise ignores updates to the test session.
+vi.mock("virtua", () => ({
+	Virtualizer: ({
+		data,
+		children,
+	}: {
+		data: { length: number };
+		children: (item: unknown, index: number) => ReactNode;
+	}) => Array.from(data, children),
+}));
+vi.mock("@/stores/app", async (importOriginal) => {
+	const app = await importOriginal<typeof import("@/stores/app")>();
+	const select = (selector: (state: ReturnType<typeof app.useApp.getState>) => unknown) =>
+		selector(app.useApp.getState());
+	return { ...app, useApp: Object.assign(select, app.useApp) };
+});
+vi.mock("react-i18next", async (importOriginal) => ({
+	...(await importOriginal<typeof import("react-i18next")>()),
+	useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock("@/lib/theme", () => ({ useShikiThemes: () => ["github-light", "github-dark"] }));
+vi.mock("@/components/Images", () => ({
+	SessionImages: ({ sessionId }: { sessionId: string }) => <div data-image-session={sessionId} />,
+}));
+vi.mock("@/components/Attachments", () => ({
+	FileTag: ({ relativeTo, openTarget }: { relativeTo: string; openTarget: string }) => (
+		<button type="button" data-attachment-base={relativeTo}>
+			{openTarget}
+		</button>
+	),
+}));
+vi.mock("@/components/FileLink", () => ({
+	MarkdownFileLink: ({ cwd, target }: { cwd: string; target: string }) => (
+		<button type="button" data-file-base={cwd}>
+			{target}
+		</button>
+	),
+}));
+
+const connection = {
+	status: "connected" as const,
+	capabilities: ["sessions.tree", "sessions.continue"],
+	environment: { id: "local" } as EnvironmentInfo,
+};
+const user = { kind: "user" as const, id: "u", text: "Question", imageCount: 1, timestamp: 1 };
+const assistant: TranscriptItem = {
+	kind: "assistant",
+	id: "a",
+	blocks: [{ type: "text", text: "See [source](private.ts)" }],
+	streaming: false,
+	stopReason: "aborted",
+	timestamp: 2,
+};
+const parent = { ...createEmptySessionState({ sessionId: "parent", cwd: "/repo" }), items: [user, assistant] };
+const child = {
+	...parent,
+	cwd: "/child",
+	sessionId: "child",
+	readOnly: true,
+	items: [{ ...user, text: "@child.ts\n\nQuestion" }, assistant],
+};
+
+beforeEach(() => {
+	useApp.setState({ connection, activeSessionId: "parent", sessionStates: { parent, child } });
+});
+afterEach(() => {
+	clearTranscriptCache();
+	useApp.setState(useApp.getInitialState(), true);
+	useTreeView.setState(useTreeView.getInitialState(), true);
+});
+
+const nativeActions = ["chat.fork", "chat.locateInTree", "chat.editAndResend", "chat.regenerate", "chat.continue"];
+it("uses native rows for controlled text without inheriting files, images, optimistic messages, or actions", () => {
+	useApp.setState({ sendingPrompt: { sessionId: "parent", userCount: 1, text: "In flight" } });
+	const items = [{ ...user, text: "@private.ts\n\nQuestion" }, assistant];
+	const html = renderToStaticMarkup(<ReadonlyTranscript id="parent" items={items} running={false} />);
+	expect(html).toContain("@private.ts");
+	expect(html).toContain('<span title="private.ts">source</span>');
+	expect(html).toContain('data-kind="footer"');
+	expect(html).toContain("common.copy");
+	for (const token of [...nativeActions, "data-file-base", "data-image-session", "In flight"])
+		expect(html).not.toContain(token);
+	const live = renderToStaticMarkup(
+		<ReadonlyTranscript id="parent" items={[user, { ...assistant, streaming: true, stopReason: undefined }]} running />,
+	);
+	expect(live).toContain('data-kind="status"');
+	expect(live).not.toContain('data-kind="footer"');
+});
+it("limits native controls to the active writable session and resolves child images and file links against the child", () => {
+	const main = renderToStaticMarkup(<Transcript session={parent} />);
+	for (const token of nativeActions) expect(main).toContain(token);
+	expect(main).toContain('data-image-session="parent"');
+	const nested = renderToStaticMarkup(<Transcript session={child} compact />);
+	for (const token of nativeActions) expect(nested).not.toContain(token);
+	expect(nested).toContain('data-image-session="child"');
+	expect(nested).toContain('data-attachment-base="/child"');
+	expect(nested).toContain('data-file-base="/child"');
+});
+it("isolates controlled fold and measurement caches from other views", () => {
+	const first = transcriptCache();
+	first.turns.set("a", true);
+	expect(transcriptCache().turns.size).toBe(0);
+	expect(transcriptCache("parent").turns.size).toBe(0);
+});
+it("rechecks a bound action after session or connection changes", async () => {
+	const editMessage = vi.fn(async () => {});
+	const forkMessage = vi.fn(async () => {});
+	const continueTurn = vi.fn(async () => {});
+	const switchBranch = vi.fn(async () => {});
+	const locateEntry = vi.fn(async () => {});
+	useApp.setState({ editMessage, forkMessage, continueTurn, switchBranch });
+	useTreeView.setState({ locateEntry });
+	const initial = useApp.getState();
+	const actions = transcriptActions("parent", connection)!;
+	const invoke = async () => {
+		actions.fork("u");
+		actions.resume?.();
+		actions.locate?.("a");
+		actions.switchBranch("u", 1);
+		return actions.edit("u", "changed");
+	};
+	for (const change of [
+		{ activeSessionId: "child" },
+		{ connection: { ...connection } },
+		{ syncingSessions: { parent: true as const } },
+		{ unloadedSessions: { parent: true as const } },
+		{ sessionStates: { parent: { ...parent, readOnly: true } } },
+	]) {
+		useApp.setState(change);
+		expect(await invoke()).toBe(false);
+		useApp.setState(initial, true);
+	}
+	expect(await invoke()).toBe(true);
+	for (const fn of [forkMessage, continueTurn, locateEntry, switchBranch, editMessage])
+		expect(fn).toHaveBeenCalledTimes(1);
+	expect(locateEntry).toHaveBeenCalledWith("parent", "a");
+	expect(forkMessage).toHaveBeenCalledWith("parent", "u");
+	expect(transcriptActions("parent", undefined)).toBeUndefined();
+	expect(transcriptActions("parent", { ...connection, capabilities: [] })).toMatchObject({
+		locate: undefined,
+		resume: undefined,
+	});
+});

@@ -1,0 +1,74 @@
+/**
+ * Gateway-wide settings a client can change: `$ARGONIUM_HOME/settings.json`, holding only what differs from the
+ * defaults. Read at every use, so a change applies to the next request, tool call or new session without a restart.
+ */
+
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ArgonSettings, PermissionRule, PiSettings } from "@argonium/shared";
+import type { GatewayConfig } from "./config.ts";
+
+export interface SettingsStore {
+	readonly pi: PiSettings;
+	readonly argon: ArgonSettings;
+	update(change: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> }): void;
+	/** Remember an "always allow" answer. */
+	addRule(rule: PermissionRule): void;
+}
+
+export function openSettings(config: GatewayConfig): SettingsStore {
+	const file = join(config.home, "settings.json");
+	const stored: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> } = existsSync(file)
+		? JSON.parse(readFileSync(file, "utf8"))
+		: {};
+	const save = () => writeFileSync(file, JSON.stringify(stored, null, "\t"), { mode: 0o600 });
+	const piDefaults: PiSettings = {
+		steeringMode: "one-at-a-time",
+		followUpMode: "one-at-a-time",
+		compaction: true,
+		retry: true,
+		imageAutoResize: true,
+		blockImages: false,
+		enableSkillCommands: false,
+		defaultProjectTrust: "trusted",
+	};
+	const argonDefaults: ArgonSettings = {
+		gptApplyPatch: false,
+		openaiFeatures: "off",
+		// ARGONIUM_PERMISSION=auto is the starting point; a mode chosen in a client replaces it.
+		permissions: { defaultMode: config.permission === "auto" ? "full-access" : "workspace-write", rules: [] },
+		sandbox: { allowedDomains: [] },
+	};
+	return {
+		get pi() {
+			return { ...piDefaults, ...stored.pi };
+		},
+		get argon() {
+			return {
+				...argonDefaults,
+				...stored.argon,
+				permissions: { ...argonDefaults.permissions, ...stored.argon?.permissions },
+			};
+		},
+		update(change) {
+			// A key sent as null clears the stored value, as JSON has no undefined.
+			const merge = <T extends object>(target: Partial<T> | undefined, source: Partial<T>): Partial<T> => {
+				const next: Record<string, unknown> = { ...target };
+				for (const [key, value] of Object.entries(source)) {
+					if (value === null || value === undefined) delete next[key];
+					else next[key] = value;
+				}
+				return next as Partial<T>;
+			};
+			if (change.pi) stored.pi = merge(stored.pi, change.pi);
+			if (change.argon) stored.argon = merge(stored.argon, change.argon);
+			save();
+		},
+		addRule(rule) {
+			const { permissions } = this.argon;
+			if (permissions.rules.some((other) => other.tool === rule.tool && other.command === rule.command)) return;
+			stored.argon = { ...stored.argon, permissions: { ...permissions, rules: [...permissions.rules, rule] } };
+			save();
+		},
+	};
+}

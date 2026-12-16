@@ -1,0 +1,547 @@
+/**
+ * Loaded sessions. Each one follows a Durable conversation, keeps the authoritative SessionState, and turns every
+ * change into sequenced protocol events with a replay buffer, so a client that drops can catch up by `sinceSeq`.
+ */
+
+import { randomUUID } from "node:crypto";
+import {
+	applySessionEvent,
+	type ImageData,
+	type InteractionResponse,
+	type PermissionMode,
+	type SessionEventEnvelope,
+	type SessionSnapshot,
+	type SessionState,
+	type SessionSummary,
+} from "@argonium/shared";
+import type { Conversation } from "@earendil-works/pi-durable";
+import { branchPoints, neighbour } from "./branches.ts";
+import { log } from "./config.ts";
+import { eventsBetween } from "./diff.ts";
+import { context, type Engine, type SessionRecord } from "./engine.ts";
+import {
+	type DurableView,
+	entryBefore,
+	imagesOf,
+	lastEntryId,
+	lastRunAborted,
+	projectSession,
+	queuedSubmissionIds,
+	sleepingTaskIds,
+} from "./project.ts";
+import { RequestError } from "./server.ts";
+import { navigationTarget, sessionTree } from "./tree.ts";
+
+const REPLAY_BUFFER = 2000;
+
+export const sessionPathOf = (sessionId: string) => `argonium:${sessionId}`;
+export const sessionIdOfPath = (sessionPath: string) => sessionPath.replace(/^argonium:/, "");
+
+export class LoadedSession {
+	state!: SessionState;
+	seq = 0;
+	view!: DurableView;
+	private readonly buffer: SessionEventEnvelope[] = [];
+	private stop: (() => Promise<void>) | undefined;
+
+	private constructor(
+		readonly id: string,
+		public conversation: Conversation,
+		private record: SessionRecord,
+		private readonly engine: Engine,
+		private readonly emit: (envelope: SessionEventEnvelope) => void,
+		private readonly statsChanged: (session: LoadedSession) => void,
+		private readonly settled: (session: LoadedSession) => void,
+	) {}
+
+	static async load(
+		id: string,
+		conversation: Conversation,
+		record: SessionRecord,
+		engine: Engine,
+		emit: (envelope: SessionEventEnvelope) => void,
+		statsChanged: (session: LoadedSession) => void,
+		settled: (session: LoadedSession) => void,
+	) {
+		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, settled);
+		session.stop = await engine.watch(conversation, (view) => session.onView(view));
+		return session;
+	}
+
+	private onView(view: DurableView) {
+		this.view = view;
+		this.refresh();
+	}
+
+	/** Follow another conversation from now on (the session was rewound onto a fork). Clients get the new transcript. */
+	async rebind(conversation: Conversation, record: SessionRecord) {
+		await this.stop?.();
+		this.conversation = conversation;
+		this.record = record;
+		this.stop = await this.engine.watch(conversation, (view) => this.onView(view));
+	}
+
+	setRecord(record: SessionRecord) {
+		this.record = record;
+		this.refresh();
+	}
+
+	/** Recompute the state from committed data and publish whatever changed. */
+	refresh() {
+		if (!this.view) return;
+		// An approval is live only while its call is still parked; anything else is a leftover of a call that moved on.
+		const parked = sleepingTaskIds(this.view);
+		const approvals = this.engine.approvals(this.id).filter(
+			// A subagent's calls park in its own conversation, which this view does not show.
+			(approval) => approval.subagent !== undefined || parked.has(approval.taskId),
+		);
+		const target = projectSession(
+			this.view,
+			{
+				sessionId: this.id,
+				sessionPath: sessionPathOf(this.id),
+				cwd: this.record.cwd,
+				name: this.record.name,
+				permissionMode: this.engine.permissionMode(this.id),
+				planMode: this.engine.planMode(this.id),
+				modelInfo: (model) => this.engine.models.info(model),
+				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
+				branchPoints: (userMessages) => branchPoints(this.record.branches, this.record.conversationId, userMessages),
+			},
+			approvals,
+		);
+		if (!this.state) {
+			this.state = target;
+			this.checkStats();
+			return;
+		}
+		const wasRunning = this.running;
+		const { events, exact } = eventsBetween(this.state, target, lastRunAborted(this.view));
+		if (!exact && process.env.ARGONIUM_LOG_RESETS) log(`session ${this.id}: change sent as a reset`);
+		for (const event of events) {
+			this.state = applySessionEvent(this.state, event);
+			const envelope = { sessionId: this.id, seq: ++this.seq, event };
+			this.buffer.push(envelope);
+			if (this.buffer.length > REPLAY_BUFFER) this.buffer.shift();
+			this.emit(envelope);
+		}
+		this.checkStats();
+		if (wasRunning && !this.running && this.state.lastRunOutcome === "completed") this.settled(this);
+	}
+
+	/** The index's message count and first message follow the transcript, so a resent prompt never counts twice. */
+	userMessages() {
+		const users = this.state.items.filter((item) => item.kind === "user");
+		return { count: users.length, first: users[0]?.kind === "user" ? users[0].text.slice(0, 200) : "" };
+	}
+
+	private checkStats() {
+		const { count, first } = this.userMessages();
+		if (count !== this.record.messageCount || first !== this.record.firstMessage) this.statsChanged(this);
+	}
+
+	snapshot(): SessionSnapshot {
+		return { state: this.state, seq: this.seq };
+	}
+
+	/** Events after `sinceSeq`, or undefined when the buffer no longer reaches back that far. */
+	replay(sinceSeq: number): SessionEventEnvelope[] | undefined {
+		if (sinceSeq > this.seq) return undefined;
+		if (sinceSeq === this.seq) return [];
+		const first = this.buffer[0];
+		if (!first || first.seq > sinceSeq + 1) return undefined;
+		return this.buffer.filter((envelope) => envelope.seq > sinceSeq);
+	}
+
+	get running() {
+		return this.state.status === "running";
+	}
+
+	async close() {
+		await this.stop?.();
+	}
+}
+
+export class SessionRegistry {
+	private readonly loaded = new Map<string, Promise<LoadedSession>>();
+	/** In-process subscribers (chat channels): every session's events, whoever is attached. Set by the gateway. */
+	onEvent: (listener: (envelope: SessionEventEnvelope) => void) => () => void = () => () => undefined;
+
+	constructor(
+		private readonly engine: Engine,
+		private readonly emit: (envelope: SessionEventEnvelope) => void,
+		private readonly sessionsChanged: () => void,
+		/** A session started another one that clients showing it should open. */
+		private readonly sessionRequested: (fromSessionId: string, sessionPath: string) => void = () => {},
+	) {
+		engine.onApprovalsChanged((sessionId) => {
+			void this.loaded.get(sessionId)?.then((session) => session.refresh());
+			// Nobody may be watching a session whose call just parked: load it so its approval reaches clients.
+			if (!this.loaded.has(sessionId)) void this.open(sessionId).catch(() => undefined);
+			this.sessionsChanged();
+		});
+	}
+
+	/** After a restart: load every session with unfinished work, so their events and approvals flow again. */
+	async resumeAll() {
+		for (const id of Object.keys(this.engine.sessions())) await this.open(id).catch(() => undefined);
+	}
+
+	async create(cwd: string): Promise<LoadedSession> {
+		const { id } = await this.engine.createSession(cwd);
+		this.sessionsChanged();
+		return this.open(id);
+	}
+
+	open(id: string): Promise<LoadedSession> {
+		let session = this.loaded.get(id);
+		if (!session) {
+			session = (async () => {
+				const conversation = await this.engine.conversation(id);
+				const record = this.engine.sessions()[id];
+				if (!conversation || !record) throw new SessionNotFound(id);
+				return LoadedSession.load(
+					id,
+					conversation,
+					record,
+					this.engine,
+					this.emit,
+					(loaded) => {
+						const { count, first } = loaded.userMessages();
+						void this.update(id, (stored) => {
+							stored.messageCount = count;
+							stored.firstMessage = first;
+						}).catch(() => undefined);
+					},
+					(loaded) => void this.nameAfterFirstAnswer(loaded).catch(() => undefined),
+				);
+			})();
+			this.loaded.set(id, session);
+			session.catch(() => this.loaded.delete(id));
+		}
+		return session;
+	}
+
+	async get(id: string): Promise<LoadedSession> {
+		return this.open(id);
+	}
+
+	/** Sessions nobody has written in yet stay out of the list, except the one the client is looking at. */
+	async list(includeEmptyId?: string): Promise<SessionSummary[]> {
+		const summaries: SessionSummary[] = [];
+		for (const [id, record] of Object.entries(this.engine.sessions())) {
+			if (record.deleted) continue;
+			if (record.messageCount === 0 && id !== includeEmptyId) continue;
+			const session = await this.loaded.get(id)?.catch(() => undefined);
+			summaries.push({
+				sessionId: id,
+				sessionPath: sessionPathOf(id),
+				cwd: record.cwd,
+				...(record.name === undefined ? {} : { name: record.name }),
+				firstMessage: record.firstMessage,
+				messageCount: record.messageCount,
+				createdAt: record.createdAt,
+				modifiedAt: record.modifiedAt,
+				...(record.lastPromptAt === undefined ? {} : { lastPromptAt: record.lastPromptAt }),
+				loaded: session !== undefined,
+				running: session?.running ?? false,
+				...(session?.state.lastRunOutcome ? { lastRunOutcome: session.state.lastRunOutcome } : {}),
+				...(session && session.state.pendingInteractions.length > 0 ? { awaitingInput: true } : {}),
+				...(record.archived ? { archived: true } : {}),
+				...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
+			});
+		}
+		return summaries.sort((a, b) => b.modifiedAt - a.modifiedAt);
+	}
+
+	async update(id: string, change: (record: SessionRecord) => void) {
+		const record = await this.engine.updateSession(id, change);
+		if (!record) throw new SessionNotFound(id);
+		const session = await this.loaded.get(id)?.catch(() => undefined);
+		session?.setRecord(record);
+		this.sessionsChanged();
+		return record;
+	}
+
+	async prompt(id: string, clientMessageId: string, text: string, steer: boolean, images: readonly ImageData[] = []) {
+		const session = await this.open(id);
+		const busy = session.running;
+		const content =
+			images.length === 0
+				? text
+				: [
+						...(text ? [{ type: "text" as const, text }] : []),
+						...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+					];
+		// `requestId` makes the submission exactly-once: a resend finds the first one.
+		await session.conversation.submit(
+			{ type: "input", content, requestId: clientMessageId, ...(steer ? { whenBusy: "steer" as const } : {}) },
+			context,
+		);
+		await this.update(id, (record) => {
+			record.modifiedAt = record.lastPromptAt = Date.now();
+		});
+		return busy ? ("queued" as const) : ("started" as const);
+	}
+
+	/** Run again on the context as it is, after a run that ended without an answer. */
+	async continue(id: string, clientMessageId: string) {
+		const session = await this.open(id);
+		if (session.running) throw new RequestError("conflict", "The session is still working.");
+		await session.conversation.submit({ type: "continue", requestId: clientMessageId }, context);
+		return "started" as const;
+	}
+
+	/** Replace a user message: the session goes back to just before it and runs `text` from there. */
+	async editMessage(id: string, itemId: string, text: string, clientMessageId: string) {
+		const session = await this.open(id);
+		const item = session.state.items.find((candidate) => candidate.id === itemId);
+		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
+		const before = entryBefore(session.view, item.entryId);
+		if (!before.found) throw new RequestError("not_found", "No such message in this session.");
+		if (session.running) await session.conversation.abort(context);
+		const ordinal = session.state.items.filter((candidate) => candidate.kind === "user").indexOf(item);
+		const record = await this.engine.rewindSession(id, before.previous, session.view, ordinal);
+		const conversation = await this.engine.conversation(id);
+		if (!conversation) throw new SessionNotFound(id);
+		await session.rebind(conversation, record);
+		return this.prompt(id, clientMessageId, text, false);
+	}
+
+	/** Show the previous or next version of an edited user message, with what followed it. */
+	async switchBranch(id: string, itemId: string, direction: -1 | 1) {
+		const session = await this.open(id);
+		if (session.running) throw new RequestError("conflict", "The session is still working.");
+		const users = session.state.items.filter((candidate) => candidate.kind === "user");
+		const ordinal = users.findIndex((candidate) => candidate.id === itemId);
+		const record = this.engine.sessions()[id];
+		if (!record) throw new SessionNotFound(id);
+		const target =
+			ordinal === -1 ? undefined : neighbour(record.branches ?? [], record.conversationId, ordinal, direction);
+		if (target === undefined) throw new RequestError("not_found", "No such version of this message.");
+		const shown = await this.engine.showBranch(id, target);
+		const conversation = await this.engine.conversation(id);
+		if (!conversation) throw new SessionNotFound(id);
+		await session.rebind(conversation, shown);
+	}
+
+	/** A new session holding this one's transcript up to just before a user message; returns that message's text. */
+	async fork(id: string, itemId: string) {
+		const session = await this.open(id);
+		const item = session.state.items.find((candidate) => candidate.id === itemId);
+		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
+		const before = entryBefore(session.view, item.entryId);
+		const fork = await this.engine.forkSession(id, before.previous, session.view);
+		await this.adopt(fork.id, session);
+		return { sessionPath: sessionPathOf(fork.id), text: item.text };
+	}
+
+	/** A new session holding a copy of this one's transcript. */
+	async clone(id: string) {
+		const session = await this.open(id);
+		const fork = await this.engine.forkSession(id, lastEntryId(session.view), session.view);
+		await this.adopt(fork.id, session);
+		return { sessionPath: sessionPathOf(fork.id) };
+	}
+
+	/** A fork starts listed (it already has messages) and named after its source. */
+	private async adopt(forkId: string, source: LoadedSession) {
+		const fork = await this.open(forkId);
+		const { count, first } = fork.userMessages();
+		await this.update(forkId, (record) => {
+			record.messageCount = count;
+			record.firstMessage = first || source.userMessages().first;
+			if (source.state.name) record.name = source.state.name;
+		});
+	}
+
+	async compact(id: string, instructions?: string) {
+		await this.open(id);
+		if (!(await this.engine.compact(id, instructions || undefined))) {
+			throw new RequestError("bad_request", "Nothing to compact yet: the conversation is still short.");
+		}
+	}
+
+	/** Withdraw everything queued behind the running work and return it, so the client can put it back in the composer. */
+	async clearQueue(id: string) {
+		const session = await this.open(id);
+		const queue = session.state.queue;
+		await this.engine.withdraw(queuedSubmissionIds(session.view));
+		return queue;
+	}
+
+	async setModel(id: string, model: { provider: string; modelId: string }) {
+		await this.open(id);
+		await this.engine.setModel(id, model);
+	}
+
+	async setThinkingLevel(id: string, level: string) {
+		const session = await this.open(id);
+		const offered = session.state.availableThinkingLevels;
+		if (offered.length > 0 && !offered.includes(level))
+			throw new RequestError("bad_request", `This model has no thinking level "${level}".`);
+		await this.engine.setThinkingLevel(id, level);
+	}
+
+	async setPermissionMode(id: string, mode: PermissionMode) {
+		const session = await this.open(id);
+		await this.engine.setPermissionMode(id, mode);
+		session.setRecord(this.engine.sessions()[id]!);
+	}
+
+	async images(id: string, target: { itemId?: string; toolCallId?: string }): Promise<ImageData[]> {
+		return imagesOf((await this.open(id)).view, target);
+	}
+
+	/** The default permission mode or the offered models changed: loaded sessions show the new state. */
+	async refreshAll() {
+		for (const loading of this.loaded.values()) (await loading.catch(() => undefined))?.refresh();
+	}
+
+	/**
+	 * Name a session after its first exchange, with the session's own model. A name the user chose is never replaced,
+	 * and a session is asked about once.
+	 */
+	private async nameAfterFirstAnswer(session: LoadedSession) {
+		const record = this.engine.sessions()[session.id];
+		const model = session.state.model;
+		if (!record || record.name !== undefined || record.autoNamed || !model || model.provider === "faux") return;
+		const question = session.userMessages().first;
+		if (!question) return;
+		// Marked first, so a failed or slow request is not repeated after every later run.
+		await this.update(session.id, (stored) => {
+			stored.autoNamed = true;
+		});
+		const answer = session.state.items.find((item) => item.kind === "assistant");
+		const reply =
+			answer?.kind === "assistant"
+				? answer.blocks.map((block) => (block.type === "text" ? block.text : "")).join("")
+				: "";
+		const title = await this.engine.ask(
+			{ provider: model.provider, modelId: model.id },
+			"You name conversations. Answer with a title of at most six words for the conversation below, in the language the user wrote in. No quotes, no trailing punctuation, nothing else.",
+			`User:\n${question}\n\nAssistant:\n${reply.slice(0, 600)}`,
+		);
+		const name = title
+			?.split("\n")[0]
+			?.replace(/^["'“”「]+|["'“”」.。]+$/g, "")
+			.trim()
+			.slice(0, 80);
+		if (!name) return;
+		await this.update(session.id, (stored) => {
+			if (stored.name === undefined) stored.name = name;
+		});
+	}
+
+	async abort(id: string) {
+		const session = await this.open(id);
+		await session.conversation.abort(context);
+	}
+
+	async respond(id: string, interactionId: string, response: InteractionResponse): Promise<boolean> {
+		const session = await this.open(id);
+		if (!session.state.pendingInteractions.some((interaction) => interaction.id === interactionId)) return false;
+		const taskId = interactionId.replace(/^approval:/, "");
+		const interaction = session.state.pendingInteractions.find((candidate) => candidate.id === interactionId);
+		if (interaction?.kind === "ask" || interaction?.kind === "plan_approval") {
+			const { result, fresh } = await this.engine.answerQuestion(taskId, response);
+			session.setRecord(this.engine.sessions()[id]!);
+			if (fresh) await this.implementFresh(id, fresh);
+			return result === "delivered";
+		}
+		// A cancelled approval card declines the call.
+		const decision = "decision" in response ? response.decision : "deny";
+		const result = await this.engine.answerApproval(taskId, decision, "rule" in response ? response.rule : undefined);
+		// "Allow for this session" changed the record's grants.
+		if (decision === "allow_session") session.setRecord(this.engine.sessions()[id]!);
+		return result === "delivered";
+	}
+
+	private async tree(id: string) {
+		const record = this.engine.sessions()[id];
+		if (!record) throw new SessionNotFound(id);
+		const sources = await this.engine.branchViews(id);
+		return sessionTree(id, sources, record.branches ?? [], record.conversationId, record.labels);
+	}
+
+	async getTree(id: string) {
+		return (await this.tree(id)).snapshot;
+	}
+
+	/** Go to a node of the session tree: show the branch that ends there, or start a new one from it. */
+	async navigateTree(id: string, targetId: string, toLatestLeaf: boolean) {
+		const session = await this.open(id);
+		if (session.running) throw new RequestError("conflict", "The session is still working.");
+		const tree = await this.tree(id);
+		const target = navigationTarget(tree, targetId, toLatestLeaf);
+		if (!target) throw new RequestError("not_found", "No such point in this session.");
+		const rebind = async (record: SessionRecord) => {
+			const conversation = await this.engine.conversation(id);
+			if (!conversation) throw new SessionNotFound(id);
+			await session.rebind(conversation, record);
+		};
+		const current = String(this.engine.sessions()[id]!.conversationId);
+		if ("show" in target) {
+			if (target.show !== current) {
+				const shown = (await this.engine.branchViews(id)).find(
+					(source) => String(source.conversationId) === target.show,
+				);
+				if (shown) await rebind(await this.engine.showBranch(id, shown.conversationId));
+			}
+		} else {
+			// A new branch that keeps the transcript through the chosen point.
+			const place = target.fork;
+			if (String(place.conversationId) !== current)
+				await rebind(await this.engine.showBranch(id, place.conversationId));
+			await rebind(await this.engine.rewindSession(id, place.tailEntryId, session.view, place.usersThrough));
+		}
+		return { cancelled: false, activeLeafId: (await this.tree(id)).snapshot.activeLeafId };
+	}
+
+	async setEntryLabel(id: string, entryId: string, label: string | undefined) {
+		await this.engine.updateSession(id, (record) => {
+			const labels = { ...record.labels };
+			if (label?.trim()) labels[entryId] = label.trim();
+			else delete labels[entryId];
+			record.labels = labels;
+		});
+	}
+
+	async setPlanMode(id: string, active: boolean) {
+		const session = await this.open(id);
+		await this.engine.setPlanMode(id, active);
+		session.setRecord(this.engine.sessions()[id]!);
+	}
+
+	/** Start a session in the same directory that implements an approved plan, and tell clients to open it. */
+	private async implementFresh(from: string, plan: { plan: string; planPath: string; title?: string }) {
+		const source = this.engine.sessions()[from];
+		if (!source) return;
+		const session = await this.create(source.cwd);
+		if (plan.title) {
+			await this.engine.updateSession(session.id, (record) => {
+				record.name = plan.title;
+			});
+		}
+		await this.prompt(session.id, randomUUID(), `Implement this plan.\n\n${plan.plan}`, false);
+		this.sessionRequested(from, sessionPathOf(session.id));
+	}
+
+	async remove(id: string) {
+		const session = await this.loaded.get(id)?.catch(() => undefined);
+		if (session?.running) await session.conversation.abort(context);
+		await session?.close();
+		this.loaded.delete(id);
+		// Durable has no "delete conversation" yet; the index stops listing it.
+		await this.engine.updateSession(id, (record) => {
+			record.deleted = true;
+		});
+		this.sessionsChanged();
+	}
+}
+
+export class SessionNotFound extends Error {
+	constructor(id: string) {
+		super(`No such session: ${id}`);
+	}
+}

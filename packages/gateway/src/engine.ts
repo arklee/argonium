@@ -1,0 +1,718 @@
+/**
+ * Everything that touches Pi Durable: the Harness, the approval gate, and the session index document.
+ * Durable is experimental and its API moves between releases, so its types stop here and in project.ts.
+ */
+
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import {
+	AgentDoc,
+	type Conversation,
+	createRegistry,
+	defineDoc,
+	defineExtension,
+	defineSignal,
+	defineTool,
+	Harness,
+	hook,
+	type JsonObject,
+	section,
+	ToolTask,
+} from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { bool, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
+import { type Branch, conversationsOf } from "./branches.ts";
+import type { GatewayConfig } from "./config.ts";
+import { openPreviews } from "./diffs.ts";
+import {
+	ASK,
+	askPrompts,
+	askResult,
+	askTool,
+	EXIT_PLAN_MODE,
+	exitPlanModeTool,
+	planInstructions,
+	planResult,
+	validateAskResponse,
+} from "./interactive-tools.ts";
+import { type ModelChoice, setupModels } from "./models.ts";
+import { needsApproval, readOnlyCommand, suggestRule } from "./permissions.ts";
+import { type DurableView, type PendingApproval, textOf } from "./project.ts";
+import { createPromptExtension } from "./prompt.ts";
+import { openSettings, type SettingsStore } from "./settings.ts";
+
+export const context = BACKGROUND_CONTEXT;
+
+/** The answer a parked tool call waits for: an approval, or for `ask` and `exit_plan_mode` the user's `response`. */
+const Approval = defineSignal({
+	name: "argonium.approval",
+	version: 1,
+	schema: obj({ allow: bool(), response: opt(unknown()) }),
+});
+const DAY = 24 * 60 * 60 * 1000;
+const SUBAGENT = "subagent";
+
+export interface SessionRecord {
+	conversationId: number | string;
+	cwd: string;
+	name?: string;
+	firstMessage: string;
+	messageCount: number;
+	createdAt: number;
+	modifiedAt: number;
+	lastPromptAt?: number;
+	archived?: boolean;
+	pinnedAt?: number;
+	deleted?: boolean;
+	/** Unset: follows the settings' default mode. */
+	permissionMode?: PermissionMode;
+	/** Rules granted with "allow for this session". */
+	grants?: PermissionRule[];
+	/** The name was made up from the first exchange; the user has not chosen one. */
+	autoNamed?: boolean;
+	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
+	children?: { conversationId: number | string; readOnly: boolean }[];
+	/** Bookmarks in the session tree, by step id (`<conversation>:<entry>`). */
+	labels?: Record<string, string>;
+	/** Plan Mode is on: the session only reads, and writes its plan file, until the plan is approved. */
+	planMode?: boolean;
+	/** The conversations this session left behind or moved onto when a message was edited (branches.ts). */
+	branches?: Branch[];
+}
+
+/** The gateway's index of conversations. Durable has no "list conversations", and titles, pins and so on are ours. */
+// Stored as plain JSON; `SessionRecord` is its shape.
+const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject> }>({
+	kind: "argonium.sessions",
+	version: 1,
+	scope: "session",
+	initial: () => ({ sessions: {} }),
+	checkpointWhen: () => false,
+});
+
+export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" | "invalid";
+export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
+
+export interface Engine {
+	readonly models: Awaited<ReturnType<typeof setupModels>>;
+	readonly settings: SettingsStore;
+	/** Start running unfinished work. Call once listeners are attached: resuming reruns parked approval gates. */
+	start(): void;
+	/** The index as of the last commit. The gateway is the only writer, so this copy is always current. */
+	sessions(): Record<string, SessionRecord>;
+	updateSession(id: string, change: (record: SessionRecord) => void): Promise<SessionRecord | undefined>;
+	createSession(cwd: string): Promise<{ id: string; record: SessionRecord }>;
+	/**
+	 * A new session that continues from another one's transcript up to and including entry `at`; with no entry, an
+	 * empty session in the same directory with the same model.
+	 */
+	forkSession(id: string, at: string | undefined, view: DurableView): Promise<{ id: string; record: SessionRecord }>;
+	/**
+	 * Move a session back: it continues from its transcript up to and including entry `at` (nothing, when undefined),
+	 * on a fork, so what came after stays in storage as another branch. `ordinal`: which user message is being
+	 * replaced (0 for the first). Used to edit and resend a message.
+	 */
+	rewindSession(id: string, at: string | undefined, view: DurableView, ordinal: number): Promise<SessionRecord>;
+	/** Show another of the session's branches (one of `branches`, or the conversation the first branch left). */
+	showBranch(id: string, conversationId: number | string): Promise<SessionRecord>;
+	/** One short model answer outside any conversation (session titles). Undefined when the model cannot be reached. */
+	ask(model: ModelChoice, systemPrompt: string, text: string): Promise<string | undefined>;
+	/** Applies from the next model request; a running request keeps what it started with. */
+	setModel(id: string, model: ModelChoice): Promise<void>;
+	setThinkingLevel(id: string, level: string): Promise<void>;
+	/** The mode a session's tool calls are checked against. */
+	permissionMode(id: string): PermissionMode;
+	/** Change a session's mode; calls already waiting that the new mode lets through run. */
+	setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
+	conversation(id: string): Promise<Conversation | undefined>;
+	/** Withdraw the inputs queued behind a session's running work. */
+	withdraw(submissionIds: readonly unknown[]): Promise<void>;
+	/** Watch one conversation's whole transcript; `listener` gets the first value, then every later one. */
+	watch(conversation: Conversation, listener: (view: DurableView) => void): Promise<() => Promise<void>>;
+	/**
+	 * Start a compaction. False when it ended at once with nothing to summarize: the conversation is still shorter
+	 * than what a compaction keeps. True while it is still working, which the session state shows.
+	 */
+	compact(id: string, instructions?: string): Promise<boolean>;
+	/** The change a file-changing tool call was about to make, taken just before it ran. Kept in memory only. */
+	previewOf(toolCallId: string): FileDiff[] | undefined;
+	/** A snapshot of every conversation of a session, a fork always after the conversation it came from. */
+	branchViews(id: string): Promise<{ conversationId: number | string; view: DurableView }[]>;
+	planMode(id: string): PlanModeState;
+	setPlanMode(id: string, active: boolean): Promise<void>;
+	/**
+	 * Answer a waiting `ask` or `exit_plan_mode` call. An approved plan turns Plan Mode off; `plan` is returned
+	 * when the user wants it implemented in a new session.
+	 */
+	answerQuestion(
+		taskId: string,
+		response: InteractionResponse,
+	): Promise<{ result: ApprovalAnswer; fresh?: { plan: string; planPath: string; title?: string } }>;
+	/** Approvals the gate is waiting on for one session. */
+	approvals(sessionId: string): PendingApproval[];
+	onApprovalsChanged(listener: (sessionId: string) => void): void;
+	/** `rule`: what "allow for this session" / "always allow" should cover, when the client chose it. */
+	answerApproval(taskId: string, decision: ApprovalDecision, rule?: PermissionRule): Promise<ApprovalAnswer>;
+	close(): Promise<void>;
+}
+
+export const sessionIdOf = (conversationId: number | string) => `c${conversationId}`;
+
+export async function openEngine(config: GatewayConfig): Promise<Engine> {
+	const models = await setupModels(config.providerEnv, config.home);
+	const settings = openSettings(config);
+	models.preferred = () => {
+		const model = settings.pi.defaultModel;
+		return model ? { provider: model.provider, modelId: model.id } : undefined;
+	};
+	const pending = new Map<string, PendingApproval & { rawTaskId: unknown; sessionId: string }>();
+	const approvalListeners = new Set<(sessionId: string) => void>();
+	const approvalsChanged = (sessionId: string) =>
+		queueMicrotask(() => {
+			for (const listener of approvalListeners) listener(sessionId);
+		});
+
+	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
+	let index: Record<string, SessionRecord> = {};
+	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
+	const sessionOfConversation = (conversationId: unknown) => {
+		const key = String(conversationId);
+		for (const [id, record] of Object.entries(index)) if (String(record.conversationId) === key) return id;
+		for (const [id, record] of Object.entries(index))
+			if (record.children?.some((child) => String(child.conversationId) === key)) return id;
+		return sessionIdOf(key);
+	};
+	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
+	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
+	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }) => {
+		const record = index[sessionId];
+		const rules = [...settings.argon.permissions.rules, ...(record?.grants ?? [])];
+		return needsApproval(call, modeOf(sessionId), record?.cwd ?? config.defaultCwd, rules);
+	};
+
+	const subagentTool = defineTool({
+		name: SUBAGENT,
+		description: [
+			"Hand a self-contained task to a subagent and wait for its report. The subagent starts with no knowledge of this conversation: put everything it needs in `task` (goal, paths, what to report back).",
+			'`agent`: "explore" only reads (searching and reading code, answering questions about it); "general" can also change files and run commands, under the same permissions as you.',
+			"Use it for broad searches and independent side tasks whose details you do not need in your own context. Several calls in one message run in parallel. Do not use it for a single file read or a simple command.",
+		].join("\n"),
+		parameters: obj({
+			task: str({ minLength: 1, description: "The complete task, with everything the subagent needs to know." }),
+			agent: opt(oneOf(["explore", "general"], { description: 'Default "general".' })),
+		}),
+		async execute(args, api, ctx) {
+			const sessionId = sessionOfConversation(api.conversationId);
+			const record = index[sessionId];
+			if (!record) throw new Error("This conversation belongs to no session.");
+			const readOnly = args.agent === "explore";
+			// Remembered in the call's task: a rerun after a restart waits for the same subagent instead of starting another.
+			let childId = await api.memo<string | number>("argonium.subagent.conversation", ctx);
+			let submissionId = await api.memo<string | number>("argonium.subagent.submission", ctx);
+			if (childId === undefined) {
+				const parent = (await api.agent(ctx)) as { model?: ModelChoice };
+				const conversation = await harness.createConversation(
+					{
+						ownership: { kind: "task", taskId: api.taskId },
+						agent: startingAgent(parent.model ?? models.model, record.cwd),
+					},
+					ctx,
+				);
+				childId = await api.memo("argonium.subagent.conversation", conversation.id as never as string | number, ctx);
+			}
+			const current = index[sessionId] ?? record;
+			if (!current.children?.some((child) => String(child.conversationId) === String(childId))) {
+				await writeRecord(sessionId, {
+					...current,
+					children: [...(current.children ?? []), { conversationId: childId, readOnly }],
+				});
+			}
+			const conversation = await harness.conversation(childId as never, ctx);
+			if (!conversation) throw new Error("The subagent's conversation is gone.");
+			try {
+				if (submissionId === undefined) {
+					const submission = await conversation.submit({ type: "input", content: args.task }, ctx);
+					submissionId = await api.memo("argonium.subagent.submission", submission.id as never as string | number, ctx);
+				}
+				const submission = await harness.submission(submissionId as never, ctx);
+				await submission?.wait(ctx);
+				const watch = await conversation.watch(ctx, { min: 5000, max: 10000 });
+				const view = watch.value as unknown as DurableView;
+				await watch.stop();
+				const answers = view.entries.filter((entry) => entry.kind === "pi.assistant");
+				const last = answers.at(-1)?.model?.at(-1);
+				const report = textOf(last?.content).trim();
+				const toolCalls = view.entries.filter((entry) => entry.kind === "pi.tool-result").length;
+				if (last?.stopReason === "error" || last?.stopReason === "aborted" || !report) {
+					return {
+						isError: true,
+						output: [
+							{
+								type: "text",
+								text: `The subagent ended without a report${last?.errorMessage ? `: ${last.errorMessage}` : "."}`,
+							},
+						],
+					};
+				}
+				return {
+					output: [{ type: "text", text: report }],
+					details: { agent: args.agent ?? "general", toolCalls, llmCalls: answers.length },
+				};
+			} finally {
+				// Whatever its calls were still waiting for is moot now.
+				let dropped = false;
+				for (const [taskId, item] of pending) {
+					if (item.subagent === String(childId) && pending.delete(taskId)) dropped = true;
+				}
+				if (dropped) approvalsChanged(sessionId);
+			}
+		},
+	});
+
+	const Approvals = defineExtension({
+		name: "argonium-approvals",
+		hooks: [
+			hook(ToolTask, {
+				// A durable gate: the call parks before it runs and holds no process. Reopening the Harness reruns
+				// parked gates, which is what rebuilds `pending` after a restart.
+				beforeTool: async (call, api, ctx) => {
+					const key = call.id;
+					const taskId = String(api.taskId);
+					const sessionId = sessionOfConversation(api.conversationId);
+					const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
+					const state = await api.readSignal(Approval, key, ctx);
+					const child = index[sessionId]?.children?.find(
+						(candidate) => String(candidate.conversationId) === String(api.conversationId),
+					);
+					if (child) {
+						// A subagent does its task and reports: it neither asks the user nor starts subagents of its own.
+						if (call.name === ASK || call.name === EXIT_PLAN_MODE || call.name === SUBAGENT)
+							return { block: `Subagents cannot call ${call.name}.` };
+						if (child.readOnly && planModeVerdict(call, cwd, "") !== undefined)
+							return {
+								block: "This subagent only reads: it cannot change files or run commands that change anything.",
+							};
+					}
+					const settle = () => {
+						if (pending.delete(taskId)) approvalsChanged(sessionId);
+					};
+					const park = async (what: Partial<PendingApproval>) => {
+						const until = await api.memo(`argonium.approval.until.${key}`, api.now() + DAY, ctx);
+						const createdAt = await api.memo(`argonium.approval.asked.${key}`, api.now(), ctx);
+						pending.set(taskId, {
+							rawTaskId: api.taskId,
+							sessionId,
+							taskId,
+							callId: key,
+							name: call.name,
+							arguments: call.arguments,
+							createdAt,
+							...(child ? { subagent: String(api.conversationId) } : {}),
+							...what,
+						});
+						approvalsChanged(sessionId);
+						return { sleep: { signals: [Approval.key(key)], until } };
+					};
+
+					// Questions: any answer lets the call through, and `afterTool` writes the result from it.
+					if (call.name === ASK || call.name === EXIT_PLAN_MODE) {
+						if (state !== undefined) {
+							settle();
+							return undefined;
+						}
+						if (call.name === ASK) {
+							try {
+								return park({ ask: askPrompts(call.arguments) });
+							} catch (error) {
+								return { block: error instanceof Error ? error.message : String(error) };
+							}
+						}
+						if (!index[sessionId]?.planMode) return { block: "Not in Plan Mode." };
+						const planPath = planPathOf(sessionId);
+						const plan = existsSync(planPath) ? readFileSync(planPath, "utf8") : "";
+						if (!plan.trim()) return { block: `Write a plan to ${planPath} before calling exit_plan_mode.` };
+						const title = (call.arguments as { title?: unknown }).title;
+						return park({ plan: { plan, planPath, ...(typeof title === "string" && title ? { title } : {}) } });
+					}
+
+					// Starting a subagent changes nothing by itself; what it does is asked about call by call.
+					if (call.name === SUBAGENT) return undefined;
+
+					if (index[sessionId]?.planMode && state === undefined) {
+						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
+						if (verdict === "plan-file") return undefined;
+						if (verdict !== undefined) {
+							settle();
+							return { block: verdict };
+						}
+					}
+
+					// Taken before the call runs, whether or not it has to wait: afterwards the old content is gone.
+					const diffs = previews.take(key, call, cwd);
+					if (state === undefined) {
+						if (!mustAsk(sessionId, call)) {
+							settle();
+							return undefined;
+						}
+						return park({ suggestedRule: suggestRule(call), ...(diffs ? { diffs } : {}) });
+					}
+					settle();
+					if (state.kind === "expired") return { block: "No approval within a day." };
+					return state.value.allow ? undefined : { block: "The user declined this tool call." };
+				},
+				afterTool: async (call, result, api, ctx) => {
+					if ((call.name !== ASK && call.name !== EXIT_PLAN_MODE) || result.isError) return result;
+					const state = await api.readSignal(Approval, call.id, ctx);
+					const response =
+						state?.kind === "expired" ? undefined : (state?.value.response as InteractionResponse | undefined);
+					if (call.name === EXIT_PLAN_MODE) {
+						const answer = response && "plan" in response ? response : undefined;
+						return { ...result, output: [{ type: "text", text: planResult(answer) }] };
+					}
+					const prompts = askPrompts(call.arguments);
+					const answers = response && "answers" in response ? response.answers : undefined;
+					return {
+						...result,
+						output: [{ type: "text", text: askResult(prompts, answers) }],
+						details: (answers ? { prompts, answers } : { prompts, cancelled: true }) as never,
+					};
+				},
+			}),
+		],
+		sections: [
+			section("plan_mode", (input) => {
+				const sessionId = sessionOfConversation(input.conversationId);
+				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;
+			}),
+		],
+		tools: [askTool, exitPlanModeTool, subagentTool],
+	});
+
+	const registry = createRegistry();
+	registry.install(createPromptExtension(config.home));
+	registry.install(
+		defineExtension({
+			name: "coding-tools",
+			tools: [
+				createReadTool(),
+				createWriteTool(),
+				createEditTool(),
+				// Read per command, so a change in Settings applies to the next one.
+				createBashTool({
+					prepare: (execution) => {
+						const prefix = settings.pi.shellCommandPrefix?.trim();
+						if (prefix) execution.command = `${prefix}\n${execution.command}`;
+					},
+				}),
+			],
+		}),
+	);
+	registry.install(Approvals);
+
+	const harness = await Harness.open(
+		await openNodeSqliteStorage(join(config.home, "argonium.sqlite")),
+		{
+			models: models.models,
+			registry,
+			env: ({ cwd }) =>
+				new NodeExecutionEnv({ cwd: cwd ?? config.defaultCwd, shellPath: settings.pi.shellPath?.trim() || undefined }),
+			// Read at every use: a setting changed in a client applies from the next request.
+			settings: () => ({
+				steeringMode: settings.pi.steeringMode,
+				followUpMode: settings.pi.followUpMode,
+				compaction: { enabled: settings.pi.compaction },
+				retry: { enabled: settings.pi.retry },
+			}),
+		},
+		context,
+	);
+	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
+	index = structuredClone(index);
+
+	const writeRecord = async (id: string, record: SessionRecord) => {
+		await harness.commit(async (tx) => {
+			(await tx.doc(SessionIndex)).sessions[id] = record as unknown as JsonObject;
+		}, context);
+		index = { ...index, [id]: record };
+	};
+	const startingAgent = (model: ModelChoice, cwd: string) => {
+		const known = models.models.getModel(model.provider, model.modelId);
+		const wanted = settings.pi.defaultThinkingLevel ?? "medium";
+		// A model that cannot reason gets "off"; one that can gets the nearest level it supports.
+		const thinkingLevel = known ? clampThinkingLevel(known as never, wanted as never) : undefined;
+		return { model, cwd, ...(thinkingLevel ? { thinkingLevel } : {}) };
+	};
+	const conversationOf = async (id: string) => {
+		const record = index[id];
+		if (!record || record.deleted) return undefined;
+		return harness.conversation(record.conversationId as never, context);
+	};
+	const required = async (id: string) => {
+		const conversation = await conversationOf(id);
+		if (!conversation) throw new Error(`No such session: ${id}`);
+		return conversation;
+	};
+	const forkConversation = async (id: string, at: string | undefined, view: DurableView) => {
+		const source = index[id];
+		const parent = await required(id);
+		const entry = at === undefined ? undefined : view.entries.find((candidate) => String(candidate.id) === at);
+		if (at !== undefined && !entry) throw new Error(`No such entry in ${id}: ${at}`);
+		if (entry) return parent.fork(entry.id as never, { ownership: { kind: "ownerless" } }, context);
+		// Nothing to keep: a fresh conversation with the same model, thinking level and directory.
+		const agent = view.docs["pi.agent"] as { model?: ModelChoice; thinkingLevel?: string } | undefined;
+		const starting = startingAgent(agent?.model ?? models.model, source!.cwd);
+		return harness.createConversation(
+			{
+				ownership: { kind: "ownerless" },
+				agent: { ...starting, ...(agent?.thinkingLevel ? { thinkingLevel: agent.thinkingLevel as never } : {}) },
+			},
+			context,
+		);
+	};
+	const signal = (item: { rawTaskId: unknown; callId: string }, allow: boolean, response?: unknown) =>
+		harness.signal(
+			item.rawTaskId as never,
+			Approval,
+			item.callId,
+			{ allow, ...(response === undefined ? {} : { response }) },
+			context,
+		);
+	/** Let through the waiting calls of a session that no longer need an answer. */
+	const releaseAllowed = async (sessionId: string) => {
+		for (const item of [...pending.values()]) {
+			if (item.sessionId === sessionId && !item.ask && !item.plan && !mustAsk(sessionId, item))
+				await signal(item, true);
+		}
+	};
+
+	return {
+		models,
+		settings,
+		start: () => harness.resume(),
+		sessions: () => index,
+		async updateSession(id, change) {
+			const current = index[id];
+			if (!current) return undefined;
+			const record = structuredClone(current);
+			change(record);
+			await writeRecord(id, record);
+			return record;
+		},
+		async createSession(cwd) {
+			const conversation = await harness.createConversation(
+				{ ownership: { kind: "ownerless" }, agent: startingAgent(models.model, cwd) },
+				context,
+			);
+			const id = sessionIdOf(conversation.id as never);
+			const now = Date.now();
+			const record: SessionRecord = {
+				conversationId: conversation.id as never,
+				cwd,
+				firstMessage: "",
+				messageCount: 0,
+				createdAt: now,
+				modifiedAt: now,
+			};
+			await writeRecord(id, record);
+			return { id, record };
+		},
+		async forkSession(id, at, view) {
+			const source = index[id]!;
+			const conversation = await forkConversation(id, at, view);
+			const forkId = sessionIdOf(conversation.id as never);
+			const now = Date.now();
+			const record: SessionRecord = {
+				conversationId: conversation.id as never,
+				cwd: source.cwd,
+				firstMessage: "",
+				messageCount: 0,
+				createdAt: now,
+				modifiedAt: now,
+				...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
+				...(source.grants ? { grants: source.grants } : {}),
+			};
+			await writeRecord(forkId, record);
+			return { id: forkId, record };
+		},
+		async rewindSession(id, at, view, ordinal) {
+			const source = index[id]!;
+			const conversation = await forkConversation(id, at, view);
+			const branch: Branch = { conversationId: conversation.id as never, parent: source.conversationId, at: ordinal };
+			const record: SessionRecord = {
+				...source,
+				conversationId: conversation.id as never,
+				modifiedAt: Date.now(),
+				branches: [...(source.branches ?? []), branch],
+			};
+			await writeRecord(id, record);
+			return record;
+		},
+		async showBranch(id, conversationId) {
+			const record: SessionRecord = { ...index[id]!, conversationId };
+			await writeRecord(id, record);
+			return record;
+		},
+		async ask(choice, systemPrompt, text) {
+			const model = models.models.getModel(choice.provider, choice.modelId);
+			if (!model) return undefined;
+			try {
+				const reply = await models.models.completeSimple(
+					model,
+					{ systemPrompt, messages: [{ role: "user", content: text, timestamp: Date.now() }] },
+					{ signal: AbortSignal.timeout(30_000) },
+				);
+				if (reply.stopReason === "error" || reply.stopReason === "aborted") return undefined;
+				return (
+					reply.content
+						.map((block) => (block.type === "text" ? block.text : ""))
+						.join("")
+						.trim() || undefined
+				);
+			} catch {
+				return undefined;
+			}
+		},
+		async setModel(id, model) {
+			const conversation = await required(id);
+			const agent = (await harness.snapshot(AgentDoc, conversation.id, context)) as
+				| { thinkingLevel?: string }
+				| undefined;
+			const known = models.models.getModel(model.provider, model.modelId);
+			// The level the session had may not exist on the new model.
+			const thinkingLevel =
+				known && agent?.thinkingLevel ? clampThinkingLevel(known as never, agent.thinkingLevel as never) : undefined;
+			await conversation.configure({ model, ...(thinkingLevel ? { thinkingLevel } : {}) }, context);
+		},
+		async setThinkingLevel(id, level) {
+			await (await required(id)).configure({ thinkingLevel: level as never }, context);
+		},
+		permissionMode: modeOf,
+		async setPermissionMode(id, mode) {
+			const current = index[id];
+			if (!current) throw new Error(`No such session: ${id}`);
+			await writeRecord(id, { ...current, permissionMode: mode });
+			await releaseAllowed(id);
+		},
+		conversation: conversationOf,
+		async withdraw(submissionIds) {
+			for (const submissionId of submissionIds) {
+				const submission = await harness.submission(submissionId as never, context);
+				await submission?.abort(context);
+			}
+		},
+		async watch(conversation, listener) {
+			// The protocol's clients keep the whole transcript for now, so the window is effectively unbounded.
+			// Paging through Durable's windowed view is a later protocol change.
+			const watch = await conversation.watch(context, { min: 5000, max: 10000 });
+			listener(watch.value as unknown as DurableView);
+			watch.start(async (call) => {
+				if (call.kind === "value") listener(call.value as unknown as DurableView);
+			});
+			return async () => {
+				await watch.stop();
+			};
+		},
+		async compact(id, instructions) {
+			const conversation = await conversationOf(id);
+			if (!conversation) return false;
+			const taskId = await conversation.compact(instructions, context);
+			const settled = await Promise.race([
+				harness.waitForTask(taskId, context),
+				new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500)),
+			]);
+			if (!settled) return true;
+			const outcome = settled.state.outcome;
+			// A compaction that failed shows its reason in the session's diagnostics instead.
+			if (outcome.status !== "completed") return true;
+			return outcome.result.entryId !== undefined || outcome.result.submissionId !== undefined;
+		},
+		previewOf: (toolCallId) => previews.get(toolCallId),
+		approvals: (sessionId) =>
+			[...pending.values()]
+				.filter((item) => item.sessionId === sessionId)
+				.map(({ rawTaskId: _raw, sessionId: _session, ...item }) => item),
+		onApprovalsChanged: (listener) => void approvalListeners.add(listener),
+		async branchViews(id) {
+			const record = index[id];
+			if (!record) return [];
+			const views: { conversationId: number | string; view: DurableView }[] = [];
+			for (const conversationId of conversationsOf(record.branches ?? [], record.conversationId)) {
+				const conversation = await harness.conversation(conversationId as never, context);
+				if (!conversation) continue;
+				const watch = await conversation.watch(context, { min: 5000, max: 10000 });
+				views.push({ conversationId, view: watch.value as unknown as DurableView });
+				await watch.stop();
+			}
+			return views;
+		},
+		planMode: (id) => ({ active: index[id]?.planMode === true, planPath: planPathOf(id) }),
+		async setPlanMode(id, active) {
+			const current = index[id];
+			if (!current || (current.planMode === true) === active) return;
+			if (active) mkdirSync(join(config.home, "plans"), { recursive: true });
+			await writeRecord(id, { ...current, planMode: active });
+		},
+		async answerQuestion(taskId, response) {
+			const item = pending.get(taskId);
+			if (!item) return { result: "not_found" };
+			let answer: InteractionResponse;
+			if (item.ask) answer = validateAskResponse(item.ask, response);
+			else if ("plan" in response)
+				answer = { plan: response.plan, ...(response.feedback ? { feedback: response.feedback } : {}) };
+			// A cancelled plan card keeps planning.
+			else answer = { plan: "revise" };
+			const approved = "plan" in answer && answer.plan !== "revise";
+			const current = index[item.sessionId];
+			// Before the call resumes, so the tool calls that follow already see the session out of Plan Mode.
+			if (approved && current) await writeRecord(item.sessionId, { ...current, planMode: false });
+			const result = await signal(item, true, answer);
+			const fresh =
+				"plan" in answer && answer.plan === "implement_fresh" && result === "delivered" ? item.plan : undefined;
+			return { result, ...(fresh ? { fresh } : {}) };
+		},
+		async answerApproval(taskId, decision, rule) {
+			const item = pending.get(taskId);
+			if (!item) return "not_found";
+			// A question answered as if it were an approval is a cancelled one.
+			if (item.ask || item.plan) return signal(item, true, item.ask ? { cancelled: true } : { plan: "revise" });
+			const granted = rule ?? item.suggestedRule;
+			if (decision === "allow_always" && granted) settings.addRule(granted);
+			const current = index[item.sessionId];
+			if (decision === "allow_session" && granted && current) {
+				await writeRecord(item.sessionId, { ...current, grants: [...(current.grants ?? []), granted] });
+			}
+			// First answer wins: Durable keeps one value per key and reports later ones as `duplicate`.
+			const result = await signal(item, decision !== "deny");
+			// A new rule may cover other calls that are waiting in this session.
+			if (decision === "allow_session" || decision === "allow_always") await releaseAllowed(item.sessionId);
+			return result;
+		},
+		close: () => harness.close(context),
+	};
+}
+
+/**
+ * What Plan Mode makes of a tool call: "plan-file" for a change to the plan itself (runs without asking), a reason
+ * when the call would change something else, undefined when it only reads.
+ */
+function planModeVerdict(
+	call: { name: string; arguments: unknown },
+	cwd: string,
+	planPath: string,
+): string | undefined {
+	const input = (call.arguments ?? {}) as { path?: unknown; command?: unknown };
+	if (call.name === "edit" || call.name === "write") {
+		if (typeof input.path === "string" && resolve(cwd, input.path) === planPath) return "plan-file";
+		return `Plan Mode is on: only the plan file (${planPath}) can be changed. Finish the plan and call exit_plan_mode.`;
+	}
+	if (call.name === "bash" || call.name === "powershell") {
+		if (typeof input.command === "string" && readOnlyCommand(input.command)) return undefined;
+		return "Plan Mode is on: only commands that read (ls, cat, grep, rg, find, git status/diff/log, …) can run, one simple command per part, without redirection or substitution.";
+	}
+	return undefined;
+}

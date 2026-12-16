@@ -1,0 +1,737 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "streamdown/styles.css";
+
+@source "../../gui-plugins/src";
+
+/* Streamdown ships Tailwind classes; paths are relative to the hoisted root node_modules. */
+@source "../../../node_modules/streamdown/dist/*.js";
+@source "../../../node_modules/@streamdown/code/dist/*.js";
+@source "../../../node_modules/@streamdown/cjk/dist/*.js";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+	--color-file-link: var(--file-link);
+	--font-heading: var(--font-sans);
+	/* Font roles come from the font preferences (lib/fonts.ts). */
+	--font-sans: var(--ui-font);
+	--font-mono: var(--code-font);
+	--text-sm: var(--ui-font-size);
+	--text-xs: calc(var(--ui-font-size) - 1px);
+	--color-sidebar-ring: var(--sidebar-ring);
+	--color-sidebar-border: var(--sidebar-border);
+	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+	--color-sidebar-accent: var(--sidebar-accent);
+	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+	--color-sidebar-primary: var(--sidebar-primary);
+	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar: var(--sidebar);
+	--color-chart-5: var(--chart-5);
+	--color-chart-4: var(--chart-4);
+	--color-chart-3: var(--chart-3);
+	--color-chart-2: var(--chart-2);
+	--color-chart-1: var(--chart-1);
+	--color-ring: var(--ring);
+	--color-input: var(--input);
+	--color-border: var(--border);
+	--color-destructive: var(--destructive);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-accent: var(--accent);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-muted: var(--muted);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-secondary: var(--secondary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-primary: var(--primary);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-popover: var(--popover);
+	--color-card-foreground: var(--card-foreground);
+	--color-card: var(--card);
+	--color-foreground: var(--foreground);
+	--color-background: var(--background);
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-2xl: calc(var(--radius) * 1.8);
+	--radius-3xl: calc(var(--radius) * 2.2);
+	--radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+	--background: oklch(0.986 0 0);
+	--foreground: oklch(0.145 0 0);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.145 0 0);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.145 0 0);
+	--primary: oklch(0.205 0 0);
+	--primary-foreground: oklch(0.985 0 0);
+	--file-link: oklch(0.49 0.1 250);
+	--secondary: oklch(0.955 0 0);
+	--secondary-foreground: oklch(0.205 0 0);
+	--muted: oklch(0.955 0 0);
+	--muted-foreground: oklch(0.556 0 0);
+	--accent: oklch(0.955 0 0);
+	--accent-foreground: oklch(0.205 0 0);
+	--destructive: oklch(0.577 0.245 27.325);
+	--border: oklch(0.928 0 0);
+	--input: oklch(0.915 0 0);
+	--ring: oklch(0.708 0 0);
+	--chart-1: oklch(0.87 0 0);
+	--chart-2: oklch(0.556 0 0);
+	--chart-3: oklch(0.439 0 0);
+	--chart-4: oklch(0.371 0 0);
+	--chart-5: oklch(0.269 0 0);
+	--radius: 0.625rem;
+	--sidebar: oklch(0.962 0 0);
+	--sidebar-foreground: oklch(0.145 0 0);
+	--sidebar-primary: oklch(0.205 0 0);
+	--sidebar-primary-foreground: oklch(0.985 0 0);
+	--sidebar-accent: oklch(0.915 0 0);
+	--sidebar-accent-foreground: oklch(0.205 0 0);
+	--sidebar-border: oklch(0.928 0 0);
+	--sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+	--background: oklch(0.198 0 0);
+	--foreground: oklch(0.93 0 0);
+	--card: oklch(0.242 0 0);
+	--card-foreground: oklch(0.93 0 0);
+	--popover: oklch(0.242 0 0);
+	--popover-foreground: oklch(0.93 0 0);
+	--primary: oklch(0.922 0 0);
+	--primary-foreground: oklch(0.205 0 0);
+	--file-link: oklch(0.72 0.08 252);
+	--secondary: oklch(0.275 0 0);
+	--secondary-foreground: oklch(0.93 0 0);
+	--muted: oklch(0.275 0 0);
+	--muted-foreground: oklch(0.708 0 0);
+	--accent: oklch(0.275 0 0);
+	--accent-foreground: oklch(0.93 0 0);
+	--destructive: oklch(0.704 0.191 22.216);
+	--border: oklch(1 0 0 / 8%);
+	--input: oklch(1 0 0 / 12%);
+	--ring: oklch(0.556 0 0);
+	--chart-1: oklch(0.87 0 0);
+	--chart-2: oklch(0.556 0 0);
+	--chart-3: oklch(0.439 0 0);
+	--chart-4: oklch(0.371 0 0);
+	--chart-5: oklch(0.269 0 0);
+	--sidebar: oklch(0.225 0 0);
+	--sidebar-foreground: oklch(0.93 0 0);
+	--sidebar-primary: oklch(0.488 0.243 264.376);
+	--sidebar-primary-foreground: oklch(0.985 0 0);
+	--sidebar-accent: oklch(0.285 0 0);
+	--sidebar-accent-foreground: oklch(0.93 0 0);
+	--sidebar-border: oklch(1 0 0 / 8%);
+	--sidebar-ring: oklch(0.556 0 0);
+}
+
+/* Defaults until lib/fonts.ts applies the saved preferences. */
+:root {
+	--ui-font:
+		-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+		"Helvetica Neue", Helvetica, Arial, sans-serif;
+	--content-font: var(--ui-font);
+	--code-font:
+		ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", "PingFang SC",
+		"Microsoft YaHei", monospace;
+	--ui-font-size: 13px;
+	--content-font-size: 14px;
+	--code-font-size: 13px;
+}
+body {
+	font-size: var(--ui-font-size);
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+	/* App chrome is not selectable, as in native apps; content areas opt back in below or with `select-text`. */
+	user-select: none;
+	-webkit-user-select: none;
+}
+:is(.argon-markdown, pre, code, kbd, samp, input, textarea, [contenteditable="true"], .xterm, .select-text) {
+	user-select: text;
+	-webkit-user-select: text;
+}
+/* Code at the code size, wherever it sits (tool output, diffs, inline code). */
+@utility fs-code {
+	font-size: var(--code-font-size);
+}
+.argon-code-token {
+	color: var(--shiki-light, inherit);
+	font-style: var(--shiki-light-font-style, inherit);
+	font-weight: var(--shiki-light-font-weight, inherit);
+	text-decoration: var(--shiki-light-text-decoration, inherit);
+}
+.dark .argon-code-token {
+	color: var(--shiki-dark, var(--shiki-light, inherit));
+	font-style: var(--shiki-dark-font-style, inherit);
+	font-weight: var(--shiki-dark-font-weight, inherit);
+	text-decoration: var(--shiki-dark-text-decoration, inherit);
+}
+/* Conversation text: messages, tool calls, the composer. */
+.argon-chat {
+	font-family: var(--content-font);
+	font-size: var(--content-font-size);
+	line-height: 1.65;
+	-webkit-font-smoothing: antialiased;
+}
+.argon-chat :is(code, pre, kbd, samp) {
+	font-family: var(--code-font);
+}
+
+/* Running sessions breathe slowly: dim and small, then bright and full size. */
+@keyframes argon-breathe {
+	0%,
+	100% {
+		opacity: 0.35;
+		transform: scale(0.8);
+	}
+	50% {
+		opacity: 1;
+		transform: scale(1.15);
+	}
+}
+
+.argon-breathe {
+	animation: argon-breathe 2s ease-in-out infinite;
+}
+
+/*
+ * "Working" text pulses its opacity. A moving text-clipped gradient looked nicer but repaints the text every
+ * frame (background-position cannot be composited) and kept the renderer + GPU at ~25% extra CPU while tools ran.
+ * Opacity runs on the compositor, so this costs almost nothing.
+ */
+@keyframes argon-shimmer {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+
+.argon-shimmer {
+	color: var(--color-muted-foreground);
+	animation: argon-shimmer 1.6s ease-in-out infinite;
+	will-change: opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.argon-shimmer {
+		animation: none;
+	}
+	.argon-breathe {
+		animation: none;
+		opacity: 0.7;
+	}
+}
+/*
+ * Long URLs and paths in prose break instead of widening the column (docs/transcript-redesign.md). Code blocks
+ * keep their lines and scroll sideways; table cells keep whole words, or every column would shrink to a letter.
+ */
+.argon-markdown {
+	overflow-wrap: anywhere;
+}
+.argon-markdown table {
+	overflow-wrap: normal;
+}
+/* Reply headings stay close to the body size, as in chat apps (not document-sized). */
+.argon-markdown > :first-child {
+	margin-top: 0;
+}
+.argon-markdown > :last-child {
+	margin-bottom: 0;
+}
+.argon-markdown p {
+	margin-block: 0.65em;
+}
+.argon-markdown :is(h1, h2, h3, h4, h5, h6) {
+	font-weight: 600;
+	line-height: 1.4;
+	letter-spacing: -0.012em;
+	margin-top: 1.3em;
+	margin-bottom: 0.45em;
+}
+.argon-markdown :is(h1, h2, h3, h4, h5, h6):first-child {
+	margin-top: 0;
+}
+.argon-markdown h1 {
+	font-size: 1.3em;
+}
+.argon-markdown h2 {
+	font-size: 1.18em;
+}
+.argon-markdown h3 {
+	font-size: 1.06em;
+}
+.argon-markdown :is(h4, h5, h6) {
+	font-size: 1em;
+}
+.argon-markdown :is(ul, ol) {
+	margin-block: 0.6em;
+}
+.argon-markdown li + li {
+	margin-top: 0.25em;
+}
+.argon-markdown li::marker {
+	color: var(--color-muted-foreground);
+}
+.argon-markdown blockquote {
+	margin-block: 0.85em;
+	border-left: 2px solid color-mix(in oklab, var(--color-foreground) 18%, transparent);
+	padding: 0.15em 0 0.15em 1em;
+	color: color-mix(in oklab, var(--color-foreground) 80%, transparent);
+}
+.argon-markdown hr {
+	margin-block: 1.35em;
+	border-color: color-mix(in oklab, var(--color-border) 75%, transparent);
+}
+
+/*
+ * Streamdown blocks come as a padded outer card around a bordered inner box. Flatten them to one
+ * frame and show the controls only on hover. Selectors use Streamdown's data-streamdown attributes;
+ * unlayered rules win over its Tailwind utilities.
+ */
+.argon-markdown [data-streamdown="code-block"] {
+	gap: 0;
+	margin-block: 0.85em;
+	padding: 0;
+	border-radius: 0.75rem;
+	border: 1px solid color-mix(in oklab, var(--color-border) 75%, transparent);
+	background: color-mix(in oklab, var(--color-muted) 48%, transparent);
+	overflow: hidden;
+}
+.argon-markdown [data-streamdown="code-block-header"] {
+	height: auto;
+	padding: 0.5em 1em;
+	border-bottom: 1px solid color-mix(in oklab, var(--color-border) 45%, transparent);
+	font-size: 0.75em;
+}
+.argon-markdown [data-streamdown="code-block-header"] > span {
+	margin: 0;
+	font-family: var(--font-sans);
+}
+.argon-markdown [data-streamdown="code-block-body"] {
+	padding: 0.7em 1em 0.85em;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	font-size: var(--code-font-size);
+	line-height: 1.6;
+}
+.argon-markdown [data-streamdown="code-block-body"] pre {
+	background: transparent;
+}
+.argon-markdown
+	:is([data-streamdown="code-block-actions"], [data-streamdown="table-wrapper"]:not(.fixed) > div:first-child) {
+	opacity: 0;
+	transition: opacity 120ms;
+}
+.argon-markdown [data-streamdown="code-block-actions"] {
+	border: 0;
+	background: transparent;
+	backdrop-filter: none;
+}
+.argon-markdown
+	:is([data-streamdown="code-block"], [data-streamdown="table-wrapper"]):is(:hover, :focus-within)
+	:is([data-streamdown="code-block-actions"], [data-streamdown="table-wrapper"] > div:first-child) {
+	opacity: 1;
+}
+.argon-markdown [data-streamdown="table-wrapper"]:not(.fixed) {
+	position: relative;
+	gap: 0;
+	margin-block: 0.75em;
+	padding: 0;
+	border: 0;
+	background: transparent;
+}
+.argon-markdown [data-streamdown="table-wrapper"]:not(.fixed) > div:last-child {
+	border-radius: 0.75rem;
+	border: 1px solid color-mix(in oklab, var(--color-border) 75%, transparent);
+	background: transparent;
+}
+/* The table's control row floats over the top-right corner instead of taking a line. */
+.argon-markdown [data-streamdown="table-wrapper"]:not(.fixed) > div:first-child:not(:only-child) {
+	position: absolute;
+	top: 0.25rem;
+	right: 0.25rem;
+	z-index: 1;
+	border-radius: 0.375rem;
+	background: var(--color-popover);
+}
+.argon-markdown :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) {
+	padding: 0.5em 0.9em;
+	font-size: 0.9em;
+}
+.argon-markdown [data-streamdown="inline-code"] {
+	font-size: var(--code-font-size);
+	background: color-mix(in oklab, var(--color-muted) 75%, transparent);
+	border: 1px solid color-mix(in oklab, var(--color-border) 65%, transparent);
+	border-radius: 0.35rem;
+	padding: 0.08em 0.35em;
+}
+/* Identifiers in narrow table columns should not break mid-word; the table scrolls instead. */
+.argon-markdown [data-streamdown="table-cell"] [data-streamdown="inline-code"] {
+	white-space: nowrap;
+}
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+	body {
+		@apply bg-background text-foreground;
+	}
+	html {
+		@apply font-sans;
+	}
+	html,
+	body,
+	#root {
+		@apply h-full overflow-hidden;
+	}
+}
+
+/*
+ * Windows / Linux draw a full-width track with arrow buttons by default. Replace it with a slim, rounded thumb on a
+ * transparent track, like macOS overlay scrollbars. Uses ::-webkit-scrollbar (not scrollbar-color) because the
+ * standard properties still keep the arrow buttons on Windows; elements that set scrollbar-width opt out.
+ */
+:root:not([data-platform="mac"]) {
+	--scrollbar-thumb: color-mix(in oklab, var(--foreground) 22%, transparent);
+	--scrollbar-thumb-hover: color-mix(in oklab, var(--foreground) 42%, transparent);
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar {
+	width: 10px;
+	height: 10px;
+	background: transparent;
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-track,
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-corner {
+	background: transparent;
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-button {
+	display: none;
+	width: 0;
+	height: 0;
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb {
+	background-color: var(--scrollbar-thumb);
+	background-clip: padding-box;
+	border: 2px solid transparent;
+	border-radius: 9999px;
+	min-height: 32px;
+	min-width: 32px;
+}
+/* Hide only the thumb, keeping the gutter stable and keyboard-focused regions discoverable. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+	:root:not([data-platform="mac"]) :where(:not(:hover, :focus-within))::-webkit-scrollbar-thumb {
+		background-color: transparent;
+	}
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb:hover {
+	background-color: var(--scrollbar-thumb-hover);
+	border-width: 1px;
+}
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb:active {
+	background-color: color-mix(in oklab, var(--foreground) 55%, transparent);
+}
+
+/*
+ * Inside a process detail panel only the panel scrolls (docs/transcript-redesign.md): blocks that cap their own
+ * height elsewhere (code, output, diffs) grow to full height here. Important, so it also wins over inline caps:
+ * Streamdown puts its code-block and table max-height (400px by default) in a style attribute.
+ */
+.argon-detail * {
+	/* biome-ignore lint/complexity/noImportantStyles: only !important beats Streamdown's inline max-height. */
+	max-height: none !important;
+}
+
+/*
+ * A scrolling box fades out at an edge that has more content past it, instead of relying on the scrollbar to say
+ * so. Driven by the box's own scroll position; a box that does not scroll has an inactive timeline and no fade.
+ */
+@property --argon-fade-top {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+@property --argon-fade-bottom {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+@keyframes argon-scroll-fade {
+	0% {
+		--argon-fade-top: 0px;
+		--argon-fade-bottom: 20px;
+	}
+	8%,
+	92% {
+		--argon-fade-top: 20px;
+		--argon-fade-bottom: 20px;
+	}
+	100% {
+		--argon-fade-top: 20px;
+		--argon-fade-bottom: 0px;
+	}
+}
+@supports (animation-timeline: scroll()) {
+	.argon-scroll-fade {
+		mask-image: linear-gradient(
+			to bottom,
+			transparent 0,
+			#000 var(--argon-fade-top),
+			#000 calc(100% - var(--argon-fade-bottom)),
+			transparent 100%
+		);
+		animation: argon-scroll-fade linear both;
+		animation-timeline: scroll(self);
+	}
+}
+
+/* Desktop window controls overlay the app's existing 48px header row. */
+/* Streamdown portals the fullscreen table outside .argon-markdown. Keep its
+ * toolbar below both the Electron drag region and native window buttons. */
+:root[data-window-chrome] [data-streamdown="table-fullscreen"] {
+	padding-top: 48px;
+}
+
+/* Keep Linux window buttons usable while trying window chrome in onboarding. */
+:root:has(.window-onboarding-drag) .window-controls {
+	z-index: 60;
+}
+
+:root[data-window-chrome] .window-onboarding-drag {
+	-webkit-app-region: drag;
+	user-select: none;
+}
+:root[data-window-chrome] .window-onboarding-drag [role="dialog"] {
+	-webkit-app-region: no-drag;
+	user-select: text;
+}
+.window-drag-strip {
+	display: none;
+}
+:root[data-window-chrome] .window-drag-strip {
+	display: block;
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: 8px;
+	z-index: 30;
+	-webkit-app-region: drag;
+}
+:root[data-window-chrome] :is(.window-sidebar-header, .window-chat-header, .window-side-panel-header) {
+	-webkit-app-region: drag;
+	user-select: none;
+}
+:root[data-window-chrome]
+	:is(.window-sidebar-header, .window-chat-header, .window-side-panel-header)
+	:is(button, a, input, [role="button"], [role="tab"]) {
+	-webkit-app-region: no-drag;
+}
+/*
+ * The sidebar toggle stays put (after the traffic lights on macOS) whether the sidebar is shown or
+ * not; the sidebar header and, with the sidebar hidden, the chat header leave room for it.
+ */
+:root {
+	--sidebar-toggle-left: 10px;
+	--sidebar-toggle-space: calc(var(--sidebar-toggle-left) + 28px + 6px);
+}
+:root[data-window-chrome="darwin"] {
+	--sidebar-toggle-left: 74px;
+}
+.sidebar-toggle {
+	position: fixed;
+	top: 10px;
+	left: var(--sidebar-toggle-left);
+	z-index: 40;
+}
+:root[data-window-chrome] :is(.sidebar-toggle, .window-no-drag) {
+	-webkit-app-region: no-drag;
+}
+.window-sidebar-header {
+	padding-left: var(--sidebar-toggle-space);
+}
+.window-chat-header {
+	transition:
+		padding-left 200ms ease-out,
+		padding-right 200ms ease-out;
+}
+.window-side-panel-header {
+	transition: padding-left 200ms ease-out;
+}
+:root[data-sidebar-collapsed] .window-chat-header {
+	padding-left: calc(var(--sidebar-toggle-space) + 4px);
+}
+@media (prefers-reduced-motion: reduce) {
+	.window-chat-header,
+	.window-side-panel-header {
+		transition: none;
+	}
+}
+:root[data-window-chrome="win32"] {
+	--window-controls-space: max(
+		150px,
+		calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px)
+	);
+}
+
+:root[data-window-chrome="linux"] {
+	/* Three 40px buttons, gaps and the right inset of .window-controls. */
+	--window-controls-space: 140px;
+}
+:root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) .window-chat-header {
+	padding-right: var(--window-controls-space);
+}
+:root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) [data-side-panel-open="true"] .window-chat-header {
+	padding-right: 1rem;
+}
+:root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) .window-side-panel-header {
+	padding-right: var(--window-controls-space);
+}
+:root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) .window-offline-banner {
+	padding-right: var(--window-controls-space);
+}
+
+/* Keep content at its expanded width while the outer panel slides shut. */
+.sliding-side-panel {
+	--side-panel-expanded-width: max(20rem, min(var(--side-panel-width), calc(100cqw - 22.5rem)));
+	width: 0;
+}
+.sliding-side-panel[data-open="true"],
+.sliding-side-panel-content {
+	width: var(--side-panel-expanded-width);
+}
+@container panels (max-width: 42.5rem) {
+	.sliding-side-panel {
+		--side-panel-expanded-width: 100cqw;
+	}
+	:root[data-sidebar-collapsed] .window-side-panel-header {
+		padding-left: calc(var(--sidebar-toggle-space) + 4px);
+	}
+}
+
+/* Syntax colors of the side panel's editor (CodeMirror classHighlighter, decisions D42). */
+.cm-editor {
+	--tok-keyword: #cf222e;
+	--tok-string: #0a3069;
+	--tok-number: #0550ae;
+	--tok-comment: #6e7781;
+	--tok-type: #953800;
+	--tok-function: #8250df;
+	--tok-property: #0550ae;
+	--tok-tag: #116329;
+	--tok-meta: #6e7781;
+	--tok-inserted: #116329;
+	--tok-deleted: #82071e;
+}
+.dark .cm-editor {
+	--tok-keyword: #ff7b72;
+	--tok-string: #a5d6ff;
+	--tok-number: #79c0ff;
+	--tok-comment: #8b949e;
+	--tok-type: #ffa657;
+	--tok-function: #d2a8ff;
+	--tok-property: #79c0ff;
+	--tok-tag: #7ee787;
+	--tok-meta: #8b949e;
+	--tok-inserted: #7ee787;
+	--tok-deleted: #ffa198;
+}
+.cm-editor :is(.tok-keyword, .tok-operator.tok-keyword) {
+	color: var(--tok-keyword);
+}
+.cm-editor :is(.tok-string, .tok-string2, .tok-url, .tok-literal) {
+	color: var(--tok-string);
+}
+.cm-editor :is(.tok-number, .tok-bool, .tok-atom) {
+	color: var(--tok-number);
+}
+.cm-editor .tok-comment {
+	color: var(--tok-comment);
+	font-style: italic;
+}
+.cm-editor :is(.tok-typeName, .tok-className, .tok-namespace) {
+	color: var(--tok-type);
+}
+.cm-editor :is(.tok-variableName.tok-definition, .tok-macroName, .tok-labelName) {
+	color: var(--tok-function);
+}
+.cm-editor .tok-propertyName {
+	color: var(--tok-property);
+}
+.cm-editor .tok-meta {
+	color: var(--tok-meta);
+}
+.cm-editor .tok-heading {
+	color: var(--tok-keyword);
+	font-weight: 600;
+}
+.cm-editor .tok-strong {
+	font-weight: 600;
+}
+.cm-editor .tok-emphasis {
+	font-style: italic;
+}
+.cm-editor .tok-link {
+	text-decoration: underline;
+}
+.cm-editor .tok-inserted {
+	color: var(--tok-inserted);
+}
+.cm-editor .tok-deleted {
+	color: var(--tok-deleted);
+}
+.cm-editor .tok-invalid {
+	color: var(--destructive);
+}
+
+/* Process rows (tool summaries, tool calls, thoughts) recede behind the reply's text; hover brings one back. */
+.argon-process {
+	opacity: 0.78;
+	transition: opacity 150ms;
+}
+.dark .argon-process {
+	opacity: 0.76;
+}
+.argon-process:hover,
+.argon-process:focus-visible,
+.argon-process[aria-expanded="true"] {
+	opacity: 1;
+}
+
+@layer argon-extensions;
+
+/*
+ * Dialogs and settings: controls sit on the surface as soft fills, not outlined boxes. One rule set for all of them,
+ * so a dialog built from the shared primitives needs no styling of its own. Unlayered on purpose: it has to win over the
+ * primitives' utility classes.
+ */
+[data-slot="dialog-content"] [data-slot="button"][data-variant="outline"],
+[data-slot="dialog-content"] [data-slot="input"],
+[data-slot="dialog-content"] [data-slot="textarea"],
+[data-slot="dialog-content"] [data-slot="select-trigger"]:not([data-quiet]) {
+	border-color: transparent;
+	background-color: color-mix(in oklab, var(--foreground) 6%, transparent);
+	box-shadow: none;
+	border-radius: 0.5rem;
+}
+[data-slot="dialog-content"] [data-slot="button"][data-variant="outline"]:hover:not(:disabled),
+[data-slot="dialog-content"] [data-slot="select-trigger"]:not([data-quiet]):hover:not(:disabled) {
+	background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+[data-slot="dialog-content"] [data-slot="input"]:focus-visible,
+[data-slot="dialog-content"] [data-slot="textarea"]:focus-visible {
+	background-color: color-mix(in oklab, var(--foreground) 4%, transparent);
+	border-color: color-mix(in oklab, var(--foreground) 28%, transparent);
+	box-shadow: none;
+}

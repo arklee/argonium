@@ -1,0 +1,69 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
+
+export interface GatewayConfig {
+	home: string;
+	/** How this gateway shows up in clients; the hostname when unset. */
+	name?: string;
+	host: string;
+	port: number;
+	token: string;
+	/** Directory new sessions start in when the client names none. */
+	defaultCwd: string;
+	/** "ask": every mutating tool call waits for an approval. "auto": none does. */
+	permission: "ask" | "auto";
+	allowedOrigins: string[];
+	/** Built web client to serve from the gateway's own origin, when present. */
+	webRoot?: string;
+	/**
+	 * Provider settings: the process environment, over `$ARGONIUM_HOME/gateway.env`, over the file
+	 * `ARGONIUM_ENV_FILE` names. Kept out of `process.env` so the agent's shell never inherits API keys.
+	 */
+	providerEnv: Record<string, string | undefined>;
+	/** A public relay this gateway dials out to, so devices reach it without a public address (relay.ts). */
+	relay?: { url: string; gatewayId: string };
+}
+
+/** The web client built by `npm run build`, served from the gateway's own origin when it exists. */
+const BUNDLED_WEB = join(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+	const home = env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
+	mkdirSync(home, { recursive: true, mode: 0o700 });
+	// One static token for now, kept across restarts so open clients reconnect. Device pairing replaces it.
+	const tokenFile = join(home, "token");
+	if (!env.ARGONIUM_TOKEN && !existsSync(tokenFile)) {
+		writeFileSync(tokenFile, randomBytes(24).toString("hex"), { mode: 0o600 });
+	}
+	const readEnv = (file: string | undefined) => (file && existsSync(file) ? parseEnv(readFileSync(file, "utf8")) : {});
+	// gateway.env may point at another env file (one a different project already keeps), so keys live in one place.
+	const own = readEnv(join(home, "gateway.env"));
+	const fromFile = { ...readEnv(env.ARGONIUM_ENV_FILE ?? own.ARGONIUM_ENV_FILE), ...own };
+	const setting = (name: string) => env[name] ?? fromFile[name];
+	// The relay addresses this gateway by a random id, made once; it is an address, not a secret.
+	const idFile = join(home, "gateway-id");
+	if (!existsSync(idFile)) writeFileSync(idFile, randomBytes(9).toString("base64url"), { mode: 0o600 });
+	const relayUrl = setting("ARGONIUM_RELAY_URL")?.replace(/\/+$/, "");
+	return {
+		home,
+		...(relayUrl ? { relay: { url: relayUrl, gatewayId: readFileSync(idFile, "utf8").trim() } } : {}),
+		name: setting("ARGONIUM_NAME"),
+		providerEnv: { ...fromFile, ...env },
+		host: env.ARGONIUM_HOST ?? "127.0.0.1",
+		port: Number(env.ARGONIUM_PORT ?? 7979),
+		token: env.ARGONIUM_TOKEN ?? readFileSync(tokenFile, "utf8").trim(),
+		defaultCwd: env.ARGONIUM_CWD ?? homedir(),
+		permission: env.ARGONIUM_PERMISSION === "auto" ? "auto" : "ask",
+		allowedOrigins: (env.ARGONIUM_ALLOWED_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
+			.split(",")
+			.map((origin) => origin.trim())
+			.filter(Boolean),
+		webRoot: env.ARGONIUM_WEB_ROOT ?? (existsSync(join(BUNDLED_WEB, "index.html")) ? BUNDLED_WEB : undefined),
+	};
+}
+
+export const log = (...args: unknown[]) => console.error(new Date().toISOString(), ...args);

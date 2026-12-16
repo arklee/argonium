@@ -1,0 +1,740 @@
+/**
+ * End-to-end check of the gateway over the real protocol, with the scripted faux model:
+ * multi-client sync, idempotent prompts, approvals (first answer wins), replay by `sinceSeq`,
+ * and three `kill -9` cases: parked on an approval, mid tool run, mid model stream.
+ *
+ *   npm run verify
+ */
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+	applySessionEvent,
+	type SessionEventEnvelope,
+	type SessionSnapshot,
+	type SessionState,
+	WebSocketAgentClient,
+} from "@argonium/shared";
+import WebSocket from "ws";
+import { canonical } from "../src/diff.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const home = mkdtempSync(join(tmpdir(), "argonium-verify-"));
+const PORT = 7993;
+const TOKEN = "verify-token";
+
+let gateway: ChildProcess | undefined;
+async function startGateway(extraEnv: Record<string, string> = {}) {
+	gateway = spawn(process.execPath, ["--import", "tsx", join(here, "../src/main.ts")], {
+		cwd: join(here, ".."),
+		env: {
+			...process.env,
+			ARGONIUM_HOME: home,
+			ARGONIUM_PORT: String(PORT),
+			ARGONIUM_TOKEN: TOKEN,
+			ARGONIUM_CWD: home,
+			ARGONIUM_ENV_FILE: "/dev/null",
+			OPENAI_API_KEY: "",
+			...extraEnv,
+		},
+		stdio: ["ignore", "ignore", "pipe"],
+	});
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error("gateway did not start")), 30_000);
+		gateway!.stderr!.on("data", (chunk) => {
+			const text = String(chunk);
+			if (process.env.VERBOSE) process.stderr.write(text);
+			if (text.includes("gateway listening")) {
+				clearTimeout(timer);
+				resolve();
+			}
+		});
+	});
+}
+async function killGateway() {
+	const child = gateway!;
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	child.kill("SIGKILL");
+	await exited;
+}
+
+/** A protocol client that mirrors one session the way the web client does: snapshot, then the shared reducer. */
+class Mirror {
+	client: WebSocketAgentClient;
+	state!: SessionState;
+	seq = 0;
+	resets = 0;
+	events = 0;
+	private waiters: (() => void)[] = [];
+	constructor(
+		readonly name: string,
+		token = TOKEN,
+	) {
+		this.client = new WebSocketAgentClient({
+			url: `ws://127.0.0.1:${PORT}`,
+			token,
+			clientName: name,
+			requestTimeoutMs: 8000,
+			WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
+		});
+		this.client.onSessionEvent((envelope) => this.onEvent(envelope));
+	}
+	private onEvent(envelope: SessionEventEnvelope) {
+		if (!this.state || envelope.sessionId !== this.state.sessionId || envelope.seq <= this.seq) return;
+		if (envelope.seq !== this.seq + 1) throw new Error(`${this.name}: gap in seq (${this.seq} -> ${envelope.seq})`);
+		this.seq = envelope.seq;
+		this.events += 1;
+		if (envelope.event.type === "reset") this.resets += 1;
+		this.state = applySessionEvent(this.state, envelope.event);
+		for (const waiter of this.waiters.splice(0)) waiter();
+	}
+	adopt(snapshot: SessionSnapshot) {
+		this.state = snapshot.state;
+		this.seq = snapshot.seq;
+	}
+	async create(cwd: string) {
+		this.adopt(await this.client.request("sessions.create", { cwd }));
+	}
+	async open(sessionPath: string) {
+		this.adopt(await this.client.request("sessions.open", { sessionPath }));
+	}
+	prompt(text: string, clientMessageId: string) {
+		return this.client.request("sessions.prompt", { sessionId: this.state.sessionId, clientMessageId, text });
+	}
+	respond(decision: "allow" | "deny") {
+		const interaction = this.state.pendingInteractions[0]!;
+		return this.client.request("interactions.respond", {
+			sessionId: this.state.sessionId,
+			interactionId: interaction.id,
+			response: { decision },
+		});
+	}
+	async until(what: string, predicate: () => boolean, timeoutMs = 30_000) {
+		const deadline = Date.now() + timeoutMs;
+		while (!predicate()) {
+			const left = deadline - Date.now();
+			if (left <= 0) {
+				const last = this.state.items.at(-1);
+				throw new Error(
+					`${this.name}: timed out waiting for ${what} (${this.state.status}, ${this.state.pendingInteractions.length} pending, ${this.count("assistant")} answers, last ${last?.kind}: ${JSON.stringify(last).slice(0, 300)})`,
+				);
+			}
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, Math.min(left, 250));
+				this.waiters.push(() => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
+		}
+	}
+	idle() {
+		return this.state.status === "idle" && this.state.queue.followUp.length === 0;
+	}
+	count(kind: string) {
+		return this.state.items.filter((item) => item.kind === kind).length;
+	}
+	lastAnswer() {
+		const last = this.state.items.at(-1);
+		return last?.kind === "assistant"
+			? last.blocks.map((block) => (block.type === "text" ? block.text : "")).join("")
+			: "";
+	}
+	tool(index: number) {
+		return Object.values(this.state.tools)[index];
+	}
+}
+
+const results: [string, boolean][] = [];
+function check(name: string, ok: boolean, detail = "") {
+	results.push([name, ok]);
+	console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
+}
+const short = (text: string) => text.slice(0, 60).replace(/\n/g, " ");
+
+async function main() {
+	await startGateway();
+	let a = new Mirror("A");
+	const b = new Mirror("B");
+	await a.create(home);
+	const sessionPath = a.state.sessionPath!;
+	await b.open(sessionPath);
+
+	// 1. one answer, two clients
+	await a.prompt("你好", "m1");
+	await a.until("answer", () => a.count("assistant") === 1 && a.idle());
+	await b.until("answer", () => b.count("assistant") === 1 && b.idle());
+	check(
+		"两个客户端状态一致",
+		canonical(a.state) === canonical(b.state) && a.lastAnswer().includes("你好"),
+		short(a.lastAnswer()),
+	);
+	check("流式输出走增量事件，没有整份重发", a.resets === 0 && a.events > 5, `${a.events} 个事件，${a.resets} 次 reset`);
+
+	// 2. idempotent prompt
+	await a.prompt("你好", "m1");
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	check("相同 clientMessageId 重发不重复执行", a.count("user") === 1);
+
+	// 3. session list
+	const { sessions } = await a.client.request("sessions.list", {});
+	check(
+		"会话列表包含该会话",
+		sessions.some((s) => s.sessionPath === sessionPath && s.firstMessage === "你好" && s.messageCount === 1),
+		JSON.stringify(sessions.map((s) => s.firstMessage)),
+	);
+
+	// 4. approval: both see it, first answer wins
+	await a.prompt("!echo approved-run", "m2");
+	await a.until("approval", () => a.state.pendingInteractions.length === 1);
+	await b.until("approval", () => b.state.pendingInteractions.length === 1);
+	const interaction = a.state.pendingInteractions[0]!;
+	check(
+		"两端都收到审批请求",
+		interaction.kind === "tool_approval" && canonical(interaction) === canonical(b.state.pendingInteractions[0]),
+		JSON.stringify((interaction as { args?: unknown }).args),
+	);
+	const first = await b.respond("allow");
+	const second = await a.respond("deny").catch(() => ({ accepted: false }));
+	await a.until("tool answer", () => a.tool(0)?.status === "done" && a.idle());
+	check("只接受第一次审批回答", first.accepted && !second.accepted);
+	check(
+		"批准后工具执行并得到回答",
+		a.lastAnswer().includes("approved-run") && a.state.pendingInteractions.length === 0,
+		short(a.lastAnswer()),
+	);
+
+	// 5. replay by sinceSeq: B misses a run, then catches up with events only
+	await b.client.request("sessions.detach", { sessionId: b.state.sessionId });
+	const missedFrom = b.seq;
+	await a.prompt("B 错过的一轮", "m3");
+	await a.until("answer", () => a.count("user") === 3 && a.idle());
+	const caught = await b.client.request("sessions.attach", { sessionId: b.state.sessionId, sinceSeq: missedFrom });
+	const replayed = "events" in caught;
+	if ("events" in caught)
+		for (const envelope of caught.events)
+			(b as unknown as { onEvent(e: SessionEventEnvelope): void }).onEvent(envelope);
+	check(
+		"断开后按 sinceSeq 补发事件并追平",
+		replayed && canonical(a.state) === canonical(b.state),
+		replayed ? `补发 ${(caught as { events: unknown[] }).events.length} 个事件` : "收到的是快照",
+	);
+
+	// 6. kill -9 while parked on an approval
+	await a.prompt("!echo after-restart", "m4");
+	await a.until("approval", () => a.state.pendingInteractions.length === 1);
+	await killGateway();
+	a.client.close();
+	b.client.close();
+	await startGateway();
+	a = new Mirror("A");
+	await a.open(sessionPath);
+	await a.until("approval after restart", () => a.state.pendingInteractions.length === 1);
+	check(
+		"等审批时杀进程，重启后审批仍在",
+		a.state.status === "running" && a.state.pendingInteractions[0]!.kind === "tool_approval",
+	);
+	await a.respond("allow");
+	await a.until("answer", () => a.idle() && a.lastAnswer().includes("after-restart"));
+	check("重启后批准，任务继续完成", true, short(a.lastAnswer()));
+
+	// 7. kill -9 while a tool is running (bash is not replay-safe)
+	await a.prompt("!echo started; sleep 30; echo finished", "m5");
+	await a.until("approval", () => a.state.pendingInteractions.length === 1);
+	await a.respond("allow");
+	await a.until("tool running", () =>
+		Object.values(a.state.tools).some((tool) => tool.status === "running" && tool.output?.includes("started")),
+	);
+	await killGateway();
+	a.client.close();
+	await startGateway();
+	a = new Mirror("A");
+	await a.open(sessionPath);
+	await a.until("run settles", () => a.idle(), 40_000);
+	const interrupted = Object.values(a.state.tools).at(-1)!;
+	check(
+		"工具运行中杀进程，重启后不重跑、告知模型被中断",
+		interrupted.status === "error" &&
+			/interrupt/i.test(interrupted.output ?? "") &&
+			!interrupted.output?.includes("finished"),
+		short(interrupted.output ?? ""),
+	);
+	check("中断后这一轮仍然收尾", a.state.items.at(-1)?.kind === "assistant" && a.lastAnswer().length > 0);
+
+	// 8. kill -9 while the model is streaming
+	await killGateway();
+	a.client.close();
+	await startGateway({ ARGONIUM_FAUX_TPS: "8" });
+	a = new Mirror("A");
+	await a.open(sessionPath);
+	await a.prompt("流式中断测试", "m6");
+	await a.until(
+		"partial stream",
+		() => a.state.items.at(-1)?.kind === "assistant" && a.lastAnswer().length > 10 && a.state.status === "running",
+	);
+	const partial = a.lastAnswer().length;
+	await killGateway();
+	a.client.close();
+	await startGateway({ ARGONIUM_FAUX_TPS: "200" });
+	a = new Mirror("A");
+	await a.open(sessionPath);
+	await a.until(
+		"answer after restart",
+		() => a.idle() && a.lastAnswer().includes("流式中断测试") && a.lastAnswer().length > partial,
+		40_000,
+	);
+	check("模型输出到一半杀进程，重启后自动重发并答完", a.count("user") === 6, `中断时已输出 ${partial} 字`);
+
+	// ---- 设备配对 ----
+	const http = `http://127.0.0.1:${PORT}`;
+	const pair = (code: string) =>
+		fetch(`${http}/pair`, { method: "POST", body: JSON.stringify({ code, name: "verify-phone" }) });
+	const { code } = await a.client.request("devices.createPairing", {});
+	const paired = (await (await pair(code)).json()) as { token: string; deviceId: string };
+	check("配对码换到设备令牌，且只能用一次", paired.token.startsWith("dev_") && (await pair(code)).status === 403);
+	const phone = new Mirror("phone", paired.token);
+	await phone.open(sessionPath);
+	const listed = (await a.client.request("devices.list", {})).devices;
+	check(
+		"设备用自己的令牌连上并看到同一会话",
+		canonical(phone.state) === canonical(a.state) && listed[0]?.connected === "direct",
+		listed[0]?.name,
+	);
+	let dropped = false;
+	phone.client.onConnectionChange((c) => {
+		if (c.status === "failed") dropped = true;
+	});
+	await a.client.request("devices.revoke", { deviceId: paired.deviceId });
+	for (let i = 0; i < 50 && !dropped; i++) await new Promise((r) => setTimeout(r, 100));
+	const again = new Mirror("phone2", paired.token);
+	const refused = await again.open(sessionPath).then(
+		() => false,
+		() => true,
+	);
+	check("吊销后设备立刻断开，旧令牌失效", dropped && refused);
+	again.client.close();
+	phone.client.close();
+
+	// ---- settings, permission modes, session controls, sign-in, workspace ------------------------------------------
+	const f = new Mirror("F");
+	const g = new Mirror("G");
+	await f.create(home);
+	await g.open(f.state.sessionPath!);
+	const sid = f.state.sessionId;
+	const req = f.client.request.bind(f.client);
+	const settled = async (mirror: Mirror, answers: number) =>
+		mirror.until(
+			`${answers} answers`,
+			() =>
+				mirror.idle() &&
+				mirror.state.items.filter((item) => item.kind === "assistant" && !item.streaming).length >= answers,
+		);
+
+	await req("sessions.setPermissionMode", { sessionId: sid, mode: "full-access" });
+	await f.prompt("!echo no-ask", "f-1");
+	await settled(f, 2);
+	check(
+		"full-access 模式下命令不询问直接执行",
+		f.state.permissionMode === "full-access" && f.lastAnswer().includes("no-ask"),
+		f.lastAnswer().slice(0, 30),
+	);
+
+	await req("sessions.setPermissionMode", { sessionId: sid, mode: "workspace-write" });
+	await f.prompt("!echo granted once", "f-2");
+	await f.until("approval", () => f.state.pendingInteractions.length === 1);
+	const asked = f.state.pendingInteractions[0]!;
+	const suggested = asked.kind === "tool_approval" ? asked.suggestedRule : undefined;
+	await req("interactions.respond", {
+		sessionId: sid,
+		interactionId: asked.id,
+		response: { decision: "allow_session" },
+	});
+	await settled(f, 4);
+	await f.prompt("!echo granted twice", "f-3");
+	await settled(f, 6);
+	check(
+		"“本会话允许”之后同类命令不再询问",
+		suggested?.command === "echo granted" && f.lastAnswer().includes("granted twice"),
+		JSON.stringify(suggested),
+	);
+
+	await f.prompt("!echo waiting; true", "f-4");
+	await f.until("approval", () => f.state.pendingInteractions.length === 1);
+	await req("sessions.setPermissionMode", { sessionId: sid, mode: "full-access" });
+	await settled(f, 8);
+	check("带连接符的命令不被规则放行，切到 full-access 后等待中的调用自动放行", f.lastAnswer().includes("waiting"));
+
+	await req("settings.update", {
+		argon: { permissions: { defaultMode: "read-only", rules: [] } },
+		pi: { followUpMode: "all" },
+	});
+	const other = new Mirror("H");
+	await other.create(home);
+	const stored = await req("settings.get", {});
+	check(
+		"设置持久化，新会话跟随默认权限模式",
+		other.state.permissionMode === "read-only" &&
+			stored.pi.followUpMode === "all" &&
+			f.state.permissionMode === "full-access",
+		other.state.permissionMode,
+	);
+	await req("settings.update", { argon: { permissions: { defaultMode: "workspace-write", rules: [] } } });
+	other.client.close();
+
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+	await req("sessions.prompt", {
+		sessionId: sid,
+		clientMessageId: "f-5",
+		text: "看图",
+		images: [{ mimeType: "image/png", data: png }],
+	});
+	await settled(f, 9);
+	const withImage = f.state.items.filter((item) => item.kind === "user").at(-1)!;
+	const { images } = await req("sessions.getImages", { sessionId: sid, itemId: withImage.id });
+	check(
+		"带图片的消息可发送并取回图片",
+		withImage.kind === "user" && withImage.imageCount === 1 && images[0]?.data === png,
+	);
+
+	const users = () => f.state.items.filter((item) => item.kind === "user");
+	const secondUser = users()[1]!;
+	const forked = await req("sessions.fork", { sessionId: sid, itemId: secondUser.id });
+	const forkView = new Mirror("fork");
+	await forkView.open(forked.sessionPath);
+	const cloned = await req("sessions.clone", { sessionId: sid });
+	const cloneView = new Mirror("clone");
+	await cloneView.open(cloned.sessionPath);
+	check(
+		"fork 截到指定消息之前，clone 复制完整对话",
+		forked.text === "!echo granted once" &&
+			forkView.state.items.filter((item) => item.kind === "user").length === 1 &&
+			cloneView.state.items.length === f.state.items.length,
+		`fork ${forkView.state.items.length} 项，clone ${cloneView.state.items.length} 项`,
+	);
+	await forkView.prompt("fork 后继续", "fork-1");
+	await settled(forkView, 3);
+	check(
+		"fork 出的会话可继续对话，原会话不受影响",
+		forkView.lastAnswer().includes("fork 后继续") && users().length === 5,
+	);
+	forkView.client.close();
+	cloneView.client.close();
+
+	const before = f.state.items.length;
+	const last = users().at(-1)!;
+	await req("sessions.editMessage", { sessionId: sid, itemId: last.id, text: "改过的问题", clientMessageId: "f-6" });
+	await f.until("edited answer", () => f.idle() && f.lastAnswer().includes("改过的问题"));
+	await g.until("edited answer", () => g.idle() && g.lastAnswer().includes("改过的问题"));
+	check(
+		"编辑消息后从该处重新回答，两端一致",
+		f.state.items.length === before &&
+			users().at(-1)?.kind === "user" &&
+			(users().at(-1) as { text: string }).text === "改过的问题" &&
+			canonical(f.state) === canonical(g.state),
+	);
+	const editedId = users().at(-1)!.id;
+	const points = f.state.userBranches ?? [];
+	await req("sessions.switchBranch", { sessionId: sid, itemId: editedId, direction: -1 });
+	await f.until("old version", () => (users().at(-1) as { text: string }).text !== "改过的问题");
+	const oldPoints = f.state.userBranches ?? [];
+	await g.until("old version", () => canonical(f.state) === canonical(g.state));
+	await req("sessions.switchBranch", { sessionId: sid, itemId: users().at(-1)!.id, direction: 1 });
+	await f.until("new version", () => (users().at(-1) as { text: string }).text === "改过的问题" && f.idle());
+	check(
+		"编辑过的消息可在新旧版本间切换，原来的后续仍在",
+		canonical(points.at(-1)) === canonical({ index: 1, count: 2 }) &&
+			canonical(oldPoints.at(-1)) === canonical({ index: 0, count: 2 }) &&
+			points.slice(0, -1).every((point) => point === null) &&
+			f.lastAnswer().includes("改过的问题"),
+		JSON.stringify([points.at(-1), oldPoints.at(-1)]),
+	);
+	await f.prompt("!echo after-edit", "f-7");
+	await settled(f, 11);
+	check("编辑后的会话工具调用与权限仍然正常", f.lastAnswer().includes("after-edit"));
+
+	// ---- session tree ----
+	const tree = await req("sessions.getTree", { sessionId: sid });
+	const byId = new Map(tree.nodes.map((node) => [node.id, node]));
+	const leaf = byId.get(tree.activeLeafId ?? "")!;
+	const split = tree.nodes.find((node) => node.childIds.length === 2);
+	const usersNow = users().length;
+	const otherLeaf = tree.nodes.find((node) => node.childIds.length === 0 && !node.isOnActivePath)!;
+	await req("sessions.setEntryLabel", { sessionId: sid, entryId: leaf.headEntryId, label: "checkpoint" });
+	// To the end of the other branch, then back to an earlier point of this one: that starts a third branch there.
+	const there = await req("sessions.navigateTree", { sessionId: sid, targetId: otherLeaf.id });
+	await f.until("other branch", () => (users().at(-1) as { text: string }).text !== "!echo after-edit");
+	const back = await req("sessions.navigateTree", { sessionId: sid, targetId: leaf.parentId! });
+	await f.until("earlier point", () => users().length === usersNow - 1 && f.idle());
+	const after = await req("sessions.getTree", { sessionId: sid });
+	await f.prompt("从这里另起一支", "f-8");
+	await f.until("new branch answered", () => f.idle() && f.lastAnswer().includes("从这里另起一支"));
+	const grown = await req("sessions.getTree", { sessionId: sid });
+	check(
+		"会话树：分支合成一棵树，可跳到另一支、从中间另起一支、加书签",
+		split !== undefined &&
+			tree.branchCount === 2 &&
+			leaf.userPreview === "!echo after-edit" &&
+			there.activeLeafId === otherLeaf.id &&
+			back.activeLeafId === leaf.parentId &&
+			after.nodes.find((node) => node.id === leaf.id)?.label === "checkpoint" &&
+			grown.branchCount === 3 &&
+			grown.nodes.find((node) => node.id === leaf.parentId)?.childIds.length === 2,
+		`${tree.nodes.length} nodes, ${tree.branchCount} → ${grown.branchCount} leaves`,
+	);
+
+	const flows: string[] = [];
+	let prompt: { flowId: string; promptId: string } | undefined;
+	f.client.onGlobalEvent((event) => {
+		if (event.type !== "auth_flow") return;
+		flows.push(event.flow.status);
+		if (event.flow.prompt) prompt = { flowId: event.flow.flowId, promptId: event.flow.prompt.id };
+	});
+	const beforeLogin = (await req("providers.list", {})).providers.find((provider) => provider.id === "anthropic");
+	await req("auth.login", { providerId: "anthropic", type: "api_key" });
+	for (let i = 0; i < 50 && !prompt; i++) await new Promise((r) => setTimeout(r, 100));
+	if (prompt) await req("auth.respond", { ...prompt, value: "sk-ant-verify-not-a-real-key" });
+	for (let i = 0; i < 50 && !flows.includes("succeeded"); i++) await new Promise((r) => setTimeout(r, 100));
+	const afterLogin = (await req("providers.list", {})).providers.find((provider) => provider.id === "anthropic");
+	const offered = (await req("models.list", {})).models.filter((model) => model.provider === "anthropic");
+	check(
+		"用 API key 登录内置 provider 后其模型可选",
+		beforeLogin?.auth.configured === false &&
+			afterLogin?.auth.configured === true &&
+			afterLogin.stored === "api_key" &&
+			offered.length > 0,
+		`${offered.length} 个模型，流程状态 ${flows.join(",")}`,
+	);
+	const leaked = JSON.stringify(await req("providers.list", {})).includes("sk-ant-verify");
+	await req("auth.logout", { providerId: "anthropic" });
+	const afterLogout = (await req("models.list", {})).models.filter((model) => model.provider === "anthropic");
+	check("登出后模型撤下，密钥从不回传给客户端", afterLogout.length === 0 && !leaked);
+
+	const { path: created } = await req("fs.createFile", { path: join(home, "notes.txt") });
+	await req("fs.writeFile", { path: created, text: "hello workspace" });
+	const read = (await req("fs.readFile", { target: created })) as { text?: string };
+	const listing = await req("fs.listDir", { path: home, dirsOnly: false });
+	check(
+		"文件接口：新建、写入、读取、列目录",
+		read.text === "hello workspace" && listing.entries.some((entry) => entry.name === "notes.txt"),
+		JSON.stringify(read).slice(-160),
+	);
+
+	if (f.client.hasCapability("terminal")) {
+		let output = "";
+		f.client.onTerminalEvent((event) => {
+			if (event.type === "output") output += event.data;
+		});
+		const terminal = await req("terminal.create", { cwd: home, cols: 80, rows: 24 });
+		await req("terminal.attach", { terminalId: terminal.terminalId });
+		await req("terminal.write", { terminalId: terminal.terminalId, data: "echo term-$((40+2))\r" });
+		for (let i = 0; i < 50 && !output.includes("term-42"); i++) await new Promise((r) => setTimeout(r, 100));
+		check("终端：创建、写入并收到输出", output.includes("term-42"));
+		await req("terminal.close", { terminalId: terminal.terminalId });
+	} else check("终端：创建、写入并收到输出", false, "网关没有声明 terminal 能力");
+
+	// ---- what a coding turn looks like: diffs, notices, notifications ----
+	const h = new Mirror("h");
+	const notices: string[] = [];
+	h.client.onGlobalEvent((event) => {
+		if (event.type !== "system_notification") return;
+		const notice = event.notice;
+		notices.push(notice.kind === "work_ended" ? `ended:${notice.result}` : notice.kind);
+	});
+	await h.create(home);
+	const hid = h.state.sessionId;
+	const call = (tool: string, input: unknown) => `!!${tool} ${JSON.stringify(input)}`;
+	const lastTool = () => Object.values(h.state.tools).at(-1);
+
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
+	await h.prompt(call("edit", { path: "notes.txt", edits: [{ oldText: "workspace", newText: "gateway" }] }), "h-1");
+	await settled(h, 2);
+	const edited = lastTool();
+	check(
+		"edit 工具结果带逐行 diff 和耗时",
+		edited?.status === "done" &&
+			edited.diffs?.[0]?.diff === "-1 hello workspace\n+1 hello gateway" &&
+			edited.durationMs !== undefined,
+		JSON.stringify(edited?.diffs),
+	);
+
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
+	await h.prompt(call("write", { path: "fresh.txt", content: "alpha\nbeta\n" }), "h-2");
+	await h.until("approval", () => h.state.pendingInteractions.length === 1);
+	const preview = h.state.pendingInteractions[0]!;
+	const previewDiff = preview.kind === "tool_approval" ? preview.diffs?.[0]?.diff : undefined;
+	await h.respond("allow");
+	await settled(h, 4);
+	check(
+		"写文件前的审批卡带改动预览，执行后工具结果保留 diff",
+		previewDiff === "+1 alpha\n+2 beta" && lastTool()?.diffs?.[0]?.diff === previewDiff,
+		JSON.stringify(previewDiff),
+	);
+
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
+	await h.prompt("!sleep 20", "h-3");
+	await h.until("running tool", () => lastTool()?.status === "running");
+	await h.client.request("sessions.abort", { sessionId: hid });
+	await h.until("stopped", () => h.idle());
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	check(
+		"系统通知：开始、等待审批、完成、被停止；停止不算出错",
+		notices.join(",") ===
+			"work_started,ended:completed,work_started,input_requested,input_resolved,ended:completed,work_started,ended:stopped" &&
+			h.state.diagnostics.length === 0 &&
+			h.state.lastRunOutcome !== "error",
+		notices.join(","),
+	);
+
+	// ---- questions and Plan Mode ----
+	const answersBefore = () => h.state.items.filter((item) => item.kind === "assistant" && !item.streaming).length;
+	let done = answersBefore();
+	const nextAnswer = async () => {
+		done += 2;
+		await settled(h, done);
+	};
+	await h.prompt(
+		call("ask", { prompts: [{ title: "Which database?", choices: [{ label: "SQLite" }, { label: "Postgres" }] }] }),
+		"h-4",
+	);
+	await h.until("question", () => h.state.pendingInteractions.length === 1);
+	const question = h.state.pendingInteractions[0]!;
+	const bad = await h.client
+		.request("interactions.respond", { sessionId: hid, interactionId: question.id, response: { answers: [] } })
+		.then(
+			() => false,
+			() => true,
+		);
+	await h.client.request("interactions.respond", {
+		sessionId: hid,
+		interactionId: question.id,
+		response: { answers: [{ id: "q1", selections: ["c2"], notes: "v16" }] },
+	});
+	await nextAnswer();
+	check(
+		"ask 工具：问题送达客户端，非法回答被拒，答案回到模型",
+		question.kind === "ask" &&
+			bad &&
+			/Selected options: Postgres[\s\S]*Additional notes: v16/.test(lastTool()?.output ?? ""),
+		short(lastTool()?.output ?? ""),
+	);
+
+	await h.client.request("sessions.setPlanMode", { sessionId: hid, active: true });
+	await h.until("plan mode", () => h.state.planMode?.active === true);
+	const planPath = h.state.planMode!.planPath;
+	await h.prompt(call("write", { path: "blocked.txt", content: "x" }), "h-5");
+	await nextAnswer();
+	const blockedWrite = lastTool();
+	await h.prompt("!touch blocked2.txt", "h-6");
+	await nextAnswer();
+	const blockedBash = lastTool();
+	await h.prompt("!ls", "h-7");
+	await nextAnswer();
+	const allowedRead = lastTool();
+	await h.prompt(call("exit_plan_mode", {}), "h-8");
+	await nextAnswer();
+	const noPlan = lastTool();
+	await h.prompt(call("write", { path: planPath, content: "# Plan\n\n1. Do it.\n" }), "h-9");
+	await nextAnswer();
+	const wrotePlan = lastTool();
+	check(
+		"计划模式：改文件和有副作用的命令被拦截，只读命令与计划文件可用",
+		blockedWrite?.status === "error" &&
+			blockedBash?.status === "error" &&
+			allowedRead?.status === "done" &&
+			noPlan?.status === "error" &&
+			wrotePlan?.status === "done" &&
+			!existsSync(join(home, "blocked.txt")) &&
+			!existsSync(join(home, "blocked2.txt")),
+		[blockedWrite, blockedBash, allowedRead, noPlan, wrotePlan].map((tool) => tool?.status).join(","),
+	);
+
+	await h.prompt(call("exit_plan_mode", { title: "The plan" }), "h-10");
+	await h.until("plan approval", () => h.state.pendingInteractions.length === 1);
+	const approval = h.state.pendingInteractions[0]!;
+	await h.client.request("interactions.respond", {
+		sessionId: hid,
+		interactionId: approval.id,
+		response: { plan: "revise", feedback: "more detail" },
+	});
+	await nextAnswer();
+	const revised = lastTool()?.output ?? "";
+	await h.prompt(call("exit_plan_mode", {}), "h-11");
+	await h.until("plan approval", () => h.state.pendingInteractions.length === 1);
+	await h.client.request("interactions.respond", {
+		sessionId: hid,
+		interactionId: h.state.pendingInteractions[0]!.id,
+		response: { plan: "implement" },
+	});
+	await nextAnswer();
+	await h.prompt(call("write", { path: "after-plan.txt", content: "ok" }), "h-12");
+	await nextAnswer();
+	check(
+		"计划审批：可带意见退回，批准后退出计划模式并能改文件",
+		approval.kind === "plan_approval" &&
+			approval.plan.includes("Do it.") &&
+			revised.includes("more detail") &&
+			h.state.planMode?.active === false &&
+			existsSync(join(home, "after-plan.txt")),
+		short(revised),
+	);
+
+	// ---- subagents ----
+	await h.prompt(call("subagent", { task: "!echo sub-ok" }), "h-13");
+	await nextAnswer();
+	const general = lastTool();
+	await h.prompt(
+		call("subagent", { agent: "explore", task: call("write", { path: "sub.txt", content: "x" }) }),
+		"h-14",
+	);
+	await nextAnswer();
+	const explore = lastTool();
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
+	await h.prompt(call("subagent", { task: "!touch sub2.txt" }), "h-15");
+	await h.until("subagent approval", () => h.state.pendingInteractions.length === 1);
+	const subApproval = h.state.pendingInteractions[0]!;
+	await h.client.request("interactions.respond", {
+		sessionId: hid,
+		interactionId: subApproval.id,
+		response: { decision: "allow" },
+	});
+	await nextAnswer();
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
+	check(
+		"子代理：独立完成任务并回报，只读子代理不能改文件，它的审批出现在父会话",
+		general?.status === "done" &&
+			(general.output ?? "").includes("sub-ok") &&
+			(explore?.output ?? "").includes("only reads") &&
+			!existsSync(join(home, "sub.txt")) &&
+			subApproval.kind === "tool_approval" &&
+			existsSync(join(home, "sub2.txt")) &&
+			h.state.pendingInteractions.length === 0,
+		short(`${general?.output} | ${explore?.output}`),
+	);
+
+	const tools = await h.client.request("tools.status", {});
+	check(
+		"搜索工具状态可查询",
+		tools.status.tools.length === 2,
+		tools.status.tools.map((tool) => `${tool.tool}:${tool.state}`).join(" "),
+	);
+
+	h.client.close();
+	f.client.close();
+	g.client.close();
+	a.client.close();
+	await killGateway();
+}
+
+try {
+	await main();
+} catch (error) {
+	check("脚本未跑完", false, error instanceof Error ? error.message : String(error));
+	gateway?.kill("SIGKILL");
+} finally {
+	rmSync(home, { recursive: true, force: true });
+}
+const failed = results.filter(([, ok]) => !ok).length;
+console.log(`\n${results.length - failed}/${results.length} 通过`);
+process.exit(failed ? 1 : 0);

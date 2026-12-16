@@ -1,0 +1,139 @@
+import type { SessionSummary } from "@argonium/shared";
+import { describe, expect, it } from "vitest";
+import { FOLDERLESS } from "./folderless";
+import { groupByProject, pinnedSessions, sessionPage } from "./session-order";
+
+const session = (sessionId: string, archived?: boolean): SessionSummary => ({
+	sessionId,
+	sessionPath: `/project/${sessionId}.jsonl`,
+	cwd: "/project",
+	createdAt: 1,
+	modifiedAt: 2,
+	messageCount: 1,
+	firstMessage: "",
+	loaded: false,
+	running: false,
+	archived,
+});
+const sessions = [session("active"), session("archived", true)];
+const projects = [{ cwd: "/empty", addedAt: 1 }];
+
+describe("groupByProject archives", () => {
+	it("excludes archives by default and preserves added empty projects", () => {
+		const groups = groupByProject(sessions, projects, "");
+		expect(groups.map((group) => group.cwd)).toEqual(["/project", "/empty"]);
+		expect(groups[0]?.sessions.map((item) => item.sessionId)).toEqual(["active"]);
+	});
+	it("shows only archives and omits empty added projects", () => {
+		const groups = groupByProject(sessions, projects, "", { archived: true });
+		expect(groups).toHaveLength(1);
+		expect(groups[0]?.sessions.map((item) => item.sessionId)).toEqual(["archived"]);
+		expect(groupByProject(sessions, projects, "missing", { archived: true })).toEqual([]);
+	});
+});
+
+describe("pinned sessions", () => {
+	const pinned = (sessionId: string, pinnedAt: number, extra?: Partial<SessionSummary>) => ({
+		...session(sessionId),
+		pinnedAt,
+		...extra,
+	});
+	const list = [session("plain"), pinned("old", 1), pinned("new", 2, { name: "Release notes" })];
+
+	it("lists pins apart, newest pin first, and keeps them out of project groups", () => {
+		expect(pinnedSessions(list, "").map((s) => s.sessionId)).toEqual(["new", "old"]);
+		expect(groupByProject(list, [], "")[0]?.sessions.map((s) => s.sessionId)).toEqual(["plain"]);
+	});
+	it("filters pins by the search and ignores archived ones", () => {
+		expect(pinnedSessions(list, "release").map((s) => s.sessionId)).toEqual(["new"]);
+		expect(pinnedSessions(list, "alias", [{ cwd: "/project", name: "My Alias" }]).map((s) => s.sessionId)).toEqual([
+			"new",
+			"old",
+		]);
+		expect(pinnedSessions([pinned("gone", 3, { archived: true })], "")).toEqual([]);
+	});
+});
+
+describe("project aliases", () => {
+	it("preserves project name on groups and matches search by alias", () => {
+		const aliased = [
+			{ cwd: "/project", name: "Frontend App" },
+			{ cwd: "/empty", name: "Sandbox", addedAt: 1 },
+		];
+		const groups = groupByProject(sessions, aliased, "frontend");
+		expect(groups.map((g) => [g.cwd, g.name])).toEqual([["/project", "Frontend App"]]);
+		const emptyMatch = groupByProject(sessions, aliased, "sandbox");
+		expect(emptyMatch.map((g) => [g.cwd, g.name])).toEqual([["/empty", "Sandbox"]]);
+	});
+});
+
+describe("sessionPage", () => {
+	const list = Array.from({ length: 52 }, (_, i) => session(String(i)));
+	it("reveals at most 20 additional sessions per click, then only the remaining rows", () => {
+		const first = sessionPage(list, 5);
+		expect(first.shown).toEqual(list.slice(0, 5));
+		expect(first.more).toBe(20);
+		const second = sessionPage(list, first.nextLimit);
+		expect(second.shown).toEqual(list.slice(0, 25));
+		const third = sessionPage(list, second.nextLimit);
+		expect(third.more).toBe(7);
+		expect(sessionPage(list, third.nextLimit)).toMatchObject({ shown: list, more: 0 });
+	});
+	it.each(["0", "5", "24", "25", "51"])("keeps active session %s visible exactly once across pages", (id) => {
+		let page = sessionPage(list, 5, id);
+		expect(page.shown).toHaveLength(id === "0" ? 5 : 6);
+		for (let i = 0; i < 3; i++) {
+			const next = sessionPage(list, page.nextLimit, id);
+			expect(next.shown).toHaveLength(page.shown.length + page.more);
+			expect(next.shown.filter((s) => s.sessionId === id)).toHaveLength(1);
+			page = next;
+		}
+		expect(page.shown).toEqual(list);
+	});
+	it("does not offer to reveal an already visible last row or add a filtered-out session", () => {
+		expect(sessionPage(list.slice(0, 6), 5, "5").more).toBe(0);
+		expect(sessionPage(list.slice(0, 21), 20, "51")).toMatchObject({ shown: list.slice(0, 20), more: 1 });
+	});
+});
+
+describe("ordering by the user's last prompt", () => {
+	const at = (
+		sessionId: string,
+		cwd: string,
+		lastPromptAt: number,
+		extra?: Partial<SessionSummary>,
+	): SessionSummary => ({
+		...session(sessionId),
+		sessionPath: `${cwd}/${sessionId}.jsonl`,
+		cwd,
+		lastPromptAt,
+		modifiedAt: 1000 - lastPromptAt,
+		...extra,
+	});
+
+	it("orders sessions by lastPromptAt, not by the agent's later replies", () => {
+		const groups = groupByProject([at("old", "/a", 1), at("new", "/a", 5)], [], "");
+		expect(groups[0]?.sessions.map((s) => s.sessionId)).toEqual(["new", "old"]);
+	});
+	it("falls back to modifiedAt and breaks ties by id", () => {
+		const legacy = (id: string, modifiedAt: number) => ({ ...session(id), modifiedAt });
+		const groups = groupByProject([legacy("b", 3), legacy("c", 4), legacy("a", 3)], [], "");
+		expect(groups[0]?.sessions.map((s) => s.sessionId)).toEqual(["c", "a", "b"]);
+	});
+	it("keeps a project in place when its newest session is archived or pinned", () => {
+		const base = [at("a1", "/a", 10), at("a2", "/a", 2), at("b1", "/b", 5)];
+		expect(groupByProject(base, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
+		const archived = [at("a1", "/a", 10, { archived: true }), ...base.slice(1)];
+		expect(groupByProject(archived, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
+		const pinned = [at("a1", "/a", 10, { pinnedAt: 1 }), ...base.slice(1)];
+		expect(groupByProject(pinned, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
+	});
+});
+
+describe("folderless search matching", () => {
+	it("matches folderless group by display name, not by the FOLDERLESS sentinel", () => {
+		const effective = [{ cwd: FOLDERLESS, addedAt: 1, name: "No folder" }];
+		expect(groupByProject([], effective, "argon")).toEqual([]);
+		expect(groupByProject([], effective, "no folder").map((g) => g.cwd)).toEqual([FOLDERLESS]);
+	});
+});

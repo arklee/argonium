@@ -1,0 +1,80 @@
+/**
+ * argonium serve            run the gateway (default)
+ * argonium pair [name]      print a one-time code that pairs a new device
+ * argonium devices          list paired devices
+ * argonium revoke <id>      revoke a device
+ *
+ * The management commands talk to the running gateway on this machine with its own token.
+ */
+
+import { networkInterfaces } from "node:os";
+import { WebSocketAgentClient } from "@argonium/shared";
+import WebSocket from "ws";
+import { loadConfig } from "./config.ts";
+
+const [command = "serve", ...args] = process.argv.slice(2);
+
+if (command === "serve") {
+	await import("./main.ts");
+} else {
+	const config = loadConfig();
+	const client = new WebSocketAgentClient({
+		url: `ws://127.0.0.1:${config.port}`,
+		token: config.token,
+		clientName: "argonium-cli",
+		requestTimeoutMs: 5000,
+		WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
+	});
+	try {
+		if (command === "pair") {
+			const { code, linkCode, expiresAt } = await client.request(
+				"devices.createPairing",
+				args[0] ? { name: args[0] } : {},
+			);
+			const minutes = Math.round((expiresAt - Date.now()) / 60000);
+			console.log(`\nPairing code: ${code}   (one use, expires in ${minutes} min)\n`);
+			const hosts = config.host === "127.0.0.1" ? ["127.0.0.1"] : lanAddresses();
+			if (config.webRoot) for (const host of hosts) console.log(`  http://${host}:${config.port}/#pair=${linkCode}`);
+			if (config.relay) {
+				const fragment = `pair=${linkCode}&gateway=${config.relay.gatewayId}&relay=${encodeURIComponent(config.relay.url)}`;
+				console.log(
+					`\nThrough the relay (end-to-end encrypted):\n  ${config.relay.url.replace(/^ws/, "http")}/#${fragment}`,
+				);
+			}
+			if (config.host === "127.0.0.1")
+				console.log(
+					"\nThis gateway only listens on 127.0.0.1. Set ARGONIUM_HOST=0.0.0.0 to pair devices on your network.",
+				);
+			console.log("\nOr open the app on the new device and enter the gateway address and this code.");
+		} else if (command === "devices") {
+			const { devices } = await client.request("devices.list", {});
+			if (devices.length === 0) console.log("No paired devices.");
+			for (const device of devices) {
+				const seen = device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleString() : "never";
+				console.log(
+					`${device.id}  ${device.name.padEnd(24)}  last seen ${seen}${device.connected ? `  (connected, ${device.connected})` : ""}`,
+				);
+			}
+		} else if (command === "revoke" && args[0]) {
+			await client.request("devices.revoke", { deviceId: args[0] });
+			console.log(`Revoked ${args[0]}.`);
+		} else {
+			console.log("Usage: argonium [serve | pair [name] | devices | revoke <id>]");
+			process.exitCode = 2;
+		}
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : error, "\nIs the gateway running on this machine?");
+		process.exitCode = 1;
+	} finally {
+		client.close();
+	}
+}
+
+function lanAddresses(): string[] {
+	const addresses: string[] = [];
+	for (const list of Object.values(networkInterfaces())) {
+		for (const address of list ?? [])
+			if (address.family === "IPv4" && !address.internal) addresses.push(address.address);
+	}
+	return addresses;
+}

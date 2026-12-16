@@ -1,0 +1,339 @@
+/**
+ * The protocol endpoint: HTTP for health, pairing and the bundled web client, WebSocket for everything else.
+ * The same protocol session also runs over relay tunnels (relay.ts), through `accept()`.
+ *
+ * The gateway can run shell commands, so the checks here are deliberately strict: Host and Origin are validated on
+ * upgrade, the first frame must carry a token (compared in constant time), and failed attempts are rate-limited per
+ * address. Do not loosen them.
+ */
+
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, normalize } from "node:path";
+import {
+	type ClientFrame,
+	type EnvironmentInfo,
+	type GlobalEvent,
+	type MethodName,
+	MIN_PROTOCOL_VERSION,
+	PROTOCOL_VERSION,
+	type ProtocolError,
+	protocolMismatch,
+	type ServerFrame,
+	type SessionEventEnvelope,
+} from "@argonium/shared";
+import { type WebSocket, WebSocketServer } from "ws";
+import { type GatewayConfig, log } from "./config.ts";
+import { AttemptLimiter, type DeviceStore } from "./devices.ts";
+
+export interface ClientConnection {
+	readonly id: string;
+	readonly name: string;
+	/** Sessions whose events this client receives. */
+	readonly attached: Set<string>;
+	/** The paired device behind this connection; undefined for the gateway's own token. */
+	readonly deviceId?: string;
+	readonly via: "direct" | "relay";
+	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
+	send(frame: ServerFrame): void;
+	/** Run when this client goes away, to drop what it subscribed to. */
+	onClose(listener: () => void): void;
+}
+
+/** One client's byte pipe, whatever carries it: a WebSocket, or an encrypted relay tunnel. */
+export interface Transport {
+	send(text: string): void;
+	close(code?: number, reason?: string): void;
+	onMessage(listener: (text: string) => void): void;
+	onClose(listener: () => void): void;
+	/** Where the client is, for rate limiting. */
+	readonly remote: string;
+	readonly via: "direct" | "relay";
+}
+
+export class RequestError extends Error {
+	constructor(
+		readonly code: ProtocolError["code"],
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+export type RequestHandler = (method: MethodName, params: unknown, client: ClientConnection) => Promise<unknown>;
+
+export interface GatewayServer {
+	readonly http: Server;
+	/** Run a protocol session over a transport. */
+	accept(transport: Transport): void;
+	connections(): ClientConnection[];
+	broadcastSessionEvent(envelope: SessionEventEnvelope): void;
+	broadcastGlobalEvent(event: GlobalEvent): void;
+	listen(): Promise<void>;
+	close(): Promise<void>;
+}
+
+const MIME: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".json": "application/json",
+	".webmanifest": "application/manifest+json",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".ico": "image/x-icon",
+	".woff2": "font/woff2",
+	".wasm": "application/wasm",
+};
+
+export function createGatewayServer(options: {
+	config: GatewayConfig;
+	devices: DeviceStore;
+	environment: EnvironmentInfo;
+	capabilities: string[];
+	handle: RequestHandler;
+}): GatewayServer {
+	const { config, devices } = options;
+	const instanceId = randomUUID();
+	const clients = new Map<Transport, ClientConnection>();
+	const limiter = new AttemptLimiter();
+
+	const json = (response: ServerResponse, status: number, body: unknown) => {
+		response.writeHead(status, {
+			"content-type": "application/json",
+			"cache-control": "no-store",
+			// Pairing is guarded by its one-time code, not by the caller's origin: the desktop app and a web client
+			// served from elsewhere both have to reach it.
+			"access-control-allow-origin": "*",
+			"access-control-allow-headers": "content-type",
+		});
+		response.end(JSON.stringify(body));
+	};
+
+	const http = createServer((request, response) => {
+		if (!hostAllowed(request, config)) {
+			response.writeHead(403).end();
+			return;
+		}
+		const path = new URL(request.url ?? "/", "http://gateway").pathname;
+		if (path === "/healthz") return json(response, 200, { ok: true, name: options.environment.name });
+		if (path === "/pair") {
+			if (request.method === "OPTIONS") return json(response, 204, {});
+			if (request.method !== "POST") return json(response, 405, { error: "POST only" });
+			const remote = request.socket.remoteAddress ?? "unknown";
+			if (limiter.blocked(remote)) return json(response, 429, { error: "Too many attempts. Try again later." });
+			let body = "";
+			request.on("data", (chunk) => {
+				body += chunk;
+				if (body.length > 4096) request.destroy();
+			});
+			request.on("end", () => {
+				try {
+					const { code, name } = JSON.parse(body) as { code?: string; name?: string };
+					const paired = typeof code === "string" ? devices.redeem(code, name) : undefined;
+					if (!paired) {
+						limiter.fail(remote);
+						return json(response, 403, { error: "That pairing code is wrong or has expired." });
+					}
+					log(`paired device ${paired.device.id} (${paired.device.name})`);
+					json(response, 200, { token: paired.token, deviceId: paired.device.id, gateway: options.environment.name });
+				} catch {
+					json(response, 400, { error: "Bad request" });
+				}
+			});
+			return;
+		}
+		if (!config.webRoot) {
+			response
+				.writeHead(404)
+				.end("No web client is bundled with this gateway. Build it (npm run build), or set ARGONIUM_WEB_ROOT.");
+			return;
+		}
+		// Static files only, confined to webRoot; unknown paths fall back to the app shell.
+		const requested = normalize(join(config.webRoot, path));
+		const file =
+			requested.startsWith(config.webRoot) && existsSync(requested) && statSync(requested).isFile()
+				? requested
+				: join(config.webRoot, "index.html");
+		response.writeHead(200, {
+			"content-type": MIME[extname(file)] ?? "application/octet-stream",
+			"cache-control": /\/assets\//.test(file) ? "public, max-age=31536000, immutable" : "no-store",
+		});
+		response.end(readFileSync(file));
+	});
+
+	const wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
+	http.on("upgrade", (request, socket, head) => {
+		if (!hostAllowed(request, config) || !originAllowed(request, config)) {
+			socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+			socket.destroy();
+			return;
+		}
+		wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
+			accept({
+				send: (text) => {
+					if (ws.readyState === ws.OPEN) ws.send(text);
+				},
+				close: (code, reason) => ws.close(code, reason),
+				onMessage: (listener) => void ws.on("message", (data) => listener(String(data))),
+				onClose: (listener) => void ws.on("close", listener),
+				remote: request.socket.remoteAddress ?? "unknown",
+				via: "direct",
+			});
+		});
+	});
+
+	const sendFrame = (transport: Transport, frame: ServerFrame) => transport.send(JSON.stringify(frame));
+
+	function accept(transport: Transport) {
+		let client: ClientConnection | undefined;
+		const helloTimer = setTimeout(() => transport.close(4401, "hello timeout"), 10_000);
+		const closeListeners: (() => void)[] = [];
+
+		transport.onMessage((text) => {
+			let frame: ClientFrame;
+			try {
+				frame = JSON.parse(text) as ClientFrame;
+			} catch {
+				transport.close(4400, "bad frame");
+				return;
+			}
+			if (!client) {
+				clearTimeout(helloTimer);
+				const refuse = (message: string) => {
+					sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message } });
+					transport.close(4401, "unauthorized");
+				};
+				if (limiter.blocked(transport.remote)) return refuse("Too many failed attempts. Try again later.");
+				const token = frame.kind === "hello" && typeof frame.token === "string" ? frame.token : "";
+				const device = devices.verify(token);
+				if (frame.kind !== "hello" || (!device && !tokenMatches(token, config.token))) {
+					limiter.fail(transport.remote);
+					return refuse("Invalid token");
+				}
+				const mismatch = protocolMismatch(
+					{ version: PROTOCOL_VERSION, min: MIN_PROTOCOL_VERSION },
+					{ version: frame.protocolVersion, min: frame.minProtocolVersion ?? frame.protocolVersion },
+				);
+				if (mismatch) {
+					sendFrame(transport, {
+						kind: "fatal",
+						error: { code: "protocol_mismatch", message: "Incompatible protocol version", mismatch },
+					});
+					transport.close(4426, "protocol mismatch");
+					return;
+				}
+				if (device) devices.touch(device.id);
+				client = {
+					id: randomUUID(),
+					name: String(frame.clientName ?? "client"),
+					attached: new Set(),
+					...(device ? { deviceId: device.id } : {}),
+					via: transport.via,
+					send: (pushed) => sendFrame(transport, pushed),
+					onClose: (listener) => void closeListeners.push(listener),
+				};
+				clients.set(transport, client);
+				sendFrame(transport, {
+					kind: "welcome",
+					protocolVersion: PROTOCOL_VERSION,
+					minProtocolVersion: MIN_PROTOCOL_VERSION,
+					environment: options.environment,
+					instanceId,
+					capabilities: options.capabilities,
+				});
+				return;
+			}
+			if (frame.kind === "ping") {
+				sendFrame(transport, { kind: "pong", nonce: frame.nonce });
+				return;
+			}
+			if (frame.kind !== "request") return;
+			const { id, method, params } = frame;
+			options.handle(method, params ?? {}, client).then(
+				(result) => sendFrame(transport, { kind: "response", id, ok: true, result }),
+				(error: unknown) => {
+					const known = error instanceof RequestError;
+					if (!known) log(`request ${method} failed:`, error);
+					sendFrame(transport, {
+						kind: "response",
+						id,
+						ok: false,
+						error: {
+							code: known ? error.code : "internal",
+							message: error instanceof Error ? error.message : String(error),
+						},
+					});
+				},
+			);
+		});
+
+		transport.onClose(() => {
+			clearTimeout(helloTimer);
+			clients.delete(transport);
+			for (const listener of closeListeners.splice(0)) listener();
+		});
+	}
+
+	devices.onRevoked((deviceId) => {
+		for (const [transport, client] of clients) {
+			if (client.deviceId !== deviceId) continue;
+			sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message: "This device was revoked." } });
+			transport.close(4401, "revoked");
+		}
+	});
+
+	return {
+		http,
+		accept,
+		connections: () => [...clients.values()],
+		broadcastSessionEvent(envelope) {
+			for (const [transport, client] of clients) {
+				if (client.attached.has(envelope.sessionId)) sendFrame(transport, { kind: "session_event", envelope });
+			}
+		},
+		broadcastGlobalEvent(event) {
+			for (const transport of clients.keys()) sendFrame(transport, { kind: "global_event", event });
+		},
+		listen: () => new Promise((resolve) => http.listen(config.port, config.host, resolve)),
+		async close() {
+			for (const transport of clients.keys()) transport.close(1001, "gateway shutting down");
+			wss.close();
+			await new Promise((resolve) => http.close(resolve));
+		},
+	};
+}
+
+function tokenMatches(candidate: string, token: string): boolean {
+	const a = Buffer.from(candidate);
+	const b = Buffer.from(token);
+	return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The desktop app serves the web client to itself from this origin; no website can have it. */
+const DESKTOP_ORIGIN = "argonium://app";
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/** DNS-rebinding guard: a loopback-bound gateway only answers to loopback Host headers. */
+function hostAllowed(request: IncomingMessage, config: GatewayConfig): boolean {
+	if (!LOOPBACK.has(config.host)) return true;
+	const host = (request.headers.host ?? "").replace(/:\d+$/, "").toLowerCase();
+	return LOOPBACK.has(host);
+}
+
+/**
+ * Browsers send Origin; it must be the gateway's own, allow-listed, or the desktop app's page.
+ * Non-browser clients send none. The token is still required after this.
+ */
+function originAllowed(request: IncomingMessage, config: GatewayConfig): boolean {
+	const origin = request.headers.origin;
+	if (!origin || origin === DESKTOP_ORIGIN) return true;
+	if (config.allowedOrigins.includes(origin)) return true;
+	try {
+		return new URL(origin).host === request.headers.host;
+	} catch {
+		return false;
+	}
+}

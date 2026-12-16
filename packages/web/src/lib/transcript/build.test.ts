@@ -1,0 +1,597 @@
+import { describe, expect, it } from "vitest";
+import {
+	buildSegments,
+	categoryOf,
+	projectSegments,
+	summarizeCalls,
+	thoughtTitle,
+	turnCalls,
+	turnChanges,
+	turnDiffFor,
+} from "./build";
+import { clearTranscriptCache, transcriptCache } from "./cache";
+import type { TurnFoldMode } from "./fold-mode";
+import { projectRows, transcriptRows } from "./rows";
+import type { AssistantItem, CallRef, NoticeItem, Tools, Turn } from "./types";
+
+describe("incremental projection", () => {
+	const user = (id: string) => ({ kind: "user" as const, id, text: id, imageCount: 0, timestamp: 1 });
+	const result = (held: boolean) =>
+		({
+			kind: "notice",
+			id: held ? "held" : "resume",
+			variant: "subagent",
+			title: "results",
+			timestamp: 11,
+			subagent: { event: "results", subagentIds: ["x"], held },
+		}) as NoticeItem;
+	function scenario() {
+		let prev: ReturnType<typeof projectSegments> | undefined;
+		let rows: ReturnType<typeof projectRows> | undefined;
+		const choices = { turns: new Map<string, boolean>(), groups: new Map<string, boolean>() };
+		const isPinned = (call: CallRef) => call.name === "pin";
+		function frame(
+			items: Parameters<typeof buildSegments>[0],
+			running = false,
+			tools: Tools = {},
+			version = 0,
+			mode: TurnFoldMode = "nextMessage",
+		) {
+			const options = { running, isPinned };
+			const full = buildSegments(items, tools, options);
+			prev = projectSegments(items, tools, options, prev);
+			expect(prev.segments).toEqual(full);
+			const live = running ? { status: { type: "working" as const }, startedAt: 10 } : undefined;
+			rows = projectRows(prev.segments, choices, version, mode, rows, live);
+			expect(rows.rows).toEqual(transcriptRows(full, choices, live, mode));
+			return { segments: prev.segments, rows: rows.rows };
+		}
+		return { choices, frame };
+	}
+	it("refolds polls in later turns once their command reports a process", () => {
+		const { frame } = scenario();
+		const items = [
+			user("u1"),
+			assistant("a1", [call("cmd", "exec_command", { cmd: "watch" })], { stopReason: "stop" }),
+			user("u2"),
+			assistant("a2", [call("poll", "write_stdin", { session_id: 42 })], { stopReason: "stop" }),
+		];
+		const tools: Tools = {
+			cmd: { toolCallId: "cmd", name: "exec_command", args: { cmd: "watch" }, status: "done" },
+			poll: { toolCallId: "poll", name: "write_stdin", args: { session_id: 42 }, status: "done" },
+		};
+		frame(items, false, tools);
+		const process = { id: 42, startedAt: 1, status: "running" as const, output: "" };
+		frame(items, false, { ...tools, cmd: { ...tools.cmd!, process } });
+	});
+	it.each(["aborted", "error", "stop"] as const)(
+		"reuses history through streaming, D55, %s, folding and branch replacement",
+		(stopReason) => {
+			const { choices, frame } = scenario();
+			const history = [user("u"), assistant("a", [thought("why"), text("answer")], { stopReason: "stop" })];
+			frame(history);
+			const resumed = [...history, result(false)];
+			frame(resumed, true);
+			const end = [...resumed, assistant("b", [text("second")], { stopReason })];
+			frame(end);
+			const base = [...end, result(false), result(true), user("v")];
+			frame(base, true);
+			const before = frame([...base, assistant("c", [text("x")], { streaming: true })], true);
+			const items = [...base, assistant("c", [text("xy")], { streaming: true })];
+			const after = frame(items, true);
+			expect(after.segments[1]).toBe(before.segments[1]);
+			expect(after.rows[1]).toBe(before.rows[1]);
+			expect(after.rows.find((r) => r.key === "reply-a:1")).toBeDefined();
+			frame(items);
+			choices.turns.set("a", true);
+			choices.groups.set("a:0", true);
+			frame(items, false, {}, 1);
+			frame(items, false, {}, 1, "never");
+			frame([user("branch"), ...items.slice(1)], false, {}, 1);
+			frame([]);
+		},
+	);
+	it("invalidates both script chains on insertion, approval, reparenting and removal", () => {
+		const { frame } = scenario();
+		const items = ["a", "b", "c"].flatMap((id) => [user(`u${id}`), assistant(id, [call(id, "codemode")])]);
+		const script = (toolCallId: string) => ({
+			toolCallId,
+			name: "codemode",
+			args: {},
+			status: "done" as const,
+			display: { kind: "script" as const, title: "script", language: "js", source: "" },
+		});
+		const base = { a: script("a"), b: script("b"), nested: { ...script("nested"), parentToolCallId: "a" } };
+		const first = frame(items, false, base);
+		const child = {
+			toolCallId: "child",
+			name: "pin",
+			args: {},
+			parentToolCallId: "nested",
+			status: "pending" as const,
+		};
+		frame(items, false, { ...base, child });
+		frame(items, false, { ...base, child: { ...child, status: "blocked" } });
+		const moved = frame(items, false, { ...base, child: { ...child, parentToolCallId: "b" } });
+		expect(moved.segments[5]).toBe(first.segments[5]);
+		frame(items, false, base);
+	});
+	it("keeps 20 recent views and detaches deleted or disconnected views", () => {
+		clearTranscriptCache();
+		const a = transcriptCache("a"),
+			b = transcriptCache("b");
+		for (let i = 0; i < 18; i++) transcriptCache(String(i));
+		expect(transcriptCache("a")).toBe(a);
+		transcriptCache("c");
+		expect(transcriptCache("b")).not.toBe(b);
+		expect(transcriptCache("a")).toBe(a);
+		clearTranscriptCache("a");
+		expect(transcriptCache("a")).not.toBe(a);
+		const c = transcriptCache("c");
+		clearTranscriptCache();
+		expect(transcriptCache("c")).not.toBe(c);
+		clearTranscriptCache();
+	});
+});
+
+const assistant = (id: string, blocks: AssistantItem["blocks"], extra: Partial<AssistantItem> = {}): AssistantItem => ({
+	kind: "assistant",
+	id,
+	blocks,
+	streaming: false,
+	timestamp: 10,
+	...extra,
+});
+const text = (text: string) => ({ type: "text" as const, text });
+const thought = (text: string, redacted?: boolean) => ({
+	type: "thinking" as const,
+	text,
+	...(redacted ? { redacted } : {}),
+});
+const call = (id: string, name = "read", args: unknown = {}) => ({
+	type: "toolCall" as const,
+	toolCallId: id,
+	name,
+	args,
+});
+const build = (
+	items: AssistantItem[],
+	tools: Tools = {},
+	running = false,
+	pinned: (c: CallRef) => boolean = () => false,
+) => buildSegments(items, tools, { running, isPinned: pinned });
+const turnFrom = (items: AssistantItem[], tools: Tools = {}, running = false): Turn =>
+	build(items, tools, running).find((s) => s.type === "turn")!.turn;
+
+describe("buildSegments", () => {
+	it("folds process reads into the originating command, retaining errors and compact legacy polls", () => {
+		const items = [assistant("a", [call("cmd", "exec_command"), call("root", "exec")])];
+		const poll = {
+			parentToolCallId: "root",
+			name: "write_stdin",
+			args: { session_id: 42, chars: "" },
+			display: { kind: "process" as const, title: "write_stdin", action: "poll" as const, processId: 42 },
+			status: "done" as const,
+		};
+		const tools: Tools = {
+			cmd: {
+				toolCallId: "cmd",
+				name: "exec_command",
+				args: { cmd: "watch" },
+				status: "done",
+				process: { id: 42, startedAt: 1, status: "running", output: "" },
+			},
+			root: {
+				toolCallId: "root",
+				name: "exec",
+				args: {},
+				status: "done",
+				display: { kind: "script", title: "exec", source: "", language: "js" },
+			},
+			p1: { ...poll, toolCallId: "p1" },
+			p2: { ...poll, toolCallId: "p2" },
+		};
+		const shown = (tools: Tools) =>
+			turnFrom(items, tools).entries.flatMap((e) => (e.type === "group" ? e.group.steps.map((s) => s.key) : []));
+		expect(shown(tools)).toEqual(["call:cmd"]);
+		expect(shown({ ...tools, cmd: { ...tools.cmd!, process: undefined } })).toEqual(["call:cmd", "call:p1"]);
+		expect(shown({ ...tools, p2: { ...tools.p2!, status: "error" } })).toEqual(["call:cmd", "call:p2"]);
+		expect(shown({ ...tools, root: { ...tools.root!, status: "error" } })).toEqual(["call:cmd", "call:root"]);
+	});
+	it.each([
+		{ name: "text separates groups", blocks: [thought("reason"), text("first"), call("a"), text("last")], groups: 2 },
+		{
+			name: "invisible blocks are skipped",
+			blocks: [thought(" "), thought("hidden", true), text(" "), thought("visible")],
+			groups: 1,
+		},
+	])("$name", ({ blocks, groups }) => {
+		const turn = turnFrom([assistant("a", blocks)]);
+		expect(turn.entries.filter((e) => e.type === "group")).toHaveLength(groups);
+	});
+
+	it("keeps thoughts and calls across assistant items and does not split on category", () => {
+		const turn = turnFrom([
+			assistant("a", [thought("h"), call("1")]),
+			assistant("b", [call("2", "bash"), text("answer")]),
+		]);
+		expect(turn.entries.map((e) => e.type)).toEqual(["group", "reply"]);
+		expect(turn.entries[0]?.type === "group" ? turn.entries[0].group.steps : []).toHaveLength(3);
+	});
+
+	it("shows reads dispatched by a resumed VM alongside the wait output", () => {
+		const tools: Tools = {
+			w: {
+				toolCallId: "w",
+				name: "wait",
+				args: { cell_id: "cell" },
+				status: "done",
+				output: "result",
+				display: { kind: "script_wait", title: "wait", cellId: "cell" },
+			},
+			"w/1": {
+				toolCallId: "w/1",
+				parentToolCallId: "w",
+				name: "read",
+				args: { path: "demo.ts" },
+				status: "done",
+				output: "text",
+			},
+		};
+		const group = turnFrom([assistant("a", [call("w", "wait")])], tools).entries[0];
+		expect(group).toMatchObject({
+			type: "group",
+			group: {
+				steps: [
+					{ type: "call", call: { toolCallId: "w/1" } },
+					{ type: "script", call: { toolCallId: "w" } },
+				],
+			},
+		});
+	});
+
+	it("expands nested codemode calls before script lines with recursive counts", () => {
+		const tools: Tools = {
+			root: {
+				toolCallId: "root",
+				name: "codemode",
+				args: {},
+				status: "done",
+				display: { kind: "script", title: "script", language: "js", source: "" },
+			},
+			"root/1": { toolCallId: "root/1", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+			"root/2": {
+				toolCallId: "root/2",
+				parentToolCallId: "root",
+				name: "codemode",
+				args: {},
+				status: "done",
+				display: { kind: "script", title: "script", language: "js", source: "" },
+			},
+			"root/2/1": { toolCallId: "root/2/1", parentToolCallId: "root/2", name: "grep", args: {}, status: "done" },
+		};
+		const group = turnFrom([assistant("a", [call("root", "codemode")])], tools).entries[0]!;
+		expect(group.type).toBe("group");
+		if (group.type === "group") expect(group.group.steps.map((s) => s.type)).toEqual(["call", "call", "script"]);
+		if (group.type === "group")
+			expect(group.group.steps.filter((s) => s.type === "script").map((s) => s.count)).toEqual([2]);
+	});
+
+	it.each([
+		{ status: "done" as const, expected: ["call"] },
+		{ status: "error" as const, expected: ["call", "script"] },
+		{ status: "blocked" as const, expected: ["call", "script"] },
+	])("handles single-child script line when status is $status", ({ status, expected }) => {
+		const tools: Tools = {
+			root: {
+				toolCallId: "root",
+				name: "run_code",
+				args: {},
+				status,
+				display: { kind: "script", title: "script", language: "ts", source: "" },
+			},
+			"root/1": { toolCallId: "root/1", parentToolCallId: "root", name: "bash", args: {}, status: "done" },
+		};
+		const group = turnFrom([assistant("a", [call("root", "run_code")])], tools).entries[0]!;
+		expect(group.type).toBe("group");
+		if (group.type === "group") expect(group.group.steps.map((s) => s.type)).toEqual(expected);
+	});
+
+	it("retains the script wait after its first child completes", () => {
+		const tools: Tools = {
+			root: {
+				toolCallId: "root",
+				name: "run_code",
+				args: {},
+				status: "running",
+				waitingNamespaces: ["mcp__slow"],
+				display: { kind: "script", title: "script", language: "ts", source: "" },
+			},
+			child: { toolCallId: "child", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+		};
+		const group = turnFrom([assistant("a", [call("root", "run_code")])], tools, true).entries[0];
+		expect(group?.type === "group" && group.group.steps.map((s) => s.type)).toEqual(["call", "script"]);
+	});
+
+	it("counts a pinned call inside codemode in the script line that follows it", () => {
+		const script = { kind: "script" as const, title: "script", language: "js", source: "" };
+		const tools: Tools = {
+			root: { toolCallId: "root", name: "codemode", args: {}, status: "done", display: script },
+			"root/1": { toolCallId: "root/1", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+			"root/2": { toolCallId: "root/2", parentToolCallId: "root", name: "imagegen", args: {}, status: "done" },
+			"root/3": { toolCallId: "root/3", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+		};
+		const turn = build([assistant("a", [call("root", "codemode")])], tools, false, (c) => c.name === "imagegen").find(
+			(s) => s.type === "turn",
+		)!.turn;
+		expect(turn.entries.map((e) => e.type)).toEqual(["group", "pinned", "group"]);
+		const tail = turn.entries[2];
+		expect(tail?.type === "group" ? tail.group.steps.map((s) => (s.type === "script" ? s.count : s.type)) : []).toEqual(
+			["call", 3],
+		);
+	});
+
+	it("keeps a group's key when a codemode script's calls arrive", () => {
+		const script = { kind: "script" as const, title: "script", language: "js", source: "" };
+		const before: Tools = {
+			root: { toolCallId: "root", name: "codemode", args: {}, status: "running", display: script },
+		};
+		const after: Tools = {
+			...before,
+			"root/1": { toolCallId: "root/1", parentToolCallId: "root", name: "read", args: {}, status: "running" },
+		};
+		const items = [assistant("a", [text("intro"), call("root", "codemode")])];
+		const keyOf = (tools: Tools) =>
+			turnFrom(items, tools, true).entries.flatMap((e) => (e.type === "group" ? [e.group.key] : []));
+		expect(keyOf(before)).toEqual(["a:1"]);
+		expect(keyOf(after)).toEqual(["a:1"]);
+	});
+
+	it("gives distinct keys to groups a pinned call cuts from one block", () => {
+		const script = { kind: "script" as const, title: "script", language: "js", source: "" };
+		const tools: Tools = {
+			root: { toolCallId: "root", name: "codemode", args: {}, status: "done", display: script },
+			"root/1": { toolCallId: "root/1", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+			"root/2": { toolCallId: "root/2", parentToolCallId: "root", name: "imagegen", args: {}, status: "done" },
+			"root/3": { toolCallId: "root/3", parentToolCallId: "root", name: "read", args: {}, status: "done" },
+		};
+		const turn = build(
+			[assistant("a", [thought("t"), call("root", "codemode")])],
+			tools,
+			false,
+			(c) => c.name === "imagegen",
+		).find((s) => s.type === "turn")!.turn;
+		expect(turn.entries.flatMap((e) => (e.type === "group" ? [e.group.key] : []))).toEqual(["a:0", "a:1"]);
+	});
+
+	it("handles script without children as a call and pinned calls split groups", () => {
+		const turn = build(
+			[assistant("a", [call("x"), call("p", "imagegen"), call("y")])],
+			{},
+			false,
+			(c) => c.name === "imagegen",
+		).find((s) => s.type === "turn")!.turn;
+		expect(turn.entries.map((e) => e.type)).toEqual(["group", "pinned", "group"]);
+	});
+
+	it.each([
+		{ stopReason: undefined, errorMessage: undefined, running: true, status: "running" },
+		{ stopReason: "stop", errorMessage: undefined, running: false, status: "done" },
+		{ stopReason: "error", errorMessage: "oops", running: false, status: "failed" },
+		{ stopReason: "aborted", errorMessage: undefined, running: false, status: "stopped" },
+	])("computes status and reply finality ($status)", ({ stopReason, errorMessage, running, status }) => {
+		const turn = turnFrom(
+			[assistant("a", [text("before"), call("c"), text("after")], { stopReason, errorMessage })],
+			{},
+			running,
+		);
+		expect(turn.status).toBe(status);
+		expect(turn.entries.filter((e) => e.type === "reply").map((e) => e.type === "reply" && e.final)).toEqual([
+			false,
+			status === "done",
+		]);
+	});
+
+	it("marks only the last group live, summarizes failures, and chooses active calls", () => {
+		const tools: Tools = {
+			a: { toolCallId: "a", name: "read", args: {}, status: "pending" },
+			b: { toolCallId: "b", name: "bash", args: {}, status: "running" },
+		};
+		const turn = turnFrom([assistant("a", [call("a"), text("split"), call("b")])], tools, true);
+		const groups = turn.entries.filter((e) => e.type === "group");
+		expect(groups.map((e) => e.type === "group" && e.group.live)).toEqual([false, true]);
+		if (groups[1]?.type === "group")
+			expect(groups[1].group.summary.active).toMatchObject({ type: "call", call: { toolCallId: "b" } });
+	});
+
+	it.each([
+		{ text: "\n**Heading**\n", expected: "Heading" },
+		{ text: "**one**\n**two**", expected: "two" },
+		{ text: "none", expected: undefined },
+	])("extracts thought title", ({ text: value, expected }) => expect(thoughtTitle(value)).toBe(expected));
+
+	it("ranks stable summary ties and counts file changes", () => {
+		const display = (kind: "file_change" | "generic", title: string): CallRef["display"] =>
+			kind === "file_change" ? { kind, title, files: [{ path: "a" }, { path: "b" }] } : { kind, title };
+		const calls: CallRef[] = [
+			{ toolCallId: "1", name: "edit", args: {}, display: display("file_change", "edit") },
+			{ toolCallId: "2", name: "x", args: {}, display: display("generic", "x") },
+			{ toolCallId: "3", name: "y", args: {}, display: display("generic", "y") },
+		];
+		expect(summarizeCalls(calls).map((x) => [x.category, x.count])).toEqual([
+			["edit", 2],
+			["other", 1],
+			["other", 1],
+		]);
+		expect(categoryOf(calls[0]!.display)).toBe("edit");
+	});
+
+	it("collects nested diffs in call order", () => {
+		const tools: Tools = {
+			a: {
+				toolCallId: "a",
+				name: "codemode",
+				args: {},
+				status: "done",
+				display: { kind: "script", title: "s", language: "js", source: "" },
+				diffs: [{ path: "x", diff: "+a" }],
+			},
+			"a/1": {
+				toolCallId: "a/1",
+				parentToolCallId: "a",
+				name: "edit",
+				args: {},
+				status: "done",
+				diffs: [
+					{ path: "x", diff: "+b" },
+					{ path: "y", diff: "+y" },
+				],
+			},
+		};
+		const turn = turnFrom([assistant("a", [call("a", "codemode")])], tools);
+		expect(turnChanges(turn, tools)).toEqual([
+			{ path: "x", diff: "+b\n+a" },
+			{ path: "y", diff: "+y" },
+		]);
+		expect(turnCalls(turn).map((c) => c.toolCallId)).toEqual(["a/1"]);
+	});
+
+	describe("net turn diff", () => {
+		const edit = (id: string, diffs: { path: string; diff: string }[]): Tools[string] => ({
+			toolCallId: id,
+			name: "edit",
+			args: {},
+			status: "done",
+			diffs,
+		});
+		const tools: Tools = {
+			e1: edit("e1", [{ path: "x", diff: "+1 a" }]),
+			e2: edit("e2", [{ path: "x", diff: "-1 a\n+1 b" }]),
+			e3: edit("e3", [{ path: "y", diff: "+1 y" }]),
+		};
+		const turn = turnFrom([assistant("a", [call("e1", "edit"), call("e2", "edit"), call("e3", "edit")])], tools);
+
+		it("uses the net diff that covers every call with a diff", () => {
+			const net = { id: "n", toolCallIds: ["e1", "e2", "e3"], files: [{ path: "x", diff: "+1 b" }, { path: "y" }] };
+			expect(turnDiffFor(turn, tools, { n: net })).toBe(net);
+			// A file it could not diff falls back to the calls' own diffs; a change undone later is absent.
+			expect(turnChanges(turn, tools, net)).toEqual([
+				{ path: "x", diff: "+1 b" },
+				{ path: "y", diff: "+1 y" },
+			]);
+		});
+
+		it("ignores net diffs that miss a call or reach outside the turn", () => {
+			expect(turnDiffFor(turn, tools, { n: { id: "n", toolCallIds: ["e1", "e2"], files: [] } })).toBeUndefined();
+			expect(
+				turnDiffFor(turn, tools, { n: { id: "n", toolCallIds: ["e1", "e2", "e3", "other"], files: [] } }),
+			).toBeUndefined();
+			expect(turnDiffFor(turn, tools, undefined)).toBeUndefined();
+			expect(turnChanges(turn, tools).map((c) => c.diff)).toEqual(["+1 a\n-1 a\n+1 b", "+1 y"]);
+		});
+	});
+
+	describe("subagent results continue the turn (D55)", () => {
+		const results = (id: string, timestamp: number, extra: Partial<NonNullable<NoticeItem["subagent"]>> = {}) =>
+			({
+				kind: "notice",
+				id,
+				variant: "subagent",
+				subagent: { event: "results", subagentIds: [id], ...extra },
+				title: "results",
+				timestamp,
+			}) as NoticeItem;
+		const user = { kind: "user" as const, id: "u", text: "go", imageCount: 0, timestamp: 0 };
+		const ended = (id: string, blocks: AssistantItem["blocks"], timestamp: number, completedAt: number) =>
+			assistant(id, blocks, { timestamp, completedAt, stopReason: "stop" });
+		const turnAt = (segments: ReturnType<typeof buildSegments>, index: number) => {
+			const segment = segments[index];
+			return segment?.type === "turn" ? segment.turn : undefined;
+		};
+		const segmentsOf = (items: Parameters<typeof buildSegments>[0], running = false) =>
+			buildSegments(items, {}, { running, isPinned: () => false });
+
+		it("joins resumed stretches into one turn, keeping each stretch's answer", () => {
+			const segments = segmentsOf([
+				user,
+				ended("a", [call("1"), text("waiting")], 1, 10),
+				results("n1", 100),
+				ended("b", [call("2"), text("done")], 100, 130),
+			]);
+			expect(segments.map((s) => s.type)).toEqual(["item", "turn"]);
+			const turn = turnAt(segments, 1);
+			expect(turn?.entries.map((e) => (e.type === "reply" ? `reply:${e.final}` : e.type))).toEqual([
+				"group",
+				"reply:true",
+				"notice",
+				"group",
+				"reply:true",
+			]);
+			expect(turn).toMatchObject({ settled: 5, settledMs: 40, workMs: 40, liveStartedAt: 100, status: "done" });
+		});
+
+		it("settles only the stretches that ended while the last one runs", () => {
+			const segments = segmentsOf(
+				[user, ended("a", [call("1"), text("waiting")], 1, 10), results("n1", 100), assistant("b", [call("2")])],
+				true,
+			);
+			const turn = turnAt(segments, 1);
+			expect(turn).toMatchObject({ status: "running", settled: 2, settledMs: 10, liveStartedAt: 100 });
+			expect(turn?.entries.at(-1)).toMatchObject({ type: "group", group: { live: true } });
+		});
+
+		it("keeps results steered in mid-loop inside the running stretch", () => {
+			const segments = segmentsOf(
+				[user, assistant("a", [call("1")], { stopReason: "toolUse" }), results("n1", 5), assistant("b", [call("2")])],
+				true,
+			);
+			const turn = turnAt(segments, 1);
+			expect(turn?.entries.map((e) => e.type)).toEqual(["group", "notice", "group"]);
+			expect(turn).toMatchObject({ settled: 0, liveStartedAt: 0 });
+		});
+
+		it.each([
+			["held results", results("n1", 100, { held: true }), "stop"],
+			["an @ run", results("n1", 100, { event: "started" }), "stop"],
+			["results after a stopped run", results("n1", 100), "aborted"],
+			["results after a failed run", results("n1", 100), "error"],
+		] as const)("ends the turn at %s", (_name, notice, stopReason) => {
+			const segments = segmentsOf([
+				user,
+				assistant("a", [text("x")], { stopReason }),
+				notice,
+				ended("b", [text("y")], 100, 110),
+			]);
+			expect(segments.map((s) => s.type)).toEqual(["item", "turn", "item", "turn"]);
+		});
+
+		it("joins the backend's net diffs of each stretch", () => {
+			const tools: Tools = {
+				e1: { toolCallId: "e1", name: "edit", args: {}, status: "done", diffs: [{ path: "x", diff: "+a" }] },
+				e2: { toolCallId: "e2", name: "edit", args: {}, status: "done", diffs: [{ path: "x", diff: "+b" }] },
+				e3: { toolCallId: "e3", name: "edit", args: {}, status: "done", diffs: [{ path: "y", diff: "+y" }] },
+			};
+			const segments = buildSegments(
+				[
+					user,
+					ended("a", [call("e1", "edit"), text("w")], 1, 10),
+					results("n1", 100),
+					ended("b", [call("e2", "edit"), call("e3", "edit"), text("d")], 100, 110),
+				],
+				tools,
+				{ running: false, isPinned: () => false },
+			);
+			const turn = turnAt(segments, 1);
+			const first = { id: "d1", toolCallIds: ["e1"], files: [{ path: "x", diff: "+a" }] };
+			const second = { id: "d2", toolCallIds: ["e2", "e3"], files: [{ path: "x", diff: "+b" }, { path: "y" }] };
+			const diff = turnDiffFor(turn!, tools, { d2: second, d1: first });
+			expect(diff).toEqual({
+				id: "d1",
+				toolCallIds: ["e1", "e2", "e3"],
+				files: [{ path: "x", diff: "+a\n+b" }, { path: "y" }],
+			});
+			// The same parts give the same object, so memoized footers do not redraw.
+			expect(turnDiffFor(turn!, tools, { d1: first, d2: second })).toBe(diff);
+		});
+	});
+});

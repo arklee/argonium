@@ -1,0 +1,500 @@
+import type { ActivitySession, GuiHost, GuiReminders, OverlayApi, Reminder, Text } from "@argonium/gui-sdk";
+import { cn } from "cn";
+import { Bell, CheckCircle2, CircleAlert, EyeOff, Loader2, Moon, X, XCircle } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { petLayout } from "./layout.ts";
+import { usePetMood } from "./mood.ts";
+import { scales, updatePrefs, usePrefs } from "./prefs.ts";
+import { enqueueReminder } from "./reminders.ts";
+import { builtinSkin, SkinView, useRegisteredSkins, useSkin } from "./skin-view.tsx";
+import { SkinSettings } from "./skins-settings.tsx";
+
+/**
+ * The built-in pet (D59). Uses only the public SDK: both overlay entries (one shown at a time, chosen by
+ * the user), the activity projection and a global settings section, so a third-party module could build
+ * the same thing.
+ */
+export default function activate(host: GuiHost) {
+	const { activity, useOverlay, desktopWindows } = host.gui;
+	if (!activity || !useOverlay) return;
+	const component = function PetOverlay() {
+		return <Pet host={host} sessions={activity.useSessions()} overlay={useOverlay()} />;
+	};
+	const common = {
+		id: "pet",
+		title: (t: Text) => t("pet.title"),
+		icon: "sparkles",
+		size: petLayout(builtinSkin.manifest.size, 1).collapsed,
+		component,
+	};
+	const disposeWindow = host.gui.add("overlay.window", {
+		...common,
+		useEnabled: () => {
+			const { enabled, placement } = usePrefs();
+			return enabled && (!desktopWindows || placement === "window");
+		},
+	});
+	const disposeDesktop = desktopWindows
+		? host.gui.add("overlay.desktop", {
+				...common,
+				useEnabled: () => {
+					const { enabled, placement } = usePrefs();
+					return enabled && placement === "desktop";
+				},
+			})
+		: undefined;
+	const disposeSettings = host.gui.add("settings.section", {
+		id: "pet",
+		scope: "global",
+		title: (t) => t("pet.title"),
+		description: (t) => t("pet.description"),
+		icon: "sparkles",
+		component: () => <PetSettings host={host} />,
+	});
+	return () => {
+		disposeSettings();
+		disposeDesktop?.();
+		disposeWindow();
+	};
+}
+
+const PANEL_WIDTH = 300;
+const BUBBLE_WIDTH = 240;
+const MENU_WIDTH = 200;
+function useViewport(overlay: OverlayApi) {
+	const [viewport, setViewport] = useState<{ width: number; height: number }>();
+	useLayoutEffect(() => {
+		if (overlay.kind !== "window") return;
+		const win = overlay.window;
+		// Match the in-window host's 16px inset on each side.
+		const update = () =>
+			setViewport({ width: Math.max(80, win.innerWidth - 32), height: Math.max(96, win.innerHeight - 32) });
+		update();
+		win.addEventListener("resize", update);
+		return () => win.removeEventListener("resize", update);
+	}, [overlay]);
+	return viewport;
+}
+
+function basename(path: string) {
+	const parts = path.split(/[\\/]+/).filter(Boolean);
+	return parts.at(-1) ?? path;
+}
+
+/** Non-blocking reminders fold away after this long; ones that need the user stay. */
+const BUBBLE_MS = 8000;
+
+function Pet({
+	host,
+	sessions,
+	overlay,
+}: {
+	host: GuiHost;
+	sessions: readonly ActivitySession[];
+	overlay: OverlayApi;
+}) {
+	const t = host.gui.useT();
+	const { scale, placement, dnd, skin: skinId } = usePrefs();
+	const skin = useSkin(skinId, useRegisteredSkins(host));
+	const { box, collapsed, maxWidth, aboveHeight } = petLayout(skin.manifest.size, scale, useViewport(overlay));
+	const mood = usePetMood(sessions);
+	// What sits above the pet: its panel, its context menu, or (when neither) the latest reminder.
+	const [view, setView] = useState<"panel" | "menu">();
+	const open = view === "panel";
+	const setOpen = (next: boolean | ((was: boolean) => boolean)) =>
+		setView((was) => ((typeof next === "function" ? next(was === "panel") : next) ? "panel" : undefined));
+	const root = useRef<HTMLDivElement>(null);
+	const above = useRef<HTMLDivElement>(null);
+	const awaiting = sessions.filter((x) => x.status === "awaiting").length;
+	const running = sessions.filter((x) => x.status === "running").length;
+	const { ApprovalCard } = host.gui;
+
+	// Reminders the user routed to the pet (D59). The host decides what and when; we only show them.
+	const [reminders, setReminders] = useState<readonly Reminder[]>([]);
+	const onReminder = useCallback((reminder: Reminder) => {
+		setReminders((list) => enqueueReminder(list, reminder));
+	}, []);
+	const onClose = useCallback((key: string) => setReminders((list) => list.filter((x) => x.key !== key)), []);
+	// Do not disturb withdraws the channel: the host then sends what is still open as system notifications.
+	useEffect(() => {
+		if (dnd) setReminders([]);
+	}, [dnd]);
+	const bubble = reminders.at(-1);
+	useEffect(() => {
+		if (!bubble || bubble.kind === "input") return;
+		const timer = setTimeout(() => onClose(bubble.key), BUBBLE_MS);
+		return () => clearTimeout(timer);
+	}, [bubble, onClose]);
+	const showBubble = !view && !!bubble && !dnd;
+	const openBest = () => {
+		setView(undefined);
+		const target =
+			sessions.find((x) => x.status === "awaiting") ??
+			sessions.find((x) => x.status === "completed" || x.status === "error");
+		if (target) overlay.openSession(target.id);
+		else overlay.showMain?.();
+	};
+
+	// Grow the frame to fit what sits above the pet; the host keeps the bottom centre in place.
+	const { width, height } = collapsed;
+	useLayoutEffect(() => {
+		if ((!view && !showBubble) || !above.current) {
+			overlay.resize({ width, height });
+			return;
+		}
+		const measure = () =>
+			overlay.resize({
+				width: Math.min(
+					maxWidth,
+					Math.max(width, view === "panel" ? PANEL_WIDTH : view === "menu" ? MENU_WIDTH : BUBBLE_WIDTH),
+				),
+				height: height + (above.current?.offsetHeight ?? 0) + 8,
+			});
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(above.current);
+		return () => observer.disconnect();
+	}, [view, showBubble, width, height, maxWidth, overlay]);
+
+	useEffect(() => {
+		if (!view) return;
+		const doc = overlay.document;
+		const onDown = (event: PointerEvent) => {
+			if (!root.current?.contains(event.target as Node)) setView(undefined);
+		};
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setView(undefined);
+		};
+		doc.addEventListener("pointerdown", onDown, true);
+		doc.addEventListener("keydown", onKey);
+		return () => {
+			doc.removeEventListener("pointerdown", onDown, true);
+			doc.removeEventListener("keydown", onKey);
+		};
+	}, [view, overlay]);
+
+	const status = [
+		t(`pet.mood.${mood}`),
+		awaiting ? t("pet.awaiting", { count: awaiting }) : "",
+		running ? t("pet.running", { count: running }) : "",
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const badge = awaiting || running;
+	const openSession = (id: string) => {
+		setOpen(false);
+		overlay.openSession(id);
+	};
+
+	return (
+		<div ref={root} className="flex h-full w-full flex-col items-center justify-end px-1">
+			{!dnd && host.gui.reminders && (
+				<ReminderChannel reminders={host.gui.reminders} onShow={onReminder} onClose={onClose} />
+			)}
+			{open && (
+				<div
+					ref={above}
+					style={{ maxHeight: aboveHeight }}
+					data-overlay-hit
+					className="mb-2 flex w-full shrink-0 flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-md"
+				>
+					<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
+						<span className="truncate text-xs font-medium text-muted-foreground">{status}</span>
+						<button
+							type="button"
+							onClick={() => updatePrefs({ enabled: false })}
+							title={t("pet.hide")}
+							aria-label={t("pet.hide")}
+							className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<EyeOff className="size-3.5" />
+						</button>
+					</div>
+					{sessions.length === 0 ? (
+						<p className="px-3 py-4 text-center text-xs text-muted-foreground">{t("pet.empty")}</p>
+					) : (
+						<ul className="min-h-0 max-h-[22rem] divide-y overflow-y-auto">
+							{sessions.map((item) => (
+								<li key={item.id} className="py-1">
+									<button
+										type="button"
+										onClick={() => openSession(item.id)}
+										className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left hover:bg-accent"
+									>
+										<StatusIcon status={item.status} />
+										<span className="min-w-0 flex-1">
+											<span className="block truncate text-sm">{item.title || t("pet.untitled")}</span>
+											<span className="block truncate text-xs text-muted-foreground">
+												{basename(item.cwd)} · {t(`pet.status.${item.status}`)}
+											</span>
+										</span>
+									</button>
+									{item.status === "awaiting" && ApprovalCard && <ApprovalCard sessionId={item.id} />}
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+			)}
+			{view === "menu" && (
+				<div
+					ref={above}
+					style={{ maxHeight: aboveHeight }}
+					data-overlay-hit
+					role="menu"
+					className="mb-2 flex w-full shrink-0 flex-col overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
+				>
+					{host.gui.desktopWindows && (
+						<MenuItem
+							onSelect={() => {
+								setView(undefined);
+								updatePrefs({ placement: placement === "desktop" ? "window" : "desktop" });
+							}}
+						>
+							{placement === "desktop" ? t("pet.moveToWindow") : t("pet.moveToDesktop")}
+						</MenuItem>
+					)}
+					<MenuItem onSelect={() => updatePrefs({ scale: scales.find((x) => x > scale) ?? scales[0] })}>
+						{t("pet.sizeIs", { size: t(sizeLabels[scales.find((x) => x === scale) ?? 1]) })}
+					</MenuItem>
+					<MenuItem
+						onSelect={() => {
+							setView(undefined);
+							updatePrefs({ dnd: !dnd });
+						}}
+					>
+						{dnd ? t("pet.dndOff") : t("pet.dndOn")}
+					</MenuItem>
+					{host.gui.openSettings && (
+						<MenuItem
+							onSelect={() => {
+								setView(undefined);
+								host.gui.openSettings?.("pet");
+							}}
+						>
+							{t("pet.settings")}
+						</MenuItem>
+					)}
+					{reminders.length > 0 && (
+						<MenuItem
+							onSelect={() => {
+								setView(undefined);
+								setReminders([]);
+							}}
+						>
+							{t("pet.clearBubbles")}
+						</MenuItem>
+					)}
+					<MenuItem
+						onSelect={() => {
+							setView(undefined);
+							updatePrefs({ enabled: false });
+						}}
+					>
+						{t("pet.hide")}
+					</MenuItem>
+				</div>
+			)}
+			{showBubble && bubble && (
+				<div ref={above} style={{ maxHeight: aboveHeight }} data-overlay-hit className="relative mb-2 w-full shrink-0">
+					<button
+						type="button"
+						onClick={() => {
+							onClose(bubble.key);
+							if (bubble.kind === "input") setOpen(true);
+							else if (bubble.sessionId) overlay.openSession(bubble.sessionId);
+						}}
+						className={cn(
+							"w-full rounded-2xl border bg-popover px-3 py-2 text-left text-popover-foreground shadow-md hover:bg-accent",
+							bubble.kind === "input" && "border-amber-400/70",
+							bubble.kind === "error" && "border-destructive/50",
+						)}
+					>
+						<span className="flex items-center gap-1.5 text-sm font-medium">
+							<BubbleIcon kind={bubble.kind} />
+							<span className="min-w-0 flex-1 truncate">{bubble.title}</span>
+						</span>
+						{(bubble.body || bubble.source) && (
+							<span className="mt-0.5 block truncate text-xs text-muted-foreground">
+								{[bubble.source, bubble.body].filter(Boolean).join(" · ")}
+							</span>
+						)}
+					</button>
+					<button
+						type="button"
+						onClick={() => onClose(bubble.key)}
+						aria-label={t("pet.dismiss")}
+						className="absolute top-1 right-1 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+					>
+						<X className="size-3" />
+					</button>
+					<span className="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b bg-popover" />
+				</div>
+			)}
+			<button
+				type="button"
+				data-overlay-hit
+				data-overlay-drag
+				onClick={() => setOpen((v) => !v)}
+				onDoubleClick={openBest}
+				onContextMenu={(event) => {
+					event.preventDefault();
+					setView((was) => (was === "menu" ? undefined : "menu"));
+				}}
+				aria-expanded={open}
+				aria-label={`${t("pet.title")}: ${status}`}
+				title={status}
+				className="relative shrink-0 cursor-grab rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+				style={box}
+			>
+				<SkinView
+					skin={skin}
+					state={dnd ? "sleep" : mood}
+					width={box.width}
+					height={box.height}
+					className={cn("pointer-events-none drop-shadow-sm", dnd && "opacity-60")}
+				/>
+				{dnd && (
+					<span className="absolute bottom-1 left-1 flex size-5 items-center justify-center rounded-full bg-popover text-muted-foreground shadow">
+						<Moon className="size-3" />
+					</span>
+				)}
+				{badge > 0 && (
+					<span
+						className={cn(
+							"absolute top-1 right-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold text-white shadow",
+							awaiting ? "bg-amber-500" : "bg-primary",
+						)}
+					>
+						{badge}
+					</span>
+				)}
+			</button>
+		</div>
+	);
+}
+
+/** Mounted while the pet takes reminders; unmounting hands them back to system notifications. */
+function ReminderChannel({
+	reminders,
+	onShow,
+	onClose,
+}: {
+	reminders: GuiReminders;
+	onShow(reminder: Reminder): void;
+	onClose(key: string): void;
+}) {
+	reminders.useChannel({ show: onShow, close: onClose });
+	return null;
+}
+
+function MenuItem({ onSelect, children }: { onSelect(): void; children: ReactNode }) {
+	return (
+		<button
+			type="button"
+			role="menuitem"
+			onClick={onSelect}
+			className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+		>
+			{children}
+		</button>
+	);
+}
+
+function BubbleIcon({ kind }: { kind: Reminder["kind"] }) {
+	switch (kind) {
+		case "input":
+			return <CircleAlert className="size-3.5 shrink-0 text-amber-500" />;
+		case "completed":
+			return <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />;
+		case "error":
+			return <XCircle className="size-3.5 shrink-0 text-destructive" />;
+		default:
+			return <Bell className="size-3.5 shrink-0 text-muted-foreground" />;
+	}
+}
+
+function StatusIcon({ status }: { status: ActivitySession["status"] }) {
+	switch (status) {
+		case "awaiting":
+			return <CircleAlert className="size-4 shrink-0 text-amber-500" />;
+		case "running":
+			return <Loader2 className="size-4 shrink-0 animate-spin text-primary" />;
+		case "completed":
+			return <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />;
+		case "error":
+			return <XCircle className="size-4 shrink-0 text-destructive" />;
+	}
+}
+
+const sizeLabels: Record<(typeof scales)[number], string> = {
+	0.75: "pet.sizes.small",
+	1: "pet.sizes.medium",
+	1.25: "pet.sizes.large",
+	1.5: "pet.sizes.xlarge",
+};
+
+function PetSettings({ host }: { host: GuiHost }) {
+	const t: Text = host.gui.useT();
+	const prefs = usePrefs();
+	const { Switch, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } = host.ui;
+	return (
+		<div className="divide-y divide-foreground/[0.06] border-t border-foreground/[0.08]">
+			<Row label={t("pet.show")} description={t("pet.showDescription")}>
+				<Switch
+					checked={prefs.enabled}
+					onCheckedChange={(enabled) => updatePrefs({ enabled })}
+					aria-label={t("pet.show")}
+				/>
+			</Row>
+			{host.gui.desktopWindows && (
+				<Row label={t("pet.placement")} description={t("pet.placementDescription")}>
+					<Select
+						value={prefs.placement}
+						onValueChange={(value) => updatePrefs({ placement: value === "window" ? "window" : "desktop" })}
+					>
+						<SelectTrigger size="sm" className="min-w-32" aria-label={t("pet.placement")}>
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent position="popper">
+							<SelectItem value="desktop">{t("pet.placements.desktop")}</SelectItem>
+							<SelectItem value="window">{t("pet.placements.window")}</SelectItem>
+						</SelectContent>
+					</Select>
+				</Row>
+			)}
+			<Row label={t("pet.size")}>
+				<Select value={String(prefs.scale)} onValueChange={(value) => updatePrefs({ scale: Number(value) })}>
+					<SelectTrigger size="sm" className="min-w-32" aria-label={t("pet.size")}>
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent position="popper">
+						{scales.map((scale) => (
+							<SelectItem key={scale} value={String(scale)}>
+								{t(sizeLabels[scale])}
+							</SelectItem>
+						))}
+					</SelectContent>
+				</Select>
+			</Row>
+			<Row label={t("pet.dnd")} description={t("pet.dndDescription")}>
+				<Switch checked={prefs.dnd} onCheckedChange={(dnd) => updatePrefs({ dnd })} aria-label={t("pet.dnd")} />
+			</Row>
+			<SkinSettings host={host} />
+		</div>
+	);
+}
+
+function Row({ label, description, children }: { label: string; description?: string; children: React.ReactNode }) {
+	return (
+		<div className="flex items-center justify-between gap-6 py-3.5">
+			<div className="min-w-0">
+				<div className="text-sm">{label}</div>
+				{description && (
+					<div className="mt-0.5 max-w-[56ch] text-[13px] leading-[1.45] text-muted-foreground">{description}</div>
+				)}
+			</div>
+			<div className="flex shrink-0 items-center">{children}</div>
+		</div>
+	);
+}

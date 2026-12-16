@@ -1,0 +1,420 @@
+/**
+ * Durable's conversation view -> the protocol's SessionState. A pure function: the gateway's whole picture of a
+ * session is this projection of committed state, so nothing here may depend on what the process has seen before.
+ *
+ * Durable's types stay in this file and in engine.ts; the rest of the gateway speaks protocol types.
+ */
+
+import type {
+	AskPrompt,
+	AssistantBlock,
+	FileDiff,
+	ImageData,
+	Interaction,
+	ModelInfo,
+	PermissionMode,
+	PermissionRule,
+	PlanModeState,
+	SessionState,
+	ToolCallState,
+	ToolDisplay,
+	TranscriptItem,
+	UsageInfo,
+} from "@argonium/shared";
+import { createEmptySessionState } from "@argonium/shared";
+import { grantLabel } from "./permissions.ts";
+
+/** The parts of Durable's view this projection reads, as plain JSON. */
+export interface DurableView {
+	entries: readonly DurableEntry[];
+	docs: Record<string, unknown>;
+}
+export interface DurableEntry {
+	id: number | string;
+	kind: string;
+	model?: readonly DurableMessage[];
+}
+export interface DurableMessage {
+	role: string;
+	content?: unknown;
+	timestamp?: number;
+	provider?: string;
+	model?: string;
+	stopReason?: string;
+	errorMessage?: string;
+	usage?: {
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+		totalTokens: number;
+		cost?: { total: number };
+	};
+	toolCallId?: string;
+	toolName?: string;
+	isError?: boolean;
+	durationMs?: number;
+	details?: { diff?: string };
+}
+interface LiveDoc {
+	run?: { taskId: number | string };
+	generation?: { message?: DurableMessage; retry?: { from: number; at: number; error: string } };
+	tools?: { callId: string; name: string; status: string; output?: string; taskId?: number | string }[];
+	compactions?: unknown[];
+	compactionFailure?: { error?: string };
+	runFailure?: { reason: string; detail?: string };
+}
+interface InboxDoc {
+	items?: { id?: unknown; mode: string; content?: unknown }[];
+}
+
+export interface PendingApproval {
+	taskId: string;
+	callId: string;
+	name: string;
+	arguments: unknown;
+	createdAt: number;
+	/** What "allow for this session" and "always allow" would cover. */
+	suggestedRule?: PermissionRule;
+	/** What the call would change, for file-changing tools. */
+	diffs?: FileDiff[];
+	/** The call was made by a subagent: the conversation it runs in. */
+	subagent?: string;
+	/** An `ask` call: its questions. The answer is not an approval. */
+	ask?: AskPrompt[];
+	/** An `exit_plan_mode` call: the plan waiting for approval. */
+	plan?: { plan: string; planPath: string; title?: string };
+}
+
+export interface SessionMeta {
+	sessionId: string;
+	sessionPath: string;
+	cwd: string;
+	name?: string;
+	permissionMode: PermissionMode;
+	planMode: PlanModeState;
+	/** What the gateway knows about a model: its thinking levels and context window. */
+	modelInfo(model: { provider: string; modelId: string }): ModelInfo | undefined;
+	/** Where each user message sits among its edited versions, given how many user messages the transcript has. */
+	branchPoints(userMessages: number): SessionState["userBranches"];
+	/** The change a file-changing call was about to make, worked out before it ran (diffs.ts). */
+	previewOf(toolCallId: string): FileDiff[] | undefined;
+}
+
+const RUN_FAILURES: Record<string, string> = {
+	no_model: "The session's model is not available. Pick another model, or sign in to its provider again.",
+	interrupted: "The gateway stopped while the model was answering.",
+	faulted: "The run stopped on an internal error.",
+	orphaned: "The run could not be resumed.",
+	restart_limit: "The run was cut off too many times in a row and was stopped.",
+	turn_limit: "The run reached its limit of tool rounds.",
+};
+
+export function projectSession(
+	view: DurableView,
+	meta: SessionMeta,
+	approvals: readonly PendingApproval[],
+): SessionState {
+	const state = createEmptySessionState(meta);
+	if (meta.name !== undefined) state.name = meta.name;
+	const live = (view.docs["pi.live"] ?? {}) as LiveDoc;
+	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
+	const agent = view.docs["pi.agent"] as
+		| { model?: { provider: string; modelId: string }; thinkingLevel?: string }
+		| undefined;
+
+	const items: TranscriptItem[] = [];
+	const tools: Record<string, ToolCallState> = {};
+	const seen = new Set<string>();
+	const unique = (id: string) => {
+		let candidate = id;
+		for (let n = 2; seen.has(candidate); n++) candidate = `${id}.${n}`;
+		seen.add(candidate);
+		return candidate;
+	};
+	const addAssistant = (message: DurableMessage, streaming: boolean, entryId?: string) => {
+		const blocks = assistantBlocks(message.content);
+		for (const block of blocks) {
+			if (block.type !== "toolCall" || tools[block.toolCallId]) continue;
+			tools[block.toolCallId] = { toolCallId: block.toolCallId, name: block.name, args: block.args, status: "pending" };
+		}
+		const usage = usageOf(message);
+		items.push({
+			kind: "assistant",
+			// A streamed answer and its committed entry carry the same message timestamp, so the item keeps its id
+			// when the entry replaces the live message.
+			id: unique(`a${message.timestamp ?? entryId ?? items.length}`),
+			...(entryId === undefined ? {} : { entryId }),
+			blocks,
+			...(message.provider === undefined ? {} : { provider: message.provider }),
+			...(message.model === undefined ? {} : { model: message.model }),
+			...(streaming || message.stopReason === undefined ? {} : { stopReason: message.stopReason }),
+			...(message.errorMessage === undefined ? {} : { errorMessage: message.errorMessage }),
+			...(usage === undefined || streaming ? {} : { usage }),
+			streaming,
+			timestamp: message.timestamp ?? 0,
+			...(streaming || message.timestamp === undefined || message.durationMs === undefined
+				? {}
+				: { completedAt: message.timestamp + message.durationMs }),
+		});
+		if (usage && !streaming) state.lastUsage = usage;
+	};
+
+	for (const entry of view.entries) {
+		const message = entry.model?.[entry.model.length - 1];
+		if (!message) continue;
+		const entryId = String(entry.id);
+		if (entry.kind === "pi.user") {
+			items.push({
+				kind: "user",
+				id: unique(`u${entryId}`),
+				entryId,
+				text: textOf(message.content),
+				imageCount: countImages(message.content),
+				timestamp: message.timestamp ?? 0,
+			});
+		} else if (entry.kind === "pi.assistant") {
+			addAssistant(message, false, entryId);
+		} else if (entry.kind === "pi.tool-result" && message.toolCallId) {
+			const previous = tools[message.toolCallId];
+			const path = (previous?.args as { path?: unknown } | undefined)?.path;
+			// `edit` reports the change it made; for `write` the preview taken before it ran is the change.
+			const diffs =
+				message.details?.diff && typeof path === "string"
+					? [{ path, diff: message.details.diff }]
+					: meta.previewOf(message.toolCallId);
+			tools[message.toolCallId] = {
+				toolCallId: message.toolCallId,
+				name: previous?.name ?? message.toolName ?? "",
+				args: previous?.args,
+				status: message.isError ? "error" : "done",
+				output: textOf(message.content),
+				imageCount: countImages(message.content),
+				...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
+				...(diffs && !message.isError ? { diffs } : {}),
+			};
+		} else if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
+			// Older messages stay on screen; the notice marks where the model's context now begins.
+			const compaction = entry.kind === "pi.compaction";
+			const text = textOf(message.content);
+			items.push({
+				kind: "notice",
+				id: unique(`n${entryId}`),
+				entryId,
+				variant: compaction ? "compaction" : "info",
+				title: compaction ? "Context compacted" : "New context",
+				...(text ? { text } : {}),
+				timestamp: message.timestamp ?? 0,
+			});
+		}
+	}
+
+	const partial = live.generation?.message;
+	if (partial) addAssistant(partial, true);
+
+	for (const slot of live.tools ?? []) {
+		const previous = tools[slot.callId];
+		if (slot.status === "done" || previous?.status === "done" || previous?.status === "error") continue;
+		tools[slot.callId] = {
+			toolCallId: slot.callId,
+			name: previous?.name ?? slot.name,
+			args: previous?.args,
+			status: slot.status === "running" ? "running" : "pending",
+			...(slot.output === undefined ? {} : { output: slot.output }),
+			...(meta.previewOf(slot.callId) ? { diffs: meta.previewOf(slot.callId) } : {}),
+		};
+	}
+
+	state.items = items;
+	state.tools = tools;
+	state.status = live.run === undefined ? "idle" : "running";
+	const failure = state.status === "idle" ? live.runFailure : undefined;
+	// A run the user stopped, or one that had nothing to answer, did not fail.
+	const failed =
+		failure !== undefined &&
+		failure.reason !== "aborted" &&
+		failure.reason !== "reset" &&
+		failure.reason !== "nothing_to_answer";
+	if (state.status === "idle" && failed) state.lastRunOutcome = "error";
+	else if (state.status === "idle" && (failure || items.some((item) => item.kind === "assistant")))
+		state.lastRunOutcome = "completed";
+	const last = items[items.length - 1];
+	// A failed model request already shows its error on the answer; the other reasons have nothing in the transcript.
+	if (failure && failed && !(last?.kind === "assistant" && last.errorMessage)) {
+		const message =
+			failure.reason === "model_error"
+				? (failure.detail ?? "The model request failed.")
+				: (RUN_FAILURES[failure.reason] ?? failure.reason);
+		state.diagnostics.push({ id: `run:${failure.reason}`, level: "error", source: "model", message });
+	}
+	if (live.compactionFailure?.error) {
+		state.diagnostics.push({
+			id: "compaction",
+			level: "warning",
+			source: "model",
+			message: `Compaction failed: ${live.compactionFailure.error}`,
+		});
+	}
+	state.permissionMode = meta.permissionMode;
+	state.planMode = meta.planMode;
+	const userBranches = meta.branchPoints(items.filter((item) => item.kind === "user").length);
+	if (userBranches) state.userBranches = userBranches;
+	if (agent?.model) {
+		state.model = { provider: agent.model.provider, id: agent.model.modelId };
+		const info = meta.modelInfo(agent.model);
+		state.availableThinkingLevels = info?.thinkingLevels ?? [];
+		const level = agent.thinkingLevel ?? "off";
+		// A level the model does not have (it was set for another model) shows as the model's lowest.
+		state.thinkingLevel =
+			state.availableThinkingLevels.length === 0 || state.availableThinkingLevels.includes(level)
+				? level
+				: state.availableThinkingLevels[0]!;
+		if (info?.contextWindow) {
+			// The last answer's request is the best measure of what the next one starts from.
+			const tokens = state.lastUsage
+				? state.lastUsage.input + state.lastUsage.cacheRead + state.lastUsage.cacheWrite + state.lastUsage.output
+				: null;
+			state.contextUsage = {
+				tokens,
+				contextWindow: info.contextWindow,
+				percent: tokens === null ? null : Math.min(100, Math.round((tokens / info.contextWindow) * 1000) / 10),
+			};
+		}
+	}
+	state.compacting = (live.compactions?.length ?? 0) > 0;
+	const retry = live.generation?.retry;
+	if (retry) state.retry = { attempt: retry.from, maxAttempts: retry.from, errorMessage: retry.error };
+	state.queue = {
+		steering: (inbox.items ?? []).filter((item) => item.mode === "steer").map((item) => textOf(item.content)),
+		followUp: (inbox.items ?? []).filter((item) => item.mode === "followUp").map((item) => textOf(item.content)),
+	};
+	state.pendingInteractions = approvals.map(approvalInteraction);
+	return state;
+}
+
+export function approvalInteraction(approval: PendingApproval): Interaction {
+	const base = { id: `approval:${approval.taskId}`, createdAt: approval.createdAt, toolCallId: approval.callId };
+	if (approval.ask) return { ...base, kind: "ask", prompts: approval.ask };
+	if (approval.plan) return { ...base, kind: "plan_approval", ...approval.plan };
+	const display = toolDisplay(approval.name, approval.arguments);
+	const rule = approval.suggestedRule;
+	return {
+		kind: "tool_approval",
+		id: `approval:${approval.taskId}`,
+		createdAt: approval.createdAt,
+		toolCallId: approval.callId,
+		toolName: approval.name,
+		args: approval.arguments,
+		...(display ? { display } : {}),
+		...(approval.diffs ? { diffs: approval.diffs } : {}),
+		...(rule ? { suggestedRule: rule, sessionGrantLabel: grantLabel(rule) } : { onceOnly: true }),
+	};
+}
+
+/** Task ids of tool calls parked before running, the ones an approval can still answer. */
+export function sleepingTaskIds(view: DurableView): Set<string> {
+	const live = (view.docs["pi.live"] ?? {}) as LiveDoc;
+	const ids = new Set<string>();
+	for (const slot of live.tools ?? [])
+		if (slot.status === "sleeping" && slot.taskId !== undefined) ids.add(String(slot.taskId));
+	return ids;
+}
+
+function assistantBlocks(content: unknown): AssistantBlock[] {
+	if (typeof content === "string") return content ? [{ type: "text", text: content }] : [];
+	if (!Array.isArray(content)) return [];
+	const blocks: AssistantBlock[] = [];
+	for (const raw of content as Record<string, unknown>[]) {
+		if (raw.type === "text") blocks.push({ type: "text", text: String(raw.text ?? "") });
+		else if (raw.type === "thinking") {
+			blocks.push({ type: "thinking", text: String(raw.thinking ?? ""), ...(raw.redacted ? { redacted: true } : {}) });
+		} else if (raw.type === "toolCall") {
+			const name = String(raw.name ?? "");
+			const args = raw.arguments ?? {};
+			const display = toolDisplay(name, args);
+			blocks.push({ type: "toolCall", toolCallId: String(raw.id), name, args, ...(display ? { display } : {}) });
+		}
+	}
+	return blocks;
+}
+
+/** How the built-in coding tools read in a client: a command, a file read, a file change. */
+export function toolDisplay(name: string, args: unknown): ToolDisplay | undefined {
+	const input = (args ?? {}) as Record<string, unknown>;
+	const path = typeof input.path === "string" ? input.path : undefined;
+	if (name === "bash" && typeof input.command === "string")
+		return { kind: "shell", title: "bash", command: input.command };
+	if (name === "read" && path) return { kind: "file_read", title: "read", path };
+	if (name === "write" && path) return { kind: "file_change", title: "write", files: [{ path, op: "add" }] };
+	if (name === "edit" && path) return { kind: "file_change", title: "edit", files: [{ path, op: "update" }] };
+	return undefined;
+}
+
+export function usageOf(message: DurableMessage): UsageInfo | undefined {
+	const usage = message.usage;
+	if (!usage) return undefined;
+	return {
+		input: usage.input,
+		output: usage.output,
+		cacheRead: usage.cacheRead,
+		cacheWrite: usage.cacheWrite,
+		totalTokens: usage.totalTokens,
+		costTotal: usage.cost?.total ?? 0,
+	};
+}
+
+export function textOf(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return (content as Record<string, unknown>[])
+		.map((block) => (block.type === "text" ? String(block.text ?? "") : ""))
+		.join("");
+}
+
+function countImages(content: unknown): number {
+	return Array.isArray(content)
+		? (content as Record<string, unknown>[]).filter((block) => block.type === "image").length
+		: 0;
+}
+
+/** Ids of the inputs queued behind the running work, the ones `sessions.clearQueue` withdraws. */
+export function queuedSubmissionIds(view: DurableView): unknown[] {
+	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
+	return (inbox.items ?? []).filter((item) => item.mode === "steer" || item.mode === "followUp").map((item) => item.id);
+}
+
+/** The images of a user message (by transcript item id) or of a tool result (by tool call id). */
+export function imagesOf(view: DurableView, target: { itemId?: string; toolCallId?: string }): ImageData[] {
+	for (const entry of view.entries) {
+		const message = entry.model?.[entry.model.length - 1];
+		if (!message) continue;
+		const wanted =
+			(entry.kind === "pi.user" && target.itemId === `u${entry.id}`) ||
+			(entry.kind === "pi.tool-result" && target.toolCallId !== undefined && message.toolCallId === target.toolCallId);
+		if (!wanted || !Array.isArray(message.content)) continue;
+		return (message.content as Record<string, unknown>[])
+			.filter((block) => block.type === "image" && typeof block.data === "string")
+			.map((block) => ({ mimeType: String(block.mimeType ?? "image/png"), data: String(block.data) }));
+	}
+	return [];
+}
+
+/** The entry just before a transcript item's, or undefined when the item is the first thing in the transcript. */
+export function entryBefore(view: DurableView, entryId: string): { found: boolean; previous?: string } {
+	let previous: string | undefined;
+	for (const entry of view.entries) {
+		if (String(entry.id) === entryId) return { found: true, ...(previous === undefined ? {} : { previous }) };
+		previous = String(entry.id);
+	}
+	return { found: false };
+}
+
+export function lastEntryId(view: DurableView): string | undefined {
+	const last = view.entries[view.entries.length - 1];
+	return last === undefined ? undefined : String(last.id);
+}
+
+/** Whether the conversation's last run ended because it was stopped. */
+export function lastRunAborted(view: DurableView): boolean {
+	return ((view.docs["pi.live"] ?? {}) as LiveDoc).runFailure?.reason === "aborted";
+}
