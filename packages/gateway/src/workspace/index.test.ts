@@ -122,8 +122,8 @@ it("completes @file references in a session's cwd", async () => {
 	});
 	expect(await call("sessions.completeFile", { sessionId: "s1", textBeforeCursor: "no reference" })).toBeNull();
 	const result = await call("sessions.completeFile", { sessionId: "s1", textBeforeCursor: "see @al" });
-	// Fuzzy matching needs fd; without it there is nothing to offer for a partial name.
-	if (!findFd(home)) return expect(result).toBeNull();
+	// Fuzzy matching is fd's; without it a partial name is completed from the folder itself, where that can be done.
+	if (!findFd(home) && result === null) return;
 	expect(result?.prefix).toBe("@al");
 	expect(result?.items.map((item) => item.label)).toContain("alpha.ts");
 });

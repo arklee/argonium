@@ -1212,7 +1212,7 @@ export const zhCN = {
 		subagents: {
 			runTitle: "运行",
 			maxConcurrent: "后台并发上限",
-			maxConcurrentDesc: "每个会话同时运行的后台子代理数量，超出的排队等待。",
+			maxConcurrentDesc: "每个会话同时运行的子代理数量。超出时会告诉模型自己做或稍后再派。",
 			inheritContext: "继承父会话",
 			inheritContextDesc: "子代理是否以父会话对话的副本开始。副本能复用父会话的 prompt cache。",
 			inheritContextOption: {

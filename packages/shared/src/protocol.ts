@@ -67,6 +67,8 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   `subagent_changed` event, `subagents.steer` / `stop` / `background` / `deliver`, `Interaction.subagent`,
  *   `SubagentSettings.maxConcurrent` / `inheritContext`, and the extended `subagents.mention` dispositions.
  *   Backends with it no longer declare "subagents.steer" (a child session's composer uses `subagents.steer`).
+ * - "subagents.childLoading": `SubagentSettings.enableExtensions` / `enableMcp` / `enableSkills` are applied.
+ *   Without it a backend has no such things to load, and clients do not offer the switches.
  * - "planMode": Plan Mode (decisions D50, docs/plan-mode.md): `SessionState.planMode`, the `plan_mode_changed`
  *   event, `sessions.setPlanMode`, `plan_approval` interactions, and `ArgonSettings.planMode`.
  * - "providers.builtinModels": `providers.save` on a built-in provider applies `models` (custom models added to, or
@@ -164,6 +166,7 @@ export type Capability =
 	| "subagents.steer"
 	| "subagents.mention"
 	| "subagents.async"
+	| "subagents.childLoading"
 	| "planMode"
 	| "models.catalogRefresh"
 	| "models.maxThinking"

@@ -965,6 +965,18 @@ async function main() {
 			(recordOf("worker")?.notes ?? []).length === 0,
 		short(JSON.stringify([recordOf("capped")?.notes, recordOf("capped")?.turns])),
 	);
+	// One that goes on past the limit regardless is stopped, and the session is told.
+	await h.prompt(call("Agent", { prompt: "??loop", name: "runaway", max_turns: 2 }), "h-25");
+	await h.until("runaway's notice", () => noticesOf("runaway").length === 1 && h.idle(), 60_000);
+	check(
+		"子代理：超过轮数上限仍不停的会被强制停止，并通知父会话",
+		recordOf("runaway")?.status === "stopped" &&
+			(recordOf("runaway")?.notes ?? []).some((note) => note.startsWith("Stopped at the turn limit")) &&
+			(recordOf("runaway")?.turns ?? 0) >= 5 &&
+			(recordOf("runaway")?.turns ?? 99) <= 8 &&
+			/runaway .*stopped/.test(noticesOf("runaway")[0]!.title),
+		short(JSON.stringify([recordOf("runaway")?.status, recordOf("runaway")?.turns, recordOf("runaway")?.notes])),
+	);
 	done = answersBefore();
 
 	// ---- background jobs ----

@@ -86,6 +86,9 @@ export function SubagentsSection() {
 	const customizeCapable = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("subagents.customize"),
 	);
+	const childLoading = useApp(
+		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("subagents.childLoading"),
+	);
 	const asyncSubagents = useAsyncSubagents();
 	const customize = useSettings((s) => s.subagentsCustomize);
 	const agentsDir = useSettings((s) => s.subagentsDir);
@@ -230,23 +233,25 @@ export function SubagentsSection() {
 			{locked && <p className="mb-3 text-xs text-muted-foreground">{t("settings.subagents.customizeOffHint")}</p>}
 
 			<fieldset disabled={locked} className={cn("min-w-0", locked && "opacity-60")}>
-				<Group title={t("settings.subagents.defaultsTitle")}>
-					<Row
-						label={t("settings.subagents.enableExtensions")}
-						description={t("settings.subagents.enableExtensionsDesc")}
-					>
-						<Switch
-							checked={enableExtensions}
-							onCheckedChange={(checked) => patchSubagents({ enableExtensions: checked })}
-						/>
-					</Row>
-					<Row label={t("settings.subagents.enableMcp")} description={t("settings.subagents.enableMcpDesc")}>
-						<Switch checked={enableMcp} onCheckedChange={(checked) => patchSubagents({ enableMcp: checked })} />
-					</Row>
-					<Row label={t("settings.subagents.enableSkills")} description={t("settings.subagents.enableSkillsDesc")}>
-						<Switch checked={enableSkills} onCheckedChange={(checked) => patchSubagents({ enableSkills: checked })} />
-					</Row>
-				</Group>
+				{childLoading && (
+					<Group title={t("settings.subagents.defaultsTitle")}>
+						<Row
+							label={t("settings.subagents.enableExtensions")}
+							description={t("settings.subagents.enableExtensionsDesc")}
+						>
+							<Switch
+								checked={enableExtensions}
+								onCheckedChange={(checked) => patchSubagents({ enableExtensions: checked })}
+							/>
+						</Row>
+						<Row label={t("settings.subagents.enableMcp")} description={t("settings.subagents.enableMcpDesc")}>
+							<Switch checked={enableMcp} onCheckedChange={(checked) => patchSubagents({ enableMcp: checked })} />
+						</Row>
+						<Row label={t("settings.subagents.enableSkills")} description={t("settings.subagents.enableSkillsDesc")}>
+							<Switch checked={enableSkills} onCheckedChange={(checked) => patchSubagents({ enableSkills: checked })} />
+						</Row>
+					</Group>
+				)}
 
 				<section className="mb-6 last:mb-0">
 					<div className="mb-2 flex items-center justify-between gap-2">

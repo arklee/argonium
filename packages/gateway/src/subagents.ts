@@ -231,7 +231,7 @@ export function createSubagents(host: SubagentHost) {
 			await guard;
 			const last = view.entries.findLast((entry) => entry.kind === "pi.assistant")?.model?.at(-1);
 			const report = textOf(last?.content).trim();
-			const stopped = stopping.delete(key) || last?.stopReason === "aborted";
+			const stopped = stopping.delete(key) || over === "stopped" || last?.stopReason === "aborted";
 			const failed = !stopped && (last?.stopReason === "error" || !report);
 			const record = find(sessionId, id) ?? started;
 			const background = record.mode === "background";

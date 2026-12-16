@@ -437,6 +437,7 @@ async function listEndpointModels(baseUrl: string, apiKey: string, strict = fals
 /**
  * A scripted model for tests and for running without credentials:
  *   "!<command>"  -> calls bash with <command>, then reports the tool result
+ *   "??loop" -> runs commands without end, whatever it is told about limits
  *   "??prompt" -> reports whether the system prompt has the subagent rules, and the tools offered
  *   "!!<tool> {…}" -> calls <tool> with the JSON arguments, then reports the tool result
  *   anything else -> streams an echo
@@ -452,6 +453,15 @@ function scriptedModel(tokensPerSecond: number) {
 		const last = context.messages.findLast((message) => message.role !== "system");
 		// A subagent that inherited a conversation gets its task at the end of a longer brief.
 		const text = textOf(last?.content).split("\n\nYour task:\n").at(-1)!;
+		// "??loop" never finishes by itself: one command after another, for checks on limits.
+		if (context.messages.some((message) => message.role === "user" && textOf(message.content).trim() === "??loop")) {
+			// Told to stop, it does.
+			if (last?.role === "user" && text.trim() !== "??loop" && !/^\[You have used/.test(text))
+				return fauxAssistantMessage(`stopped looping: ${text.slice(0, 80)}`);
+			return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 0.4; echo again" })], {
+				stopReason: "toolUse",
+			});
+		}
 		if (last?.role === "toolResult") return fauxAssistantMessage(`工具执行完毕，输出：\n${text.slice(0, 400)}`);
 		// "??prompt" reports what this conversation's model is given: for checks on prompts and tool lists.
 		if (text.trim() === "??prompt") {

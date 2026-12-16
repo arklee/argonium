@@ -1233,7 +1233,7 @@ export const en = {
 		subagents: {
 			runTitle: "Running",
 			maxConcurrent: "Background limit",
-			maxConcurrentDesc: "How many background subagents one session runs at once; more wait in a queue.",
+			maxConcurrentDesc: "How many subagents one session runs at once. Past that, the model is told to do the task itself or wait.",
 			inheritContext: "Parent conversation",
 			inheritContextDesc:
 				"Whether a subagent starts from a copy of the parent conversation. Copies reuse the parent’s prompt cache.",
