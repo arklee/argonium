@@ -55,7 +55,11 @@ interface Conversation {
 export interface SubagentHost {
 	context: unknown;
 	/** A new conversation for a subagent of `sessionId`, with the model its parent runs on. */
-	create(sessionId: string, options: { model: unknown; thinking?: string; tools?: string[] }): Promise<Conversation>;
+	/** With `forkAt`, it starts from the session's conversation as it was before the call of that id, if there is a before. */
+	create(
+		sessionId: string,
+		options: { model: unknown; thinking?: string; tools?: string[]; forkAt?: string },
+	): Promise<{ conversation: Conversation; forked: boolean }>;
 	conversation(id: number | string): Promise<Conversation | undefined>;
 	stored(sessionId: string): StoredSubagent[];
 	/** Write the session's subagents; `child` also makes the conversation answer to the session's permissions. */
@@ -154,7 +158,14 @@ export function createSubagents(host: SubagentHost) {
 			const submission = await conversation.submit(
 				{
 					type: "input",
-					content: started.round > 1 ? (started.roundPrompt ?? started.prompt) : started.prompt,
+					content:
+						started.round > 1
+							? (started.roundPrompt ?? started.prompt)
+							: started.inheritContext
+								? // Its instructions are the session's, word for word, so the provider's cache of them holds: what
+									// it is told about being a subagent comes with the task.
+									`${subagentPrompt(started)}\n\nEverything above is the conversation you were split off from, for what it tells you. Do not continue it: do this task.\n\nYour task:\n${started.prompt}`
+								: started.prompt,
 					requestId: `subagent:${id}:${started.round}`,
 				},
 				host.context,
@@ -228,6 +239,9 @@ export function createSubagents(host: SubagentHost) {
 			model: unknown;
 			/** "provider/id", for people to see. */
 			modelLabel?: string;
+			/** Start from what the session's conversation holds, instead of from nothing. Needs `toolCallId`. */
+			inheritContext?: boolean;
+			notes?: string[];
 			thinking?: string;
 		}): Promise<StoredSubagent> {
 			const { sessionId } = options;
@@ -244,11 +258,18 @@ export function createSubagents(host: SubagentHost) {
 					`${running} subagents are already running, which is the limit. Do this task yourself, or wait for one to finish.`,
 				);
 			const { agent } = options;
-			const conversation = await host.create(sessionId, {
+			const { conversation, forked } = await host.create(sessionId, {
 				model: options.model,
 				...(options.thinking ? { thinking: options.thinking } : {}),
 				...(agent.tools ? { tools: agent.tools } : {}),
+				...(options.inheritContext && options.toolCallId ? { forkAt: options.toolCallId } : {}),
 			});
+			const notes = [
+				...(options.notes ?? []),
+				...(options.inheritContext && !forked
+					? ["There was nothing to inherit yet: it started from the task alone."]
+					: []),
+			];
 			const now = Date.now();
 			const record: StoredSubagent = {
 				id: randomBytes(4).toString("hex").slice(0, 6),
@@ -268,7 +289,8 @@ export function createSubagents(host: SubagentHost) {
 				mode: options.background ? "background" : "foreground",
 				status: "running",
 				round: 1,
-				inheritContext: false,
+				inheritContext: forked,
+				...(notes.length ? { notes } : {}),
 				createdAt: now,
 				startedAt: now,
 				conversationId: conversation.id as number | string,
@@ -442,8 +464,9 @@ export const agentToolDescription = () =>
 		"- steer_subagent corrects a running subagent, or gives a finished one more to do in the same conversation (it remembers what it did). stop_subagent ends one whose work is no longer needed.",
 		"",
 		"Writing the prompt:",
-		"- The subagent sees nothing of this conversation. Give it everything: the goal, the paths that matter, the constraints, what done looks like, and what to report.",
+		"- The subagent sees nothing of this conversation unless `inherit_context` is true. Give it everything: the goal, the paths that matter, the constraints, what done looks like, and what to report.",
 		"- Say whether it should change files or only look.",
+		"- `inherit_context: true` starts it from a copy of this conversation as it stood before this message of yours, on your model. Use it when the task leans on much that was gathered here; the prompt can then be short.",
 		"",
 		"After it reports:",
 		"- The report is written for you; the user does not see it. Tell them what matters in your own words.",

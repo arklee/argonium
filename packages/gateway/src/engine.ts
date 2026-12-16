@@ -257,7 +257,35 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const hidden = all.filter(
 				(tool) => never.includes(tool) || (options.tools !== undefined && !options.tools.includes(tool.name)),
 			);
-			return (await harness.createConversation(
+			if (options.forkAt) {
+				// From the session's conversation as it stood before the message that holds this call: everything
+				// there is complete, and what the model is sent for it is what it was sent before.
+				const parent = await harness.conversation(index[sessionId]!.conversationId as never, context);
+				const watching = await parent!.watch(context, { min: 5000, max: 10000 });
+				const entries = (watching.value as unknown as DurableView).entries;
+				await watching.stop();
+				const calling = entries.findLastIndex((entry) =>
+					(entry.model ?? []).some(
+						(message) =>
+							Array.isArray(message.content) &&
+							message.content.some(
+								(block: { type?: string; id?: unknown }) =>
+									block.type === "toolCall" && String(block.id) === options.forkAt,
+							),
+					),
+				);
+				const before = calling > 0 ? entries[calling - 1] : undefined;
+				if (before)
+					return {
+						conversation: (await parent!.fork(
+							before.id as never,
+							{ ownership: { kind: "ownerless" } },
+							context,
+						)) as never,
+						forked: true,
+					};
+			}
+			const conversation = (await harness.createConversation(
 				{
 					// Its own conversation: stopping the session's reply does not stop it, and it keeps nothing waiting.
 					ownership: { kind: "ownerless" },
@@ -269,6 +297,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				},
 				context,
 			)) as never;
+			return { conversation, forked: false };
 		},
 		conversation: async (id) => (await harness.conversation(id as never, context)) as never,
 		stored: (sessionId) => index[sessionId]?.subagents ?? [],
@@ -342,6 +371,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			subagent_type: opt(str({ description: "One of the types under <agent-types>. Default general-purpose." })),
 			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
 			run_in_background: opt(bool({ description: "Default true." })),
+			inherit_context: opt(bool({ description: "Start it from a copy of this conversation. Default false." })),
 		}),
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
@@ -355,9 +385,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					true,
 				);
 			// A type's own model, when this gateway has it; otherwise the model of the session that starts it.
+			// One that inherits the conversation runs on the model that conversation was held with.
+			const inherit = args.inherit_context === true;
 			const [provider, ...rest] = (type.model ?? "").split("/");
-			const own = type.model && models.models.getModel(provider!, rest.join("/"));
+			const own = !inherit && type.model && models.models.getModel(provider!, rest.join("/"));
 			const model = own ? { provider: provider!, modelId: rest.join("/") } : parent.model;
+			const notes = [
+				...(inherit && (type.model || type.thinking)
+					? ["The type's model and thinking level were not used: it inherited the conversation."]
+					: []),
+				...(!inherit && type.model && !own ? [`The type's model ${type.model} is not available here.`] : []),
+			];
 			let record: StoredSubagent;
 			try {
 				record = await subagents.start({
@@ -365,7 +403,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					prompt: args.prompt,
 					agent: type,
 					...(model ? { modelLabel: `${model.provider}/${model.modelId}` } : {}),
-					...(type.thinking ? { thinking: type.thinking } : {}),
+					...(type.thinking && !inherit ? { thinking: type.thinking } : {}),
+					...(inherit ? { inheritContext: true } : {}),
+					...(notes.length ? { notes } : {}),
 					...(args.description ? { description: args.description } : {}),
 					...(args.name ? { name: args.name } : {}),
 					toolCallId: api.callId,
@@ -627,12 +667,15 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const subagentsExtension = defineExtension({
 		name: "subagents",
 		sections: [
+			// One that inherited its session's conversation keeps the session's instructions as they are (the cache of
+			// them holds); it is told what it is with its task.
 			section("subagent", (input) => {
 				const child = childOf(input.conversationId);
-				return child ? subagentPrompt(child) : undefined;
+				return child && !child.inheritContext ? subagentPrompt(child) : undefined;
 			}),
 			section("agent-types", (input) => {
-				if (childOf(input.conversationId)) return undefined;
+				const child = childOf(input.conversationId);
+				if (child && !child.inheritContext) return undefined;
 				const cwd = index[sessionOfConversation(input.conversationId)]?.cwd;
 				return discoverAgents(config.home, cwd)
 					.map((agent) => `- ${agent.name}: ${agent.description}`)

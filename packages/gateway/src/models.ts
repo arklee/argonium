@@ -450,7 +450,8 @@ function scriptedModel(tokensPerSecond: number) {
 	const step = (context: { messages: readonly { role: string; content: unknown }[] }) => {
 		// The system prompt can change after the user wrote (a mode was switched); that is not what to answer.
 		const last = context.messages.findLast((message) => message.role !== "system");
-		const text = textOf(last?.content);
+		// A subagent that inherited a conversation gets its task at the end of a longer brief.
+		const text = textOf(last?.content).split("\n\nYour task:\n").at(-1)!;
 		if (last?.role === "toolResult") return fauxAssistantMessage(`工具执行完毕，输出：\n${text.slice(0, 400)}`);
 		// "??prompt" reports what this conversation's model is given: for checks on prompts and tool lists.
 		if (text.trim() === "??prompt") {
@@ -467,7 +468,7 @@ function scriptedModel(tokensPerSecond: number) {
 			);
 			const tools = leading.flatMap((message) => message.toolsAdded ?? []).map((tool) => tool.name);
 			return fauxAssistantMessage(
-				`subagent-rules:${system.includes("You are a subagent")} read-only:${system.includes("Only read:")} tools:${tools.join(",")} types:${[...system.matchAll(/^- ([a-z][a-z0-9-]*): /gm)].map((match) => match[1]).join(",")} marker:${/MARKER-\w+/.exec(system)?.[0] ?? "none"}`,
+				`subagent-rules:${system.includes("You are a subagent")} read-only:${system.includes("Only read:")} tools:${tools.join(",")} types:${[...system.matchAll(/^- ([a-z][a-z0-9-]*): /gm)].map((match) => match[1]).join(",")} marker:${/MARKER-\w+/.exec(system)?.[0] ?? "none"} users:${context.messages.filter((message) => message.role === "user").length}`,
 			);
 		}
 		// "!!<tool> <json arguments>" calls any tool.

@@ -787,6 +787,27 @@ async function main() {
 		short(`${ownNow} | ${reviewer.split("\n").at(-1)}`),
 	);
 
+	// One that inherits the conversation: it has the history, and the session's instructions and tools unchanged.
+	await h.prompt(agent("??prompt", { inherit_context: true, name: "heir" }), "h-15g");
+	await nextAnswer();
+	const heir = lastTool()?.output ?? "";
+	await h.prompt(agent("??prompt", { name: "fresh" }), "h-15h");
+	await nextAnswer();
+	const fresh = lastTool()?.output ?? "";
+	const usersOf = (text: string) => Number(/users:(\d+)/.exec(text)?.[1]);
+	check(
+		"子代理：inherit_context 从父会话的历史分叉，系统提示和工具与父会话一致（保住缓存），规则随任务下发",
+		h.state.subagents?.find((record) => record.handle === "heir")?.inheritContext === true &&
+			heir.includes("subagent-rules:false") &&
+			toolsOf(heir).includes("Agent") &&
+			/types:general-purpose,explore,reviewer\b/.test(heir) &&
+			usersOf(heir) > 10 &&
+			usersOf(fresh) === 1 &&
+			fresh.includes("subagent-rules:true") &&
+			h.state.subagents?.find((record) => record.handle === "fresh")?.inheritContext === false,
+		short(`${heir.split("\n").at(-1)}`),
+	);
+
 	// In the background: the call returns at once, the session is told when it ends, and the model goes on.
 	const subagentNotices = () =>
 		h.state.items.flatMap((item) => (item.kind === "notice" && /^\[subagent /.test(item.title) ? [item] : []));
