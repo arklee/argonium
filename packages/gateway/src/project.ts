@@ -258,7 +258,7 @@ export function projectSession(
 			}
 		} else if (entry.kind === JOB_ENTRY) {
 			const [title = "", ...rest] = textOf(message.content).split("\n");
-			const about = entry.data as { subagent?: unknown; held?: unknown } | undefined;
+			const about = entry.data as { subagent?: unknown; held?: unknown; event?: unknown } | undefined;
 			items.push({
 				kind: "notice",
 				id: unique(`n${entryId}`),
@@ -267,9 +267,9 @@ export function projectSession(
 					? {
 							variant: "subagent" as const,
 							subagent: {
-								event: "results" as const,
+								event: about.event === "started" ? ("started" as const) : ("results" as const),
 								subagentIds: [about.subagent],
-								...(about.held === true ? { held: true } : {}),
+								...(about.held === true && about.event !== "started" ? { held: true } : {}),
 							},
 						}
 					: { variant: "info" as const }),

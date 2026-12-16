@@ -35,12 +35,15 @@ export interface AgentDefinition {
 	thinking?: string;
 	/** It reads and reports, and changes nothing. */
 	readOnly: boolean;
+	/** Model turns it gets for one round before it is told to wrap up; absent: the default. */
+	maxTurns?: number;
 	/** What it is told besides the rules every subagent gets. */
 	systemPrompt: string;
 	warnings?: string[];
 }
 
 export const DEFAULT_AGENT = "general-purpose";
+export const DEFAULT_MAX_TURNS = 60;
 
 export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
 	{
@@ -122,6 +125,8 @@ function readDefinition(path: string, source: "user" | "project"): AgentDefiniti
 	const tools = listOf(fields.tools);
 	const model = textOf(fields.model);
 	const thinking = textOf(fields.thinking);
+	const turns = Number(textOf(fields.maxTurns));
+	const maxTurns = Number.isInteger(turns) && turns > 0 ? turns : undefined;
 	return {
 		name,
 		description: description ?? name,
@@ -132,6 +137,7 @@ function readDefinition(path: string, source: "user" | "project"): AgentDefiniti
 		...(tools ? { tools } : {}),
 		...(model ? { model } : {}),
 		...(thinking ? { thinking } : {}),
+		...(maxTurns ? { maxTurns } : {}),
 		readOnly: mode === "read-only",
 		systemPrompt: body,
 		...(warnings.length ? { warnings } : {}),
@@ -151,25 +157,67 @@ function readDir(dir: string, source: "user" | "project"): AgentDefinition[] {
 		.flatMap((name) => readDefinition(join(dir, name), source) ?? []);
 }
 
-/** Every type a session in `cwd` can start, built-in ones first. Read from disk each time: an edit applies at once. */
-export function discoverAgents(home: string, cwd?: string): AgentDefinition[] {
+/**
+ * Every type a session in `cwd` can start, built-in ones first. Read from disk each time: an edit applies at once.
+ * Without `customize` (the switch in Settings, off at first) there are only the built-in ones, and no file is read.
+ */
+export function discoverAgents(home: string, cwd: string | undefined, customize: boolean): AgentDefinition[] {
 	const byName = new Map<string, AgentDefinition>(BUILTIN_AGENTS.map((agent) => [agent.name, agent]));
+	if (!customize) return [...byName.values()];
 	for (const agent of readDir(agentsDirOf(home), "user")) byName.set(agent.name, agent);
 	if (cwd) for (const agent of readDir(join(cwd, ".argonium", "agents"), "project")) byName.set(agent.name, agent);
 	return [...byName.values()];
+}
+
+const oneLine = (value: string) => value.replace(/\s*\r?\n\s*/g, " ").trim();
+const fileOf = (agent: {
+	name: string;
+	description: string;
+	displayName?: string;
+	color?: string;
+	tools?: string[];
+	model?: string;
+	thinking?: string;
+	maxTurns?: number;
+	readOnly: boolean;
+	systemPrompt: string;
+}) => {
+	const front = [
+		`name: ${agent.name}`,
+		`description: ${oneLine(agent.description)}`,
+		...(agent.displayName?.trim() ? [`display_name: ${oneLine(agent.displayName)}`] : []),
+		...(agent.color?.trim() ? [`color: "${agent.color.trim()}"`] : []),
+		...(agent.tools?.length ? [`tools: ${agent.tools.join(", ")}`] : []),
+		...(agent.model?.trim() ? [`model: ${agent.model.trim()}`] : []),
+		...(agent.thinking ? [`thinking: ${agent.thinking}`] : []),
+		...(agent.maxTurns ? [`maxTurns: ${agent.maxTurns}`] : []),
+		...(agent.readOnly ? ["permissionMode: read-only"] : []),
+	];
+	return `---\n${front.join("\n")}\n---\n\n${agent.systemPrompt.trim()}\n`;
+};
+
+/** Write each built-in type to the person's folder as a file to edit, where there is none of that name yet. */
+export function exportBuiltins(home: string): void {
+	const dir = agentsDirOf(home);
+	mkdirSync(dir, { recursive: true });
+	for (const agent of BUILTIN_AGENTS) {
+		const path = join(dir, `${agent.name}.md`);
+		if (!existsSync(path)) writeFileSync(path, fileOf(agent));
+	}
 }
 
 export const findAgent = (agents: readonly AgentDefinition[], name: string | undefined) =>
 	agents.find((agent) => agent.name === (name ?? DEFAULT_AGENT).trim().toLowerCase());
 
 export function agentInfo(agent: AgentDefinition): SubagentInfo {
-	const builtin = BUILTIN_AGENTS.some((other) => other.name === agent.name);
+	const shipped = BUILTIN_AGENTS.find((other) => other.name === agent.name);
+	const builtin = shipped !== undefined;
 	return {
 		name: agent.name,
 		description: agent.description,
 		source: agent.source,
 		...(builtin ? { builtin: true } : {}),
-		...(builtin && agent.source !== "builtin" ? { modified: true } : {}),
+		...(shipped && agent.source !== "builtin" && fileOf(agent) !== fileOf(shipped) ? { modified: true } : {}),
 		...(agent.path ? { path: agent.path } : {}),
 		...(agent.displayName ? { displayName: agent.displayName } : {}),
 		...(agent.color ? { color: agent.color } : {}),
@@ -178,11 +226,10 @@ export function agentInfo(agent: AgentDefinition): SubagentInfo {
 		...(agent.model ? { model: agent.model } : {}),
 		...(agent.thinking ? { thinking: agent.thinking as never } : {}),
 		...(agent.readOnly ? { permissionMode: "read-only" as never } : {}),
+		...(agent.maxTurns ? { maxTurns: agent.maxTurns } : {}),
 		...(agent.warnings ? { warnings: agent.warnings } : {}),
 	};
 }
-
-const oneLine = (value: string) => value.replace(/\s*\r?\n\s*/g, " ").trim();
 
 /** Write one of a person's own types. Renaming removes the file of the old name. */
 export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefinition {
@@ -192,18 +239,22 @@ export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefin
 	if (!preset.description.trim()) throw new Error("A type needs a description: it tells the model when to use it.");
 	const dir = agentsDirOf(home);
 	mkdirSync(dir, { recursive: true });
-	const front = [
-		`name: ${name}`,
-		`description: ${oneLine(preset.description)}`,
-		...(preset.displayName?.trim() ? [`display_name: ${oneLine(preset.displayName)}`] : []),
-		...(preset.color?.trim() ? [`color: "${preset.color.trim()}"`] : []),
-		...(preset.tools?.length ? [`tools: ${preset.tools.join(", ")}`] : []),
-		...(preset.model?.trim() ? [`model: ${preset.model.trim()}`] : []),
-		...(preset.thinking ? [`thinking: ${preset.thinking}`] : []),
-		...(preset.permissionMode === "read-only" ? ["permissionMode: read-only"] : []),
-	];
 	const path = join(dir, `${name}.md`);
-	writeFileSync(path, `---\n${front.join("\n")}\n---\n\n${preset.systemPrompt.trim()}\n`);
+	writeFileSync(
+		path,
+		fileOf({
+			name,
+			description: preset.description,
+			...(preset.displayName ? { displayName: preset.displayName } : {}),
+			...(preset.color ? { color: preset.color } : {}),
+			...(preset.tools ? { tools: preset.tools } : {}),
+			...(preset.model ? { model: preset.model } : {}),
+			...(preset.thinking ? { thinking: preset.thinking } : {}),
+			...(preset.maxTurns ? { maxTurns: preset.maxTurns } : {}),
+			readOnly: preset.permissionMode === "read-only",
+			systemPrompt: preset.systemPrompt,
+		}),
+	);
 	const before = preset.originalName?.trim().toLowerCase();
 	if (before && before !== name && NAME.test(before)) rmSync(join(dir, `${before}.md`), { force: true });
 	return readDefinition(path, "user")!;

@@ -27,8 +27,8 @@ import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { bool, obj, opt, str, unknown } from "@earendil-works/pi-schema";
-import { discoverAgents, findAgent } from "./agents.ts";
+import { bool, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { openPreviews } from "./diffs.ts";
@@ -56,6 +56,7 @@ import {
 	agentToolDescription,
 	createSubagents,
 	describe as describeSubagent,
+	MAX_RUNNING,
 	type StoredSubagent,
 	type Subagents,
 	subagentPrompt,
@@ -193,6 +194,15 @@ export interface Engine {
 	sandbox: Sandbox;
 	subagents: Subagents;
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
+	agentTypes(cwd: string | undefined, all?: boolean): AgentDefinition[];
+	customAgents(): boolean;
+	/** The user's `@name text`: say it to the session's subagent of that name, or start one of that type with it. */
+	mentionSubagent(
+		sessionId: string,
+		target: string,
+		text: string,
+		key: string,
+	): Promise<{ disposition: "started" | "steered" | "resumed"; subagentId?: string }>;
 	/** Give the model the reports that waited, and let it go on. Returns how many there were. */
 	deliverSubagents(sessionId: string): Promise<number>;
 }
@@ -339,8 +349,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			}
 		},
 		sessions: () => Object.keys(index).filter((id) => !index[id]!.deleted && !index[id]!.parent),
+		limit: () => {
+			const wanted = customAgents() ? settings.argon.subagents?.maxConcurrent : undefined;
+			return typeof wanted === "number" && wanted >= 1 ? Math.floor(wanted) : MAX_RUNNING;
+		},
 		tell: (sessionId, text, wake, requestId, subagentId) =>
-			tellSession(sessionId, text, wake, requestId, { subagent: subagentId, held: !wake }),
+			tellSession(sessionId, text, wake, requestId, { subagent: subagentId, event: "results", held: !wake }),
 		quiet: (sessionId) => index[sessionId]?.jobsQuiet === true,
 		dropApprovals: (sessionId, conversationId) => {
 			let dropped = false;
@@ -354,6 +368,72 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 		log,
 	});
+
+	const customAgents = () => settings.argon.subagents?.customize === true;
+	// The rest of the subagent settings count only while custom subagents are on.
+	const subagentSettings = () => (customAgents() ? (settings.argon.subagents ?? {}) : {});
+	/** The types that can be started; with `all`, also those turned off in Settings (which lists them to turn on). */
+	const agentTypes = (cwd: string | undefined, all = false) => {
+		const off = new Set(all ? [] : (subagentSettings().disabled ?? []).map((name) => name.toLowerCase()));
+		return discoverAgents(config.home, cwd, customAgents()).filter((agent) => !off.has(agent.name));
+	};
+	/** Start a subagent of a type, for the model's call or the user's `@type`. */
+	const launch = (
+		sessionId: string,
+		wanted: {
+			type: string | undefined;
+			prompt: string;
+			model: ModelChoice | undefined;
+			inherit?: boolean;
+			background: boolean;
+			toolCallId?: string;
+			startKey?: string;
+			origin?: "tool" | "mention";
+			description?: string;
+			name?: string;
+			maxTurns?: number;
+		},
+	) => {
+		const types = agentTypes(index[sessionId]!.cwd);
+		const type = findAgent(types, wanted.type);
+		if (!type)
+			throw new Error(`No agent type ${wanted.type}. There are: ${types.map((agent) => agent.name).join(", ")}.`);
+		// A type's own model, when this gateway has it; otherwise the model of the session that starts it.
+		// One that inherits the conversation runs on the model that conversation was held with.
+		const chosen = subagentSettings();
+		const inherit =
+			chosen.inheritContext === "always" || (chosen.inheritContext !== "never" && wanted.inherit === true);
+		// The model set for the type in Settings comes before the one in its file.
+		const set = chosen.models?.[type.name];
+		const named = set ? `${set.provider}/${set.id}` : type.model;
+		const thinking = chosen.thinking?.[type.name] ?? type.thinking;
+		const [provider, ...rest] = (named ?? "").split("/");
+		const own = !inherit && named && models.models.getModel(provider!, rest.join("/"));
+		const model = own ? { provider: provider!, modelId: rest.join("/") } : wanted.model;
+		const notes = [
+			...(inherit && (named || thinking)
+				? ["The type's model and thinking level were not used: it inherited the conversation."]
+				: []),
+			...(!inherit && named && !own ? [`The type's model ${named} is not available here.`] : []),
+		];
+		return subagents.start({
+			sessionId,
+			prompt: wanted.prompt,
+			agent: type,
+			...(model ? { modelLabel: `${model.provider}/${model.modelId}` } : {}),
+			...(thinking && !inherit ? { thinking } : {}),
+			...(inherit ? { inheritContext: true } : {}),
+			...(notes.length ? { notes } : {}),
+			...(wanted.description ? { description: wanted.description } : {}),
+			...(wanted.name ? { name: wanted.name } : {}),
+			...(wanted.toolCallId ? { toolCallId: wanted.toolCallId } : {}),
+			...(wanted.startKey ? { startKey: wanted.startKey } : {}),
+			...(wanted.origin ? { origin: wanted.origin } : {}),
+			...(wanted.maxTurns ? { maxTurns: wanted.maxTurns } : {}),
+			background: wanted.background,
+			model,
+		});
+	};
 
 	const textResult = (text: string, isError = false) => ({
 		...(isError ? { isError: true } : {}),
@@ -372,45 +452,24 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
 			run_in_background: opt(bool({ description: "Default true." })),
 			inherit_context: opt(bool({ description: "Start it from a copy of this conversation. Default false." })),
+			max_turns: opt(num({ minimum: 1, description: "Model turns it gets before it is told to wrap up. Default 60." })),
 		}),
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
 			if (!index[sessionId]) throw new Error("This conversation belongs to no session.");
 			const parent = (await api.agent(ctx)) as { model?: ModelChoice };
-			const types = discoverAgents(config.home, index[sessionId]!.cwd);
-			const type = findAgent(types, args.subagent_type);
-			if (!type)
-				return textResult(
-					`No agent type ${args.subagent_type}. There are: ${types.map((agent) => agent.name).join(", ")}.`,
-					true,
-				);
-			// A type's own model, when this gateway has it; otherwise the model of the session that starts it.
-			// One that inherits the conversation runs on the model that conversation was held with.
-			const inherit = args.inherit_context === true;
-			const [provider, ...rest] = (type.model ?? "").split("/");
-			const own = !inherit && type.model && models.models.getModel(provider!, rest.join("/"));
-			const model = own ? { provider: provider!, modelId: rest.join("/") } : parent.model;
-			const notes = [
-				...(inherit && (type.model || type.thinking)
-					? ["The type's model and thinking level were not used: it inherited the conversation."]
-					: []),
-				...(!inherit && type.model && !own ? [`The type's model ${type.model} is not available here.`] : []),
-			];
 			let record: StoredSubagent;
 			try {
-				record = await subagents.start({
-					sessionId,
+				record = await launch(sessionId, {
+					type: args.subagent_type,
 					prompt: args.prompt,
-					agent: type,
-					...(model ? { modelLabel: `${model.provider}/${model.modelId}` } : {}),
-					...(type.thinking && !inherit ? { thinking: type.thinking } : {}),
-					...(inherit ? { inheritContext: true } : {}),
-					...(notes.length ? { notes } : {}),
-					...(args.description ? { description: args.description } : {}),
-					...(args.name ? { name: args.name } : {}),
+					model: parent.model,
+					inherit: args.inherit_context === true,
 					toolCallId: api.callId,
 					background: args.run_in_background !== false,
-					model,
+					...(args.description ? { description: args.description } : {}),
+					...(args.name ? { name: args.name } : {}),
+					...(args.max_turns ? { maxTurns: args.max_turns } : {}),
 				});
 			} catch (error) {
 				return textResult(error instanceof Error ? error.message : String(error), true);
@@ -677,7 +736,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				const child = childOf(input.conversationId);
 				if (child && !child.inheritContext) return undefined;
 				const cwd = index[sessionOfConversation(input.conversationId)]?.cwd;
-				return discoverAgents(config.home, cwd)
+				return agentTypes(cwd)
 					.map((agent) => `- ${agent.name}: ${agent.description}`)
 					.join("\n");
 			}),
@@ -831,6 +890,37 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		sandbox,
 		subagents,
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
+		agentTypes,
+		customAgents,
+		async mentionSubagent(sessionId, target, text, key) {
+			// A type's name starts one of that type; any other name is one of the session's subagents. The first of a
+			// type is named after it, so the type wins: that one is reached by its id.
+			if (!findAgent(agentTypes(index[sessionId]!.cwd), target) && subagents.find(sessionId, target))
+				return { disposition: await subagents.steer(sessionId, target, text, key) };
+			const conversation = await harness.conversation(index[sessionId]!.conversationId as never, context);
+			const watching = await conversation!.watch(context, { min: 5000, max: 10000 });
+			const agent = (watching.value as unknown as DurableView).docs["pi.agent"] as { model?: ModelChoice } | undefined;
+			await watching.stop();
+			const known = subagents.list(sessionId).length;
+			const record = await launch(sessionId, {
+				type: target,
+				prompt: text,
+				model: agent?.model,
+				background: true,
+				origin: "mention",
+				startKey: `mention:${key}`,
+			});
+			// The model was not there when the user said this: it reads of it with whatever comes next.
+			if (subagents.list(sessionId).length > known)
+				await tellSession(
+					sessionId,
+					`[the user started subagent ${record.handle} (id ${record.id}, ${record.agent}) themselves, with this task]\n${text}`,
+					false,
+					`subagent:${record.id}:mention`,
+					{ subagent: record.id, event: "started" },
+				);
+			return { disposition: "started" as const, subagentId: record.id };
+		},
 		async deliverSubagents(sessionId) {
 			const held = await subagents.takeHeld(sessionId);
 			if (held.length > 0)

@@ -513,6 +513,28 @@ export class SessionRegistry {
 		return this.engine.subagents.steer(id, target, text, clientMessageId);
 	}
 
+	/** `@name text` from the composer. The user is speaking: reports may start replies again. */
+	async mentionSubagent(id: string, target: string, text: string, clientMessageId: string) {
+		await this.open(id);
+		if (this.engine.sessions()[id]?.parent) throw new RequestError("conflict", "A subagent starts no subagents.");
+		if (this.engine.sessions()[id]?.jobsQuiet)
+			await this.engine.updateSession(id, (record) => {
+				delete record.jobsQuiet;
+			});
+		// Clients send the line as typed: the task is what follows the name.
+		const said = text.replace(/^@\S+\s+/, "");
+		const result = await this.engine.mentionSubagent(id, target, said, clientMessageId);
+		// A session whose first words went to a subagent is a session with something in it.
+		if (this.engine.sessions()[id]?.messageCount === 0) {
+			await this.update(id, (record) => {
+				record.messageCount = 1;
+				record.firstMessage = text;
+			});
+			this.sessionsChanged();
+		}
+		return result;
+	}
+
 	async backgroundSubagents(id: string, target?: string) {
 		await this.open(id);
 		return this.engine.subagents.background(id, target);

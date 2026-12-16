@@ -749,6 +749,9 @@ async function main() {
 		join(home, ".argonium", "agents", "reviewer.md"),
 		"---\ndescription: Reviews a change.\ntools: read, bash\npermissionMode: read-only\n---\nMARKER-REVIEWER\n",
 	);
+	// Files are read only once custom types are turned on; turning them on writes the built-in ones out to edit.
+	const typesOff = await h.client.request("subagents.list", { cwd: home });
+	const typesOn = await h.client.request("subagents.setCustomize", { enabled: true, cwd: home });
 	await h.prompt("??prompt", "h-15c");
 	done += 1;
 	await settled(h, done);
@@ -780,6 +783,11 @@ async function main() {
 			!existsSync(join(home, "reviewed.txt")) &&
 			unknownType?.status === "error" &&
 			(unknownType.output ?? "").includes("general-purpose, explore, reviewer") &&
+			typesOff.customize === false &&
+			typesOff.agents.length === 2 &&
+			typesOn.customize === true &&
+			existsSync(join(typesOn.agentsDir, "explore.md")) &&
+			typesOn.agents.find((agent) => agent.name === "explore")?.modified !== true &&
 			saved.agent.source === "user" &&
 			listedTypes.agents.map((agent) => agent.name).join() === "general-purpose,explore,tester,reviewer" &&
 			listedTypes.agents.find((agent) => agent.name === "reviewer")?.source === "project" &&
@@ -909,6 +917,53 @@ async function main() {
 			delivered === 1 &&
 			recordOf("late")?.delivery === "delivered",
 		short(`${noticesOf("mover")[0]?.text} | ${heldRecord}`),
+	);
+	// The user starts one from the composer with @type, and reaches it again with @name.
+	const startNotices = () =>
+		h.state.items.filter((item) => item.kind === "notice" && item.subagent?.event === "started").length;
+	const mentioned = await h.client.request("subagents.mention", {
+		sessionId: hid,
+		clientMessageId: "m-1",
+		target: "general-purpose",
+		text: "@general-purpose !echo mentioned-task",
+	});
+	const mentionedAgain = await h.client.request("subagents.mention", {
+		sessionId: hid,
+		clientMessageId: "m-1",
+		target: "general-purpose",
+		text: "@general-purpose !echo mentioned-task",
+	});
+	const byUser = () => h.state.subagents?.find((record) => record.id === mentioned.subagentId);
+	await h.until("mention's notice", () => noticesOf(byUser()?.handle ?? "?").length === 1 && h.idle(), 30_000);
+	const followUp = await h.client.request("subagents.mention", {
+		sessionId: hid,
+		clientMessageId: "m-2",
+		target: byUser()!.handle,
+		text: "!echo mentioned-again",
+	});
+	await h.until("second notice", () => noticesOf(byUser()!.handle).length === 2 && h.idle(), 30_000);
+	check(
+		"子代理：用户用 @类型 直接启动（同一条消息只启动一个），用 @名称 接着说",
+		mentioned.disposition === "started" &&
+			mentionedAgain.subagentId === mentioned.subagentId &&
+			byUser()?.origin === "mention" &&
+			startNotices() === 1 &&
+			(noticesOf(byUser()!.handle)[0]!.text ?? "").includes("mentioned-task") &&
+			followUp.disposition === "resumed" &&
+			(noticesOf(byUser()!.handle)[1]!.text ?? "").includes("mentioned-again"),
+		short(`${byUser()?.handle} ${mentioned.disposition} ${followUp.disposition}`),
+	);
+
+	// A round has a number of turns: at the limit it is told to stop and report.
+	await h.prompt(call("Agent", { prompt: "!sleep 3; echo slow-work", name: "capped", max_turns: 1 }), "h-24");
+	await h.until("capped's notice", () => noticesOf("capped").length === 1 && h.idle(), 30_000);
+	check(
+		"子代理：到轮数上限时被要求收尾并回报",
+		recordOf("capped")?.maxTurns === 1 &&
+			(recordOf("capped")?.notes ?? []).some((note) => note.includes("turn limit")) &&
+			recordOf("worker")?.maxTurns === 60 &&
+			(recordOf("worker")?.notes ?? []).length === 0,
+		short(JSON.stringify([recordOf("capped")?.notes, recordOf("capped")?.turns])),
 	);
 	done = answersBefore();
 

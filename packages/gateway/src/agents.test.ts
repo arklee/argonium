@@ -2,7 +2,15 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentInfo, deleteAgent, discoverAgents, findAgent, parseAgentFile, saveAgent } from "./agents.ts";
+import {
+	agentInfo,
+	deleteAgent,
+	discoverAgents,
+	exportBuiltins,
+	findAgent,
+	parseAgentFile,
+	saveAgent,
+} from "./agents.ts";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "argonium-agents-"));
 
@@ -22,7 +30,7 @@ describe("agent types", () => {
 	});
 
 	it("has the built-in types when nothing is on disk", () => {
-		const agents = discoverAgents(scratch());
+		const agents = discoverAgents(scratch(), undefined, true);
 		expect(agents.map((agent) => agent.name)).toEqual(["general-purpose", "explore"]);
 		expect(findAgent(agents, undefined)?.name).toBe("general-purpose");
 		expect(findAgent(agents, "Explore")?.readOnly).toBe(true);
@@ -39,7 +47,7 @@ describe("agent types", () => {
 			join(cwd, ".argonium", "agents", "reviewer.md"),
 			"---\ndescription: project's\npermissionMode: read-only\nmodel: faux/faux-1\n---\nProject.",
 		);
-		const agents = discoverAgents(home, cwd);
+		const agents = discoverAgents(home, cwd, true);
 		expect(findAgent(agents, "explore")).toMatchObject({ source: "user", description: "mine", readOnly: false });
 		expect(findAgent(agents, "reviewer")).toMatchObject({
 			source: "project",
@@ -47,7 +55,10 @@ describe("agent types", () => {
 			model: "faux/faux-1",
 			systemPrompt: "Project.",
 		});
-		expect(findAgent(discoverAgents(home), "reviewer")).toMatchObject({ source: "user", tools: ["read", "bash"] });
+		expect(findAgent(discoverAgents(home, undefined, true), "reviewer")).toMatchObject({
+			source: "user",
+			tools: ["read", "bash"],
+		});
 		expect(agentInfo(findAgent(agents, "explore")!)).toMatchObject({ builtin: true, modified: true });
 	});
 
@@ -56,7 +67,7 @@ describe("agent types", () => {
 		mkdirSync(join(home, "agents"));
 		writeFileSync(join(home, "agents", "Bad Name.md"), "---\ndescription: x\n---\n");
 		writeFileSync(join(home, "agents", "wide.md"), "---\npermissionMode: full-access\n---\n");
-		const agents = discoverAgents(home);
+		const agents = discoverAgents(home, undefined, true);
 		expect(agents.map((agent) => agent.name)).toEqual(["general-purpose", "explore", "wide"]);
 		expect(findAgent(agents, "wide")).toMatchObject({ readOnly: false });
 		expect(findAgent(agents, "wide")?.warnings).toHaveLength(2);
@@ -79,11 +90,32 @@ describe("agent types", () => {
 			systemPrompt: "Run them.",
 		});
 		saveAgent(home, { originalName: "tester", name: "checker", description: "Checks", systemPrompt: "" });
-		expect(discoverAgents(home).map((agent) => agent.name)).toEqual(["general-purpose", "explore", "checker"]);
+		expect(discoverAgents(home, undefined, true).map((agent) => agent.name)).toEqual([
+			"general-purpose",
+			"explore",
+			"checker",
+		]);
 		expect(() => saveAgent(home, { name: "../x", description: "d", systemPrompt: "" })).toThrow();
 		expect(() => deleteAgent(home, "../checker")).toThrow();
 		deleteAgent(home, "checker");
 		expect(() => deleteAgent(home, "checker")).toThrow();
-		expect(discoverAgents(home)).toHaveLength(2);
+		expect(discoverAgents(home, undefined, true)).toHaveLength(2);
+	});
+
+	it("reads no files while custom types are off, and exports the built-in ones unchanged", () => {
+		const home = scratch();
+		saveAgent(home, { name: "tester", description: "Runs tests", systemPrompt: "", maxTurns: 5 });
+		expect(discoverAgents(home, undefined, false).map((agent) => agent.name)).toEqual(["general-purpose", "explore"]);
+		expect(findAgent(discoverAgents(home, undefined, true), "tester")?.maxTurns).toBe(5);
+		exportBuiltins(home);
+		const agents = discoverAgents(home, undefined, true);
+		expect(findAgent(agents, "explore")).toMatchObject({ source: "user", readOnly: true });
+		expect(agentInfo(findAgent(agents, "explore")!).modified).toBeUndefined();
+		saveAgent(home, { name: "explore", description: "Changed", systemPrompt: "" });
+		exportBuiltins(home);
+		expect(agentInfo(findAgent(discoverAgents(home, undefined, true), "explore")!)).toMatchObject({
+			description: "Changed",
+			modified: true,
+		});
 	});
 });

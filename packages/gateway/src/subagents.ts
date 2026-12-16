@@ -13,14 +13,17 @@
 
 import { randomBytes } from "node:crypto";
 import type { SubagentRecord } from "@argonium/shared";
+import { DEFAULT_MAX_TURNS } from "./agents.ts";
 import type { DurableView } from "./project.ts";
 import { textOf } from "./project.ts";
 
-/** Running at once per session. More are refused: the model does the work itself, or waits for one to end. */
+/** Running at once per session, unless Settings say otherwise. More are refused: the model does the work itself, or waits for one to end. */
 export const MAX_RUNNING = 8;
 /** What a notice carries of a report; the whole of it is read with get_subagent_result. */
 const NOTICE_REPORT_CHARS = 8000;
 const PREVIEW_CHARS = 300;
+/** Turns past its limit a subagent gets to write its report before it is stopped. */
+const GRACE_TURNS = 3;
 
 /** The type a subagent is started as (agents.ts), as far as running it goes. */
 export interface AgentSpec {
@@ -28,6 +31,7 @@ export interface AgentSpec {
 	readOnly: boolean;
 	systemPrompt: string;
 	tools?: string[];
+	maxTurns?: number;
 	displayName?: string;
 	color?: string;
 }
@@ -41,6 +45,9 @@ export interface StoredSubagent extends SubagentRecord {
 	readOnly?: boolean;
 	systemPrompt?: string;
 	tools?: string[];
+	/** How many replies its conversation held when the round began: the round's turns are counted from there. */
+	turnBase?: number;
+	startKey?: string;
 	/** What a later round was started with; the first round's is `prompt`. */
 	roundPrompt?: string;
 }
@@ -69,6 +76,8 @@ export interface SubagentHost {
 		child?: { conversationId: number | string; readOnly: boolean; tools?: string[]; id: string; name: string },
 	): Promise<void>;
 	sessions(): string[];
+	/** How many of a session's may run at once. */
+	limit(): number;
 	/** Tell the session's model something, once per `requestId`. Without `wake` it is only written down. */
 	tell(sessionId: string, text: string, wake: boolean, requestId: string, subagentId: string): Promise<void>;
 	/** The user stopped the reply: nothing starts one until they speak again. */
@@ -154,6 +163,18 @@ export function createSubagents(host: SubagentHost) {
 			if (started?.status !== "running") return;
 			const conversation = await host.conversation(started.conversationId);
 			if (!conversation) throw new Error("its conversation is gone");
+			const read = async () => {
+				const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
+				const value = watch.value as DurableView;
+				await watch.stop();
+				return value;
+			};
+			const repliesIn = (value: DurableView) => value.entries.filter((entry) => entry.kind === "pi.assistant").length;
+			let base = started.turnBase;
+			if (base === undefined) {
+				base = repliesIn(await read());
+				await write(sessionId, { ...started, turnBase: base });
+			}
 			// The same request id finds the same submission again: after a restart this waits, and sends nothing twice.
 			const submission = await conversation.submit(
 				{
@@ -170,41 +191,77 @@ export function createSubagents(host: SubagentHost) {
 				},
 				host.context,
 			);
+			// A round has so many turns. At the limit it is told to stop and report; if it goes on regardless, it is stopped.
+			const limit = started.maxTurns ?? DEFAULT_MAX_TURNS;
+			let over: "told" | "stopped" | undefined;
+			let ended = false;
+			const guard = (async () => {
+				while (!ended) {
+					await new Promise((resolve) => setTimeout(resolve, 1000));
+					if (ended) return;
+					const turns = repliesIn(await read()) - base;
+					if (turns >= limit + GRACE_TURNS) {
+						over = "stopped";
+						await conversation.abort(host.context);
+						return;
+					}
+					if (turns >= limit && !over) {
+						over = "told";
+						await conversation.submit(
+							{
+								type: "input",
+								content: `[You have used your ${limit} turns. Stop working now and write your final report: what is done, what is not, and what you found.]`,
+								whenBusy: "steer",
+								requestId: `subagent:${id}:${started.round}:limit`,
+							},
+							host.context,
+						);
+					}
+				}
+			})().catch((error) => host.log(`subagent ${id}: turn limit:`, error));
 			await submission.wait(host.context);
 			// Something said to it while it worked is answered in the same run: the round ends when it is idle.
 			let view: DurableView;
 			for (;;) {
-				const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
-				view = watch.value as DurableView;
-				await watch.stop();
+				view = await read();
 				if ((view.docs["pi.live"] as { run?: unknown } | undefined)?.run === undefined) break;
 				await new Promise((resolve) => setTimeout(resolve, 300));
 			}
+			ended = true;
+			await guard;
 			const last = view.entries.findLast((entry) => entry.kind === "pi.assistant")?.model?.at(-1);
 			const report = textOf(last?.content).trim();
 			const stopped = stopping.delete(key) || last?.stopReason === "aborted";
 			const failed = !stopped && (last?.stopReason === "error" || !report);
 			const record = find(sessionId, id) ?? started;
 			const background = record.mode === "background";
-			const read = awaited.delete(key);
-			const ended: StoredSubagent = {
+			const wasRead = awaited.delete(key);
+			const limitNote =
+				over === "stopped"
+					? `Stopped at the turn limit (${limit} turns).`
+					: over === "told"
+						? `Told to wrap up at the turn limit (${limit} turns).`
+						: undefined;
+			const closed: StoredSubagent = {
 				...record,
+				turns: repliesIn(view) - base,
+				...(limitNote ? { notes: [...(record.notes ?? []), limitNote] } : {}),
 				status: stopped ? "stopped" : failed ? "failed" : "completed",
 				endedAt: Date.now(),
 				toolUses: view.entries.filter((entry) => entry.kind === "pi.tool-result").length,
 				...(report ? { result: report, resultPreview: report.slice(0, PREVIEW_CHARS) } : {}),
 				...(failed ? { error: last?.errorMessage ?? "It ended without a report." } : {}),
-				delivery: !background ? "inline" : read ? "read" : host.quiet(sessionId) ? "held" : "delivered",
+				delivery: !background ? "inline" : wasRead ? "read" : host.quiet(sessionId) ? "held" : "delivered",
 			};
 			host.dropApprovals(sessionId, record.conversationId);
-			await write(sessionId, ended);
+			await write(sessionId, closed);
 			// One the model stopped itself needs no telling; one the user stopped is noted, like a stopped job.
-			if (background && !read && !(stopped && stoppedBy.get(key) === "model"))
+			if (background && !wasRead && !(stopped && stoppedBy.get(key) === "model"))
 				await host.tell(
 					sessionId,
-					noticeOf(ended),
-					ended.delivery === "delivered" && !stopped,
-					`subagent:${id}:${ended.round}:done`,
+					noticeOf(closed),
+					closed.delivery === "delivered" && (!stopped || over === "stopped"),
+					`subagent:${id}:${closed.round}:done`,
 					id,
 				);
 			stoppedBy.delete(key);
@@ -242,18 +299,27 @@ export function createSubagents(host: SubagentHost) {
 			/** Start from what the session's conversation holds, instead of from nothing. Needs `toolCallId`. */
 			inheritContext?: boolean;
 			notes?: string[];
+			maxTurns?: number;
+			/** `mention`: the user started it from the composer. */
+			origin?: "tool" | "mention";
+			/** Starting twice with the same key starts one. */
+			startKey?: string;
 			thinking?: string;
 		}): Promise<StoredSubagent> {
 			const { sessionId } = options;
-			const existing = options.toolCallId
-				? host.stored(sessionId).find((record) => record.toolCallId === options.toolCallId)
-				: undefined;
+			const existing = host
+				.stored(sessionId)
+				.find(
+					(record) =>
+						(options.toolCallId !== undefined && record.toolCallId === options.toolCallId) ||
+						(options.startKey !== undefined && record.startKey === options.startKey),
+				);
 			if (existing) {
 				void follow(sessionId, existing.id);
 				return existing;
 			}
 			const running = host.stored(sessionId).filter((record) => record.status === "running").length;
-			if (running >= MAX_RUNNING)
+			if (running >= host.limit())
 				throw new Error(
 					`${running} subagents are already running, which is the limit. Do this task yourself, or wait for one to finish.`,
 				);
@@ -280,11 +346,14 @@ export function createSubagents(host: SubagentHost) {
 				...(options.modelLabel ? { model: options.modelLabel } : {}),
 				...(options.thinking ? { thinkingLevel: options.thinking } : {}),
 				readOnly: agent.readOnly,
+				maxTurns: options.maxTurns ?? agent.maxTurns ?? DEFAULT_MAX_TURNS,
+				...(forked ? {} : { turnBase: 0 }),
+				origin: options.origin ?? "tool",
+				...(options.startKey ? { startKey: options.startKey } : {}),
 				...(agent.systemPrompt ? { systemPrompt: agent.systemPrompt } : {}),
 				...(agent.tools ? { tools: agent.tools } : {}),
 				description: options.description?.trim() || options.prompt.trim().split(/\s+/).slice(0, 5).join(" "),
 				prompt: options.prompt,
-				origin: "tool",
 				...(options.toolCallId ? { toolCallId: options.toolCallId } : {}),
 				mode: options.background ? "background" : "foreground",
 				status: "running",
@@ -364,9 +433,9 @@ export function createSubagents(host: SubagentHost) {
 				return "steered";
 			}
 			const running = host.stored(sessionId).filter((other) => other.status === "running").length;
-			if (running >= MAX_RUNNING)
+			if (running >= host.limit())
 				throw new Error(`${running} subagents are already running, which is the limit. Wait for one to finish.`);
-			const { endedAt: _e, error: _x, delivery: _d, ...kept } = record;
+			const { endedAt: _e, error: _x, delivery: _d, turnBase: _b, turns: _n, ...kept } = record;
 			await write(sessionId, {
 				...kept,
 				status: "running",
