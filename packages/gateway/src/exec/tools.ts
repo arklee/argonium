@@ -9,6 +9,7 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { JobEnd, JobInfo, JobManager, JobRead } from "./jobs.ts";
 import type { ExecPolicy } from "./policy.ts";
+import { sandboxVerdict } from "./sandbox.ts";
 
 export const JOB_OUTPUT = "job_output";
 export const JOB_KILL = "job_kill";
@@ -22,10 +23,18 @@ const MAX_WAIT_SECONDS = 600;
 const RESULT_BYTES = 30 * 1024;
 const RESULT_LINES = 2000;
 
+const SANDBOX_NOTE =
+	"Commands run in a sandbox: they can change files only in the working directory, temporary folders and package caches, and cannot read the user's keys. When a command needs more (git push over SSH, installing something system-wide, writing elsewhere), run it again with `unsandboxed: true` and a `justification`; the user is asked. Do not use it for commands that work inside the sandbox.";
+const DENIED_NOTE =
+	"[sandbox: this may have failed because the sandbox blocked it. If the command needs to write outside the working directory or read protected files, run it again with unsandboxed: true and a justification.]";
+const RUNNER_NOTE = "[sandbox: the sandbox could not start this command; it did not run.]";
+
 export interface ShellHost {
 	jobs: JobManager;
 	/** The session a conversation belongs to, where it works and under what policy. */
 	session(conversationId: unknown): { sessionId: string; cwd: string; policy: ExecPolicy };
+	/** Commands are held to their policy by the operating system, so the model is told how to ask its way out. */
+	sandboxed(): boolean;
 	shellPath(): string | undefined;
 	commandPrefix(): string | undefined;
 }
@@ -88,6 +97,7 @@ export function createShellTools(host: ShellHost) {
 			`A command still running after \`timeout\` seconds (default ${DEFAULT_WAIT_SECONDS}) is not stopped: it becomes a background job, and you are told when it ends. Set \`run_in_background\` for dev servers, watchers and other commands that do not end by themselves, or to keep working during a long build or test run; do not use \`&\` or \`nohup\` for that.`,
 			`Read a job's new output with ${JOB_OUTPUT}, stop it with ${JOB_KILL}. Commands cannot be given input: use flags that make them non-interactive.`,
 			"Long output is cut to its end; the result says where the whole of it is.",
+			...(host.sandboxed() ? [SANDBOX_NOTE] : []),
 		].join("\n"),
 		parameters: obj({
 			command: str({ minLength: 1, description: "The command to run." }),
@@ -99,9 +109,24 @@ export function createShellTools(host: ShellHost) {
 				}),
 			),
 			run_in_background: opt(bool({ description: "Start the command as a background job and return at once." })),
+			...(host.sandboxed()
+				? {
+						unsandboxed: opt(
+							bool({ description: "Run outside the sandbox. The user is asked first; give a justification." }),
+						),
+						justification: opt(
+							str({ description: "One sentence for the user: why this must run outside the sandbox." }),
+						),
+					}
+				: {}),
 		}),
 		async execute(args, api, ctx) {
-			const { sessionId, cwd, policy } = host.session(api.conversationId);
+			const session = host.session(api.conversationId);
+			const { sessionId, cwd } = session;
+			// Asked for and approved (the gate let the call through): this one command runs under no restriction.
+			const policy: ExecPolicy = (args as { unsandboxed?: boolean }).unsandboxed
+				? { ...session.policy, mode: "full-access" }
+				: session.policy;
 			const prefix = host.commandPrefix()?.trim();
 			const job = host.jobs.start({
 				sessionId,
@@ -130,6 +155,9 @@ export function createShellTools(host: ShellHost) {
 				if (now.end) {
 					say(describeEnd(now.end));
 					const exitCode = now.end.kind === "exited" ? now.end.exitCode : null;
+					const verdict = now.sandboxed ? sandboxVerdict(api.retainedOutput().text, exitCode) : undefined;
+					if (verdict === "denied") say(DENIED_NOTE);
+					if (verdict === "runner") say(RUNNER_NOTE);
 					return {
 						isError: now.end.kind !== "exited" || exitCode !== 0,
 						details: { jobId: job.id, background: false, exitCode },

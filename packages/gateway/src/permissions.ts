@@ -1,5 +1,7 @@
 /**
- * Which tool calls wait for the user. The gateway has no OS sandbox, so the modes are about asking:
+ * Which tool calls wait for the user. Where shell commands are sandboxed (exec/sandbox.ts) they run at once in
+ * "workspace-write" and "read-only", held to the mode by the operating system, and only a command the model asks to
+ * run outside the sandbox waits. Without a sandbox the modes are about asking:
  *   "full-access"      nothing asks;
  *   "workspace-write"  reading, and changing files inside the session's directory, run at once; shell commands and
  *                      changes elsewhere ask;
@@ -163,6 +165,10 @@ function readsOnly(words: string[]): boolean {
 	return false;
 }
 
+/** The model asked for this shell command to run outside the sandbox. */
+export const wantsOut = (call: ToolCallCheck) =>
+	SHELL_TOOLS.has(call.name) && (call.arguments as { unsandboxed?: unknown } | undefined)?.unsandboxed === true;
+
 /** Whether a shell command only reads: every part of it does, and it uses no syntax this file cannot take apart. */
 export function readOnlyCommand(command: string): boolean {
 	return commandParts(command)?.every(readsOnly) ?? false;
@@ -188,15 +194,23 @@ export function needsApproval(
 	mode: PermissionMode,
 	cwd: string,
 	rules: readonly PermissionRule[],
+	/** Shell commands are held to the mode by the operating system (exec/sandbox.ts). */
+	sandboxed = false,
 ): boolean {
 	if (mode === "full-access" || READ_ONLY_TOOLS.has(call.name)) return false;
 	if (rules.some((rule) => rule.tool === call.name && rule.command === undefined)) return false;
 	const command = commandOf(call);
 	if (command !== undefined) {
+		const leaving = sandboxed && wantsOut(call);
+		// Inside the sandbox a command can do no more than the mode allows: nothing to ask.
+		if (sandboxed && !leaving) return false;
 		const parts = commandParts(command);
 		if (!parts) return true;
 		const commandRules = rules.filter((rule) => rule.tool === call.name && rule.command !== undefined);
-		return !parts.every((words) => readsOnly(words) || commandRules.some((rule) => partCovered(rule, words)));
+		// Outside the sandbox even a reading command reaches what the sandbox hides: only a rule lets it through.
+		return !parts.every(
+			(words) => (!leaving && readsOnly(words)) || commandRules.some((rule) => partCovered(rule, words)),
+		);
 	}
 	if (mode === "workspace-write" && FILE_TOOLS.has(call.name)) {
 		const path = (call.arguments as { path?: unknown } | undefined)?.path;

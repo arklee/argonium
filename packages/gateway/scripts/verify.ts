@@ -6,12 +6,13 @@
  *   npm run verify
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	applySessionEvent,
+	type EnvironmentInfo,
 	type SessionEventEnvelope,
 	type SessionSnapshot,
 	type SessionState,
@@ -36,6 +37,8 @@ async function startGateway(extraEnv: Record<string, string> = {}) {
 			ARGONIUM_TOKEN: TOKEN,
 			ARGONIUM_CWD: home,
 			ARGONIUM_ENV_FILE: "/dev/null",
+			// The checks below are about asking; the sandbox has its own at the end.
+			ARGONIUM_SANDBOX: "off",
 			OPENAI_API_KEY: "",
 			...extraEnv,
 		},
@@ -788,6 +791,76 @@ async function main() {
 	f.client.close();
 	g.client.close();
 	a.client.close();
+	await killGateway();
+
+	// ---- sandbox (where this machine has one) ----
+	await startGateway({ ARGONIUM_SANDBOX: "auto" });
+	const s = new Mirror("s");
+	const environment = await new Promise<EnvironmentInfo>((resolve) => {
+		s.client.onConnectionChange((state) => {
+			if (state.status === "connected") resolve(state.environment);
+		});
+		void s.client.request("sessions.list", {}).catch(() => {});
+	});
+	if (!environment.sandbox.supported) {
+		console.log(`SKIP  沙箱检查：${environment.sandbox.reason}`);
+	} else {
+		// Temporary folders are writable under every policy: "outside" is next to this package.
+		const outside = join(here, `../.verify-outside-${process.pid}`);
+		const project = mkdtempSync(join(tmpdir(), "argonium-verify-project-"));
+		mkdirSync(outside);
+		try {
+			await s.create(project);
+			const outputs = () => Object.values(s.state.tools).map((tool) => tool.output ?? "");
+			await s.prompt(call("bash", { command: "echo in > in.txt && cat in.txt" }), "s-1");
+			await settled(s, 2);
+			await s.prompt(call("bash", { command: `echo out > ${join(outside, "escaped.txt")}` }), "s-2");
+			await settled(s, 4);
+			check(
+				"沙箱：项目内的命令不询问直接执行，写项目外被系统拦下并提示模型",
+				existsSync(join(project, "in.txt")) &&
+					!existsSync(join(outside, "escaped.txt")) &&
+					/\[sandbox: /.test(outputs().at(-1) ?? "") &&
+					s.state.pendingInteractions.length === 0,
+				short(outputs().at(-1) ?? ""),
+			);
+
+			await s.prompt(
+				call("bash", {
+					command: `echo out > ${join(outside, "allowed.txt")}`,
+					unsandboxed: true,
+					justification: "The file belongs outside the project.",
+				}),
+				"s-3",
+			);
+			await s.until("escalation", () => s.state.pendingInteractions.length === 1);
+			const asked = s.state.pendingInteractions[0]!;
+			await s.respond("allow");
+			await settled(s, 6);
+			check(
+				"沙箱：模型申请出沙箱时询问用户并带上理由，批准后才在沙箱外执行",
+				asked.kind === "tool_approval" &&
+					asked.unsandboxed === true &&
+					asked.justification === "The file belongs outside the project." &&
+					existsSync(join(outside, "allowed.txt")),
+				short(JSON.stringify(asked).slice(0, 200)),
+			);
+
+			await s.prompt(call("read", { path: join(home, "settings.json") }), "s-4");
+			await settled(s, 8);
+			await s.prompt(call("bash", { command: `ls ${home}` }), "s-5");
+			await settled(s, 10);
+			check(
+				"沙箱：网关自己的数据目录，文件工具和命令都读不到",
+				/protected/.test(outputs().at(-2) ?? "") && /not permitted|denied/i.test(outputs().at(-1) ?? ""),
+				short(`${outputs().at(-2)} | ${outputs().at(-1)}`),
+			);
+		} finally {
+			rmSync(outside, { recursive: true, force: true });
+			rmSync(project, { recursive: true, force: true });
+		}
+	}
+	s.client.close();
 	await killGateway();
 }
 

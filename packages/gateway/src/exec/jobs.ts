@@ -10,7 +10,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { confine, type ExecPolicy } from "./policy.ts";
+import type { ExecPolicy } from "./policy.ts";
+import type { Sandbox } from "./sandbox.ts";
 
 /** Kept in memory per job; the whole output is in the job's log file. */
 const RING_BYTES = 256 * 1024;
@@ -49,6 +50,8 @@ export interface JobInfo {
 	logPath: string;
 	/** Bytes of output so far. */
 	bytes: number;
+	/** The operating system holds it to the policy it was started under. */
+	sandboxed: boolean;
 }
 
 interface Job extends JobInfo {
@@ -85,7 +88,10 @@ export class JobManager {
 	private readonly endListeners = new Set<(job: JobInfo) => void>();
 	private readonly changeListeners = new Set<(sessionId: string) => void>();
 
-	constructor(home: string) {
+	constructor(
+		home: string,
+		private readonly sandbox?: Sandbox,
+	) {
 		this.dir = join(home, "jobs");
 		this.indexFile = join(this.dir, "running.json");
 		mkdirSync(this.dir, { recursive: true });
@@ -131,6 +137,7 @@ export class JobManager {
 			background: false,
 			logPath: join(this.dir, `${id}.log`),
 			bytes: 0,
+			sandboxed: false,
 			ring: Buffer.alloc(0),
 			dropped: 0,
 			cursor: 0,
@@ -138,8 +145,12 @@ export class JobManager {
 		};
 		writeFileSync(job.logPath, "");
 		this.jobs.set(id, job);
-		const [program, ...args] = confine([options.shellPath || "/bin/bash", "-c", options.command], options.policy);
 		try {
+			// The policy is fixed here: a mode changed later does not reach a process that is already running.
+			const shell = [options.shellPath || "/bin/bash", "-c", options.command];
+			const confined = this.sandbox?.confine(shell, options.policy) ?? { argv: shell, sandboxed: false };
+			job.sandboxed = confined.sandboxed;
+			const [program, ...args] = confined.argv;
 			// Its own process group, so the whole tree can be stopped at once.
 			const child = spawn(program!, args, {
 				cwd: options.cwd,
@@ -339,6 +350,7 @@ const infoOf = (job: Job): JobInfo => ({
 	background: job.background,
 	logPath: job.logPath,
 	bytes: job.bytes,
+	sandboxed: job.sandboxed,
 });
 
 function killGroup(pid: number) {

@@ -4,9 +4,14 @@
 （`~/Code/codex`，2026-12-09）、DeepSeek Harness 源码与文档（`~/Code/deepseek-harness`，v0.3.0-rc）、
 Pi Durable 1.10.0 的接口。
 
-状态（2026-12-16）：第 1、2 步的网关部分已实现（`packages/gateway/src/exec/`：策略解析器、任务管理器、
-`bash` 转后台与 `job_output`/`job_kill`/`job_list`、结束通知、重启对账）。沙箱后端仍为空实现，文件工具尚未
-接入策略检查，界面里还没有进程条，codemode 未接入。codemode 运行时已定为库自带的 QuickJS。
+状态（2026-12-16）：第 1–3 步的网关部分已实现，代码在 `packages/gateway/src/exec/`。
+
+- 已有：策略解析器；任务管理器；`bash` 转后台与 `job_output`/`job_kill`/`job_list`；结束通知；重启对账；
+  沙箱后端（macOS Seatbelt 已实测，Linux bubblewrap 只测了参数生成、未在 Linux 上实跑）；模型用
+  `unsandboxed` + `justification` 申请出沙箱，用户审批；文件工具按同一策略拒绝读取受保护路径。
+- 与设计的出入：没有可用沙箱时（Linux 未装 bwrap、Windows、`ARGONIUM_SANDBOX=off`）不拒绝执行，而是退回
+  “执行前询问”；只有沙箱在启动某条命令时失败，才让那条命令失败。
+- 未做：网络隔离；Windows 沙箱；界面进程条；codemode（运行时已定为库自带的 QuickJS）。
 
 ## 为什么 Argon 难处理
 

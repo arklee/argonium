@@ -1108,6 +1108,8 @@ function PermissionsSection() {
 	const { permissions } = argon;
 	// Older backends do not report sandbox support (or the policy); assume support as before.
 	const sandboxSupported = sandbox?.supported !== false;
+	// Allowed hosts mean something only where the sandbox keeps commands off the network.
+	const networkIsolated = sandboxSupported && sandbox?.networkIsolation !== false;
 	const globalHosts = argon.sandbox?.allowedDomains ?? [];
 	const projectRules = argonProject?.permissionRules ?? [];
 	const projectHosts = argonProject?.allowedDomains ?? [];
@@ -1181,7 +1183,7 @@ function PermissionsSection() {
 				</Group>
 			)}
 			<p className="mb-6 text-xs text-muted-foreground">{t("settings.permissions.commandMatching")}</p>
-			{sandboxSupported && (
+			{networkIsolated && (
 				<Group title={project ? t("settings.permissions.projectHosts") : t("settings.permissions.allowedHosts")}>
 					<p className="pt-2 text-xs text-muted-foreground">{t("settings.permissions.allowedHostsDescription")}</p>
 					{project ? (
@@ -1195,7 +1197,7 @@ function PermissionsSection() {
 					)}
 				</Group>
 			)}
-			{sandboxSupported && project && (
+			{networkIsolated && project && (
 				<Group title={t("settings.permissions.globalHostsInherited")}>
 					<HostList hosts={globalHosts} onMove={(host) => void moveHost(host)} onRemove={removeGlobalHost} />
 				</Group>

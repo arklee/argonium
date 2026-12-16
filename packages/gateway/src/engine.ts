@@ -30,7 +30,8 @@ import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { openPreviews } from "./diffs.ts";
 import { JobManager } from "./exec/jobs.ts";
-import { policyFor } from "./exec/policy.ts";
+import { canRead, policyFor } from "./exec/policy.ts";
+import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice } from "./exec/tools.ts";
 import {
 	ASK,
@@ -44,7 +45,7 @@ import {
 	validateAskResponse,
 } from "./interactive-tools.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
-import { needsApproval, readOnlyCommand, suggestRule } from "./permissions.ts";
+import { needsApproval, readOnlyCommand, suggestRule, wantsOut } from "./permissions.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, textOf } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
@@ -166,7 +167,10 @@ export interface Engine {
 	close(): Promise<void>;
 	/** The processes sessions started (exec/jobs.ts). */
 	jobs: JobManager;
+	sandbox: Sandbox;
 }
+
+const FILE_TOOL_NAMES = new Set(["read", "edit", "write"]);
 
 export const sessionIdOf = (conversationId: number | string) => `c${conversationId}`;
 
@@ -185,7 +189,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		});
 
 	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
-	const jobs = new JobManager(config.home);
+	const sandbox = openSandbox(config.sandbox);
+	const jobs = new JobManager(config.home, sandbox);
 	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
 	const lostJobs = jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
@@ -202,7 +207,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }) => {
 		const record = index[sessionId];
 		const rules = [...settings.argon.permissions.rules, ...(record?.grants ?? [])];
-		return needsApproval(call, modeOf(sessionId), record?.cwd ?? config.defaultCwd, rules);
+		return needsApproval(call, modeOf(sessionId), record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
 	};
 
 	const subagentTool = defineTool({
@@ -362,6 +367,18 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						}
 					}
 
+					// The file tools run inside the gateway, where no sandbox reaches: the same policy is checked here.
+					const filePath = (call.arguments as { path?: unknown } | undefined)?.path;
+					if (
+						state === undefined &&
+						FILE_TOOL_NAMES.has(call.name) &&
+						typeof filePath === "string" &&
+						!canRead(policyFor({ mode: modeOf(sessionId), cwd, home: config.home }), filePath)
+					) {
+						settle();
+						return { block: `${filePath} is protected: it holds keys or the gateway's own data.` };
+					}
+
 					// Taken before the call runs, whether or not it has to wait: afterwards the old content is gone.
 					const diffs = previews.take(key, call, cwd);
 					if (state === undefined) {
@@ -369,7 +386,14 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 							settle();
 							return undefined;
 						}
-						return park({ suggestedRule: suggestRule(call), ...(diffs ? { diffs } : {}) });
+						const out = sandbox.enforces && wantsOut(call);
+						const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
+						return park({
+							suggestedRule: suggestRule(call),
+							...(diffs ? { diffs } : {}),
+							...(out ? { unsandboxed: true } : {}),
+							...(out && typeof why === "string" && why.trim() ? { justification: why.trim() } : {}),
+						});
 					}
 					settle();
 					if (state.kind === "expired") return { block: "No approval within a day." };
@@ -421,6 +445,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
 					},
 					// Read per command, so a change in Settings applies to the next one.
+					sandboxed: () => sandbox.enforces,
 					shellPath: () => settings.pi.shellPath?.trim() || undefined,
 					commandPrefix: () => settings.pi.shellCommandPrefix,
 				}),
@@ -525,6 +550,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		models,
 		settings,
 		jobs,
+		sandbox,
 		start: () => {
 			harness.resume();
 			for (const lost of lostJobs)

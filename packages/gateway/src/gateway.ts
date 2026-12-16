@@ -34,7 +34,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		homeDir: homedir(),
 		argonVersion: "0.1.0",
 		piVersion: "durable-1.10.0",
-		sandbox: { supported: false, reason: "The gateway does not sandbox tool calls yet." },
+		sandbox: engine.sandbox.support,
 	};
 
 	let server: GatewayServer | undefined;

@@ -16,6 +16,8 @@ export interface GatewayConfig {
 	defaultCwd: string;
 	/** "ask": every mutating tool call waits for an approval. "auto": none does. */
 	permission: "ask" | "auto";
+	/** "off" runs commands unconfined and asks instead, as on a machine with no sandbox. */
+	sandbox: "auto" | "off";
 	allowedOrigins: string[];
 	/** Built web client to serve from the gateway's own origin, when present. */
 	webRoot?: string;
@@ -62,6 +64,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
 		token: env.ARGONIUM_TOKEN ?? readFileSync(tokenFile, "utf8").trim(),
 		defaultCwd: env.ARGONIUM_CWD ?? homedir(),
 		permission: env.ARGONIUM_PERMISSION === "auto" ? "auto" : "ask",
+		sandbox: env.ARGONIUM_SANDBOX === "off" ? "off" : "auto",
 		allowedOrigins: (env.ARGONIUM_ALLOWED_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
 			.split(",")
 			.map((origin) => origin.trim())

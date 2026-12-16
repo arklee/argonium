@@ -95,6 +95,9 @@ export interface PendingApproval {
 	ask?: AskPrompt[];
 	/** An `exit_plan_mode` call: the plan waiting for approval. */
 	plan?: { plan: string; planPath: string; title?: string };
+	/** The model asked to run this command outside the sandbox, and why. */
+	unsandboxed?: boolean;
+	justification?: string;
 }
 
 export interface SessionMeta {
@@ -332,6 +335,8 @@ export function approvalInteraction(approval: PendingApproval): Interaction {
 		...(display ? { display } : {}),
 		...(approval.diffs ? { diffs: approval.diffs } : {}),
 		...(rule ? { suggestedRule: rule, sessionGrantLabel: grantLabel(rule) } : { onceOnly: true }),
+		...(approval.unsandboxed ? { unsandboxed: true } : {}),
+		...(approval.justification ? { justification: approval.justification } : {}),
 	};
 }
 
