@@ -31,6 +31,8 @@ export interface DurableView {
 }
 /** A person's message placed with its author (sessions.ts); `pi.user` is one without. */
 export const USER_ENTRY = "argonium.user";
+/** Word from outside the conversation (a background job ended): the model reads it as input, people see a notice. */
+export const JOB_ENTRY = "argonium.job";
 export const isUserEntry = (entry: { kind: string }) => entry.kind === "pi.user" || entry.kind === USER_ENTRY;
 const authorOf = (entry: DurableEntry) => {
 	const author = (entry.data as { author?: unknown } | undefined)?.author;
@@ -204,6 +206,17 @@ export function projectSession(
 				...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
 				...(diffs && !message.isError ? { diffs } : {}),
 			};
+		} else if (entry.kind === JOB_ENTRY) {
+			const [title = "", ...rest] = textOf(message.content).split("\n");
+			items.push({
+				kind: "notice",
+				id: unique(`n${entryId}`),
+				entryId,
+				variant: "info",
+				title,
+				...(rest.length ? { text: rest.join("\n") } : {}),
+				timestamp: message.timestamp ?? 0,
+			});
 		} else if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
 			// Older messages stay on screen; the notice marks where the model's context now begins.
 			const compaction = entry.kind === "pi.compaction";

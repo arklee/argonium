@@ -713,6 +713,70 @@ async function main() {
 		short(`${general?.output} | ${explore?.output}`),
 	);
 
+	// ---- background jobs ----
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
+	const toolOutputs = () => Object.values(h.state.tools).map((tool) => tool.output ?? "");
+	const jobIdIn = (pattern: RegExp) =>
+		toolOutputs()
+			.map((output) => pattern.exec(output)?.[1])
+			.findLast(Boolean);
+	const jobNotices = () =>
+		h.state.items.flatMap((item) => (item.kind === "notice" && /background job/.test(item.title) ? [item] : []));
+
+	await h.prompt(call("bash", { command: "echo up; sleep 1; echo built", run_in_background: true }), "h-job-1");
+	await h.until("background start", () => jobIdIn(/running in the background as job (\w+)/) !== undefined);
+	const firstJob = jobIdIn(/running in the background as job (\w+)/)!;
+	await h.until("end notice", () => jobNotices().some((notice) => notice.title.includes(firstJob)) && h.idle(), 20_000);
+	const ended = jobNotices().find((notice) => notice.title.includes(firstJob))!;
+	const afterNotice = h.state.items.slice(h.state.items.indexOf(ended) + 1);
+	check(
+		"后台命令：立即返回任务号，结束时通知会话并让模型继续",
+		/exit code: 0/.test(ended.title) &&
+			(ended.text ?? "").includes("built") &&
+			afterNotice.some((item) => item.kind === "assistant"),
+		short(`${ended.title} | ${ended.text}`),
+	);
+
+	await h.prompt(call("bash", { command: "echo slow; sleep 3; echo late", timeout: 1 }), "h-job-2");
+	await h.until("promotion", () => jobIdIn(/moved to background job (\w+)/) !== undefined);
+	const promoted = jobIdIn(/moved to background job (\w+)/)!;
+	const promotedOutput = toolOutputs().findLast((output) => output.includes("moved to background job")) ?? "";
+	// The rest of its output comes with the word that it ended; reading it again afterwards finds only the exit code.
+	await h.until(
+		"promoted job's end",
+		() => jobNotices().some((notice) => notice.title.includes(promoted)) && h.idle(),
+		20_000,
+	);
+	const promotedEnd = jobNotices().find((notice) => notice.title.includes(promoted))!;
+	await h.prompt(call("job_output", { job_id: promoted }), "h-job-3");
+	await h.until("job output", () => toolOutputs().at(-1) === "[exit code: 0]" && h.idle(), 20_000);
+	check(
+		"超时的命令不被杀：转为后台任务，结束时送回剩余输出和退出码",
+		promotedOutput.includes("slow") &&
+			!promotedOutput.includes("late") &&
+			(promotedEnd.text ?? "").includes("late") &&
+			/exit code: 0/.test(promotedEnd.title),
+		short(`${promotedOutput} | ${promotedEnd.text}`),
+	);
+
+	await h.until("idle", () => h.idle(), 20_000);
+	await h.prompt(call("bash", { command: "sleep 60", run_in_background: true }), "h-job-4");
+	await h.until("second background start", () => {
+		const id = jobIdIn(/running in the background as job (\w+)/);
+		return id !== undefined && id !== firstJob;
+	});
+	const doomed = jobIdIn(/running in the background as job (\w+)/)!;
+	await h.until("idle", () => h.idle());
+	await h.prompt(call("job_kill", { job_id: doomed }), "h-job-5");
+	await h.until("killed", () => toolOutputs().some((output) => output.includes(`[job ${doomed} stopped]`)));
+	await h.until("idle", () => h.idle());
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	check(
+		"job_kill 停止后台任务，模型自己停掉的任务不再另行通知",
+		!jobNotices().some((notice) => notice.title.includes(doomed)),
+		`${jobNotices().length} notices`,
+	);
+
 	const tools = await h.client.request("tools.status", {});
 	check(
 		"搜索工具状态可查询",

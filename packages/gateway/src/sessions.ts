@@ -552,6 +552,7 @@ export class SessionRegistry {
 		await this.engine.updateSession(id, (record) => {
 			record.deleted = true;
 		});
+		this.engine.jobs.killSession(id);
 		this.sessionsChanged();
 	}
 }

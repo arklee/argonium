@@ -1,0 +1,351 @@
+/**
+ * Every process the model starts is a job, born here and nowhere else. A job belongs to its session: not to the tool
+ * call, turn or script that started it, so waiting for one can end without ending the process.
+ *
+ * A job ends in one of the ways `JobEnd` names. Nothing is left running that this file does not know about: on
+ * shutdown every job is stopped, and after a crash `reconcile` stops what the dead gateway left behind.
+ */
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { confine, type ExecPolicy } from "./policy.ts";
+
+/** Kept in memory per job; the whole output is in the job's log file. */
+const RING_BYTES = 256 * 1024;
+const MAX_RUNNING_PER_SESSION = 16;
+/** Finished jobs kept per session, so their output can still be read. */
+const MAX_FINISHED_PER_SESSION = 32;
+
+/** No prompt can be answered: programs that would open an editor or a pager, or ask for a password, say so instead. */
+const NON_INTERACTIVE_ENV = {
+	TERM: "dumb",
+	PAGER: "cat",
+	GIT_PAGER: "cat",
+	GIT_TERMINAL_PROMPT: "0",
+	GIT_EDITOR: "true",
+	EDITOR: "true",
+	NO_COLOR: "1",
+	CI: "1",
+};
+
+export type JobEnd =
+	| { kind: "exited"; exitCode: number | null; signal?: string }
+	| { kind: "killed"; by: "model" | "user" | "abort" | "session" | "shutdown" }
+	| { kind: "failed"; message: string };
+
+export interface JobInfo {
+	id: string;
+	sessionId: string;
+	command: string;
+	cwd: string;
+	startedAt: number;
+	endedAt?: number;
+	end?: JobEnd;
+	/** The model was told this job went on without it: its end is worth telling too. */
+	background: boolean;
+	/** The file every byte of output goes to. */
+	logPath: string;
+	/** Bytes of output so far. */
+	bytes: number;
+}
+
+interface Job extends JobInfo {
+	child?: ChildProcess;
+	ring: Buffer;
+	/** Bytes dropped from the front of `ring`. */
+	dropped: number;
+	/** Where the model's reading stands, in bytes of the whole output. */
+	cursor: number;
+	waiters: Set<() => void>;
+	/** A reader that takes output as it comes; the reading mark moves with it. */
+	follower?: (text: string) => void;
+	killedBy?: Extract<JobEnd, { kind: "killed" }>["by"];
+}
+
+export interface JobRead {
+	text: string;
+	/** Output the reader missed because it was dropped from memory; it is all in `logPath`. */
+	skippedBytes: number;
+}
+
+interface Persisted {
+	id: string;
+	sessionId: string;
+	pid: number;
+	command: string;
+	startedAt: number;
+}
+
+export class JobManager {
+	private readonly jobs = new Map<string, Job>();
+	private readonly dir: string;
+	private readonly indexFile: string;
+	private readonly endListeners = new Set<(job: JobInfo) => void>();
+	private readonly changeListeners = new Set<(sessionId: string) => void>();
+
+	constructor(home: string) {
+		this.dir = join(home, "jobs");
+		this.indexFile = join(this.dir, "running.json");
+		mkdirSync(this.dir, { recursive: true });
+	}
+
+	/**
+	 * After a start: stop the process groups a gateway that died left behind, and say which sessions lost a job. Their
+	 * handles are gone with the old process, so they cannot be taken over, only ended.
+	 */
+	reconcile(): Persisted[] {
+		if (!existsSync(this.indexFile)) return [];
+		let left: Persisted[] = [];
+		try {
+			left = JSON.parse(readFileSync(this.indexFile, "utf8")) as Persisted[];
+		} catch {
+			left = [];
+		}
+		for (const job of left) killGroup(job.pid);
+		rmSync(this.indexFile, { force: true });
+		return left;
+	}
+
+	start(options: {
+		sessionId: string;
+		command: string;
+		cwd: string;
+		policy: ExecPolicy;
+		shellPath?: string;
+		env?: Record<string, string>;
+	}): JobInfo {
+		const running = this.list(options.sessionId).filter((job) => !job.end).length;
+		if (running >= MAX_RUNNING_PER_SESSION)
+			throw new Error(
+				`${running} jobs are already running in this session. Stop one with job_kill before starting another.`,
+			);
+		const id = randomBytes(3).toString("hex");
+		const job: Job = {
+			id,
+			sessionId: options.sessionId,
+			command: options.command,
+			cwd: options.cwd,
+			startedAt: Date.now(),
+			background: false,
+			logPath: join(this.dir, `${id}.log`),
+			bytes: 0,
+			ring: Buffer.alloc(0),
+			dropped: 0,
+			cursor: 0,
+			waiters: new Set(),
+		};
+		writeFileSync(job.logPath, "");
+		this.jobs.set(id, job);
+		const [program, ...args] = confine([options.shellPath || "/bin/bash", "-c", options.command], options.policy);
+		try {
+			// Its own process group, so the whole tree can be stopped at once.
+			const child = spawn(program!, args, {
+				cwd: options.cwd,
+				env: { ...process.env, ...NON_INTERACTIVE_ENV, ...options.env },
+				stdio: ["ignore", "pipe", "pipe"],
+				detached: process.platform !== "win32",
+			});
+			job.child = child;
+			const take = (chunk: Buffer) => this.output(job, chunk);
+			child.stdout?.on("data", take);
+			child.stderr?.on("data", take);
+			child.on("error", (error) => this.finish(job, { kind: "failed", message: error.message }));
+			child.on("close", (exitCode, signal) =>
+				this.finish(
+					job,
+					job.killedBy
+						? { kind: "killed", by: job.killedBy }
+						: { kind: "exited", exitCode, ...(signal ? { signal } : {}) },
+				),
+			);
+		} catch (error) {
+			this.finish(job, { kind: "failed", message: error instanceof Error ? error.message : String(error) });
+		}
+		this.persist();
+		this.changed(job.sessionId);
+		return infoOf(job);
+	}
+
+	private output(job: Job, chunk: Buffer) {
+		job.bytes += chunk.length;
+		try {
+			appendFileSync(job.logPath, chunk);
+		} catch {
+			// A full disk must not take the job down; what is in memory is still readable.
+		}
+		job.ring = Buffer.concat([job.ring, chunk]);
+		if (job.ring.length > RING_BYTES) {
+			const excess = job.ring.length - RING_BYTES;
+			job.ring = job.ring.subarray(excess);
+			job.dropped += excess;
+		}
+		if (job.follower) {
+			job.cursor = job.bytes;
+			job.follower(chunk.toString("utf8"));
+		}
+		this.wake(job);
+	}
+
+	private finish(job: Job, end: JobEnd) {
+		if (job.end) return;
+		job.end = end;
+		job.endedAt = Date.now();
+		job.child = undefined;
+		this.persist();
+		this.wake(job);
+		this.prune(job.sessionId);
+		this.changed(job.sessionId);
+		for (const listener of this.endListeners) listener(infoOf(job));
+	}
+
+	private wake(job: Job) {
+		for (const waiter of [...job.waiters]) waiter();
+	}
+
+	/** Resolves when the job has ended, `ms` passed, or `signal` fired, whichever is first. Ends nothing. */
+	wait(id: string, ms: number, signal?: AbortSignal): Promise<void> {
+		const job = this.jobs.get(id);
+		if (!job || job.end || ms <= 0 || signal?.aborted) return Promise.resolve();
+		return new Promise((resolve) => {
+			const done = () => {
+				if (job.end === undefined && !expired && !signal?.aborted) return;
+				clearTimeout(timer);
+				job.waiters.delete(done);
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			let expired = false;
+			const timer = setTimeout(() => {
+				expired = true;
+				done();
+			}, ms);
+			job.waiters.add(done);
+			signal?.addEventListener("abort", done, { once: true });
+		});
+	}
+
+	/** Take a job's output as it comes, starting with what is unread. Returns how to stop; reading goes on from there. */
+	follow(id: string, listener: (text: string) => void): () => void {
+		const job = this.jobs.get(id);
+		if (!job) return () => {};
+		const unread = this.read(id);
+		if (unread?.text) listener(unread.text);
+		job.follower = listener;
+		return () => {
+			if (job.follower === listener) job.follower = undefined;
+		};
+	}
+
+	/** Output since the last read, and move the reading mark past it. */
+	read(id: string): JobRead | undefined {
+		const job = this.jobs.get(id);
+		if (!job) return undefined;
+		const from = Math.max(job.cursor, job.dropped);
+		const text = job.ring.subarray(from - job.dropped).toString("utf8");
+		const skippedBytes = from - job.cursor;
+		job.cursor = job.bytes;
+		return { text, skippedBytes };
+	}
+
+	get(id: string): JobInfo | undefined {
+		const job = this.jobs.get(id);
+		return job && infoOf(job);
+	}
+
+	list(sessionId: string): JobInfo[] {
+		return [...this.jobs.values()].filter((job) => job.sessionId === sessionId).map(infoOf);
+	}
+
+	/** The model was told the job goes on without it. */
+	markBackground(id: string) {
+		const job = this.jobs.get(id);
+		if (!job || job.background) return;
+		job.background = true;
+		this.changed(job.sessionId);
+	}
+
+	/** Stop a job's whole process tree. False when there is no such running job. */
+	kill(id: string, by: Extract<JobEnd, { kind: "killed" }>["by"]): boolean {
+		const job = this.jobs.get(id);
+		if (!job?.child?.pid || job.end) return false;
+		job.killedBy = by;
+		killGroup(job.child.pid);
+		return true;
+	}
+
+	/** A session that is going away takes its jobs with it. */
+	killSession(sessionId: string, by: "session" | "user" = "session") {
+		for (const job of this.jobs.values()) if (job.sessionId === sessionId) this.kill(job.id, by);
+	}
+
+	dispose() {
+		for (const job of this.jobs.values()) this.kill(job.id, "shutdown");
+		rmSync(this.indexFile, { force: true });
+	}
+
+	onEnd(listener: (job: JobInfo) => void) {
+		this.endListeners.add(listener);
+	}
+
+	onChanged(listener: (sessionId: string) => void) {
+		this.changeListeners.add(listener);
+	}
+
+	private changed(sessionId: string) {
+		for (const listener of this.changeListeners) listener(sessionId);
+	}
+
+	private prune(sessionId: string) {
+		const finished = [...this.jobs.values()]
+			.filter((job) => job.sessionId === sessionId && job.end)
+			.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+		for (const job of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_PER_SESSION))) {
+			this.jobs.delete(job.id);
+			rmSync(job.logPath, { force: true });
+		}
+	}
+
+	private persist() {
+		const running: Persisted[] = [];
+		for (const job of this.jobs.values()) {
+			if (job.end || !job.child?.pid) continue;
+			running.push({
+				id: job.id,
+				sessionId: job.sessionId,
+				pid: job.child.pid,
+				command: job.command,
+				startedAt: job.startedAt,
+			});
+		}
+		try {
+			if (running.length === 0) rmSync(this.indexFile, { force: true });
+			else writeFileSync(this.indexFile, JSON.stringify(running));
+		} catch {
+			// Only costs the cleanup after a crash.
+		}
+	}
+}
+
+const infoOf = (job: Job): JobInfo => ({
+	id: job.id,
+	sessionId: job.sessionId,
+	command: job.command,
+	cwd: job.cwd,
+	startedAt: job.startedAt,
+	...(job.endedAt === undefined ? {} : { endedAt: job.endedAt }),
+	...(job.end ? { end: job.end } : {}),
+	background: job.background,
+	logPath: job.logPath,
+	bytes: job.bytes,
+});
+
+function killGroup(pid: number) {
+	try {
+		if (process.platform === "win32") spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+		else process.kill(-pid, "SIGKILL");
+	} catch {
+		// Already gone.
+	}
+}

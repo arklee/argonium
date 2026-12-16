@@ -13,7 +13,8 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import type { PermissionMode, PermissionRule } from "@argonium/shared";
 
-const READ_ONLY_TOOLS = new Set(["read"]);
+// The job tools act only on what the session itself started.
+const READ_ONLY_TOOLS = new Set(["read", "job_output", "job_list", "job_kill"]);
 const FILE_TOOLS = new Set(["edit", "write"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 

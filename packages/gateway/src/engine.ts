@@ -24,11 +24,14 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { bool, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
 import { type Branch, conversationsOf } from "./branches.ts";
-import type { GatewayConfig } from "./config.ts";
+import { type GatewayConfig, log } from "./config.ts";
 import { openPreviews } from "./diffs.ts";
+import { JobManager } from "./exec/jobs.ts";
+import { policyFor } from "./exec/policy.ts";
+import { createShellTools, endNotice } from "./exec/tools.ts";
 import {
 	ASK,
 	askPrompts,
@@ -42,7 +45,7 @@ import {
 } from "./interactive-tools.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { needsApproval, readOnlyCommand, suggestRule } from "./permissions.ts";
-import { type DurableView, type PendingApproval, textOf } from "./project.ts";
+import { type DurableView, JOB_ENTRY, type PendingApproval, textOf } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 
@@ -161,6 +164,8 @@ export interface Engine {
 	/** `rule`: what "allow for this session" / "always allow" should cover, when the client chose it. */
 	answerApproval(taskId: string, decision: ApprovalDecision, rule?: PermissionRule): Promise<ApprovalAnswer>;
 	close(): Promise<void>;
+	/** The processes sessions started (exec/jobs.ts). */
+	jobs: JobManager;
 }
 
 export const sessionIdOf = (conversationId: number | string) => `c${conversationId}`;
@@ -180,6 +185,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		});
 
 	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
+	const jobs = new JobManager(config.home);
+	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
+	const lostJobs = jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
@@ -404,12 +412,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				createReadTool(),
 				createWriteTool(),
 				createEditTool(),
-				// Read per command, so a change in Settings applies to the next one.
-				createBashTool({
-					prepare: (execution) => {
-						const prefix = settings.pi.shellCommandPrefix?.trim();
-						if (prefix) execution.command = `${prefix}\n${execution.command}`;
+				// Every command is a job (exec/): one that outlives its wait goes on in the background.
+				...createShellTools({
+					jobs,
+					session: (conversationId) => {
+						const sessionId = sessionOfConversation(conversationId);
+						const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
+						return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
 					},
+					// Read per command, so a change in Settings applies to the next one.
+					shellPath: () => settings.pi.shellPath?.trim() || undefined,
+					commandPrefix: () => settings.pi.shellCommandPrefix,
 				}),
 			],
 		}),
@@ -442,6 +455,22 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		}, context);
 		index = { ...index, [id]: record };
 	};
+	/** Something happened outside the conversation that the model should hear of: placed as a notice, not as a person's message. */
+	const tellSession = async (sessionId: string, text: string) => {
+		const record = index[sessionId];
+		if (!record || record.deleted) return;
+		try {
+			const conversation = await harness.conversation(record.conversationId as never, context);
+			await conversation?.submit({ type: "input", content: text, entry: { kind: JOB_ENTRY } }, context);
+		} catch (error) {
+			log(`could not tell session ${sessionId} about a job:`, error);
+		}
+	};
+	jobs.onEnd((job) => {
+		// The model is owed the end of a job it was told would go on; not one it stopped itself, or that went with its session.
+		if (!job.background || (job.end?.kind === "killed" && job.end.by !== "user")) return;
+		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)));
+	});
 	const startingAgent = (model: ModelChoice, cwd: string) => {
 		const known = models.models.getModel(model.provider, model.modelId);
 		const wanted = settings.pi.defaultThinkingLevel ?? "medium";
@@ -495,7 +524,15 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	return {
 		models,
 		settings,
-		start: () => harness.resume(),
+		jobs,
+		start: () => {
+			harness.resume();
+			for (const lost of lostJobs)
+				void tellSession(
+					lost.sessionId,
+					`[background job ${lost.id} was stopped: the gateway restarted]\n$ ${lost.command.split("\n").at(-1)}`,
+				);
+		},
 		sessions: () => index,
 		async updateSession(id, change) {
 			const current = index[id];
@@ -696,7 +733,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			if (decision === "allow_session" || decision === "allow_always") await releaseAllowed(item.sessionId);
 			return result;
 		},
-		close: () => harness.close(context),
+		close: async () => {
+			jobs.dispose();
+			await harness.close(context);
+		},
 	};
 }
 
