@@ -459,12 +459,15 @@ function scriptedModel(tokensPerSecond: number) {
 				sections?: Record<string, string | null>;
 				toolsAdded?: readonly { name: string }[];
 			}[];
-			const system = leading
-				.flatMap((message) => [textOf(message.content), ...Object.values(message.sections ?? {})])
-				.join("\n");
+			// Later system messages replace sections by name: what counts is each section's latest text.
+			const sections: Record<string, string | null> = {};
+			for (const message of leading) Object.assign(sections, message.sections ?? {});
+			const system = [textOf(leading[0]?.content), ...Object.values(sections).filter((text) => text !== null)].join(
+				"\n",
+			);
 			const tools = leading.flatMap((message) => message.toolsAdded ?? []).map((tool) => tool.name);
 			return fauxAssistantMessage(
-				`subagent-rules:${system.includes("You are a subagent")} read-only:${system.includes("Only read:")} tools:${tools.join(",")}`,
+				`subagent-rules:${system.includes("You are a subagent")} read-only:${system.includes("Only read:")} tools:${tools.join(",")} types:${[...system.matchAll(/^- ([a-z][a-z0-9-]*): /gm)].map((match) => match[1]).join(",")} marker:${/MARKER-\w+/.exec(system)?.[0] ?? "none"}`,
 			);
 		}
 		// "!!<tool> <json arguments>" calls any tool.

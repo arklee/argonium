@@ -27,7 +27,8 @@ import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { bool, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
+import { bool, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { openPreviews } from "./diffs.ts";
@@ -48,18 +49,16 @@ import {
 } from "./interactive-tools.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { needsApproval, readOnlyCommand, suggestRule, wantsOut } from "./permissions.ts";
-import { type DurableView, JOB_ENTRY, type PendingApproval, textOf } from "./project.ts";
+import { type DurableView, JOB_ENTRY, type PendingApproval } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 import {
-	AGENT_TYPES,
-	type AgentType,
 	agentToolDescription,
 	createSubagents,
 	describe as describeSubagent,
 	type StoredSubagent,
 	type Subagents,
-	subagentRules as subagentRulesText,
+	subagentPrompt,
 	subagentSessionId,
 } from "./subagents.ts";
 
@@ -102,7 +101,7 @@ export interface SessionRecord {
 	/** The name was made up from the first exchange; the user has not chosen one. */
 	autoNamed?: boolean;
 	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
-	children?: { conversationId: number | string; readOnly: boolean }[];
+	children?: { conversationId: number | string; readOnly: boolean; tools?: string[] }[];
 	/** The session's subagents, oldest first (subagents.ts). */
 	subagents?: StoredSubagent[];
 	/** This entry is a subagent's conversation, of that session: it can be opened, and is in no list. */
@@ -242,22 +241,35 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 	const subagents: Subagents = createSubagents({
 		context,
-		create: async (sessionId, model, readOnly) =>
-			(await harness.createConversation(
+		create: async (sessionId, options) => {
+			const base = startingAgent((options.model as ModelChoice | undefined) ?? models.model, index[sessionId]!.cwd);
+			// It does its task and reports: no questions to the user, no plans, no subagents of its own. A type that
+			// names its tools is offered those and no others.
+			const never: readonly { name: string }[] = [
+				askTool,
+				exitPlanModeTool,
+				agentTool,
+				subagentResultTool,
+				steerSubagentTool,
+				stopSubagentTool,
+			];
+			const all: readonly { name: string }[] = [...(codingTools.tools ?? []), ...(Approvals.tools ?? [])];
+			const hidden = all.filter(
+				(tool) => never.includes(tool) || (options.tools !== undefined && !options.tools.includes(tool.name)),
+			);
+			return (await harness.createConversation(
 				{
 					// Its own conversation: stopping the session's reply does not stop it, and it keeps nothing waiting.
 					ownership: { kind: "ownerless" },
 					agent: {
-						...startingAgent((model as ModelChoice | undefined) ?? models.model, index[sessionId]!.cwd),
-						extensions: { add: [subagentRules[String(readOnly)]!] },
-						// It does its task and reports: no questions to the user, no plans, no subagents of its own.
-						modelTools: {
-							remove: [askTool, exitPlanModeTool, agentTool, subagentResultTool, steerSubagentTool, stopSubagentTool],
-						},
+						...base,
+						...(options.thinking ? { thinkingLevel: options.thinking as never } : {}),
+						modelTools: { remove: hidden as never },
 					},
 				},
 				context,
-			)) as never,
+			)) as never;
+		},
 		conversation: async (id) => (await harness.conversation(id as never, context)) as never,
 		stored: (sessionId) => index[sessionId]?.subagents ?? [],
 		store: async (sessionId, list, child) => {
@@ -269,7 +281,16 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				...current,
 				subagents: list,
 				...(child && fresh
-					? { children: [...children, { conversationId: child.conversationId, readOnly: child.readOnly }] }
+					? {
+							children: [
+								...children,
+								{
+									conversationId: child.conversationId,
+									readOnly: child.readOnly,
+									...(child.tools ? { tools: child.tools } : {}),
+								},
+							],
+						}
 					: {}),
 			});
 			// Its conversation can be opened like a session's, to read what it did; it is in no list.
@@ -318,7 +339,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		parameters: obj({
 			prompt: str({ minLength: 1, description: "The complete task, with everything the subagent needs to know." }),
 			description: opt(str({ description: "Three to five words on the task, for the user to see." })),
-			subagent_type: opt(oneOf(Object.keys(AGENT_TYPES) as [AgentType, ...AgentType[]])),
+			subagent_type: opt(str({ description: "One of the types under <agent-types>. Default general-purpose." })),
 			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
 			run_in_background: opt(bool({ description: "Default true." })),
 		}),
@@ -326,17 +347,30 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const sessionId = sessionOfConversation(api.conversationId);
 			if (!index[sessionId]) throw new Error("This conversation belongs to no session.");
 			const parent = (await api.agent(ctx)) as { model?: ModelChoice };
+			const types = discoverAgents(config.home, index[sessionId]!.cwd);
+			const type = findAgent(types, args.subagent_type);
+			if (!type)
+				return textResult(
+					`No agent type ${args.subagent_type}. There are: ${types.map((agent) => agent.name).join(", ")}.`,
+					true,
+				);
+			// A type's own model, when this gateway has it; otherwise the model of the session that starts it.
+			const [provider, ...rest] = (type.model ?? "").split("/");
+			const own = type.model && models.models.getModel(provider!, rest.join("/"));
+			const model = own ? { provider: provider!, modelId: rest.join("/") } : parent.model;
 			let record: StoredSubagent;
 			try {
 				record = await subagents.start({
 					sessionId,
 					prompt: args.prompt,
-					agent: args.subagent_type ?? "general-purpose",
+					agent: type,
+					...(model ? { modelLabel: `${model.provider}/${model.modelId}` } : {}),
+					...(type.thinking ? { thinking: type.thinking } : {}),
 					...(args.description ? { description: args.description } : {}),
 					...(args.name ? { name: args.name } : {}),
 					toolCallId: api.callId,
 					background: args.run_in_background !== false,
-					model: parent.model,
+					model,
 				});
 			} catch (error) {
 				return textResult(error instanceof Error ? error.message : String(error), true);
@@ -434,6 +468,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						// A subagent does its task and reports: it neither asks the user nor starts subagents of its own.
 						if (call.name === ASK || call.name === EXIT_PLAN_MODE || SUBAGENT_TOOLS.has(call.name))
 							return { block: `Subagents cannot call ${call.name}.` };
+						// Its type's tools, whoever calls: a script it writes gets no more than it does.
+						if (child.tools && !child.tools.includes(call.name) && call.name !== CODEMODE_TOOL_NAME)
+							return { block: `This subagent's type does not have the tool ${call.name}.` };
 						if (child.readOnly && planModeVerdict(call, cwd, "") !== undefined)
 							return {
 								block: "This subagent only reads: it cannot change files or run commands that change anything.",
@@ -580,17 +617,30 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	});
 	registry.install(codingTools);
 	registry.install(Approvals);
-	// What a subagent is told about being one. Installed, and selected only by a subagent's conversation.
-	const subagentRules = Object.fromEntries(
-		([false, true] as const).map((readOnly) => {
-			const extension = defineExtension({
-				name: readOnly ? "subagent-rules-read-only" : "subagent-rules",
-				sections: [section("subagent", () => subagentRulesText(readOnly))],
-			});
-			registry.install(extension);
-			return [String(readOnly), extension];
-		}),
-	);
+	// What a subagent is told about being one, and what the others are told they can start.
+	const childOf = (conversationId: unknown) => {
+		const key = String(conversationId);
+		for (const record of Object.values(index))
+			for (const subagent of record.subagents ?? []) if (String(subagent.conversationId) === key) return subagent;
+		return undefined;
+	};
+	const subagentsExtension = defineExtension({
+		name: "subagents",
+		sections: [
+			section("subagent", (input) => {
+				const child = childOf(input.conversationId);
+				return child ? subagentPrompt(child) : undefined;
+			}),
+			section("agent-types", (input) => {
+				if (childOf(input.conversationId)) return undefined;
+				const cwd = index[sessionOfConversation(input.conversationId)]?.cwd;
+				return discoverAgents(config.home, cwd)
+					.map((agent) => `- ${agent.name}: ${agent.description}`)
+					.join("\n");
+			}),
+		],
+	});
+	registry.install(subagentsExtension);
 
 	// Scripts that call the tools above (docs/harness-execution-design.md). They have no authority of their own: a
 	// script is JavaScript in a QuickJS VM with no files, network or processes, and every tool call it makes is a call
@@ -622,7 +672,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// Read at every use: a setting changed in a client applies from the next request.
 			settings: () => ({
 				// Every conversation's extensions; a subagent's adds its rules to these.
-				extensions: [promptExtension, codingTools, Approvals, ...(installed ? [codemode] : [])],
+				extensions: [promptExtension, codingTools, Approvals, subagentsExtension, ...(installed ? [codemode] : [])],
 				steeringMode: settings.pi.steeringMode,
 				followUpMode: settings.pi.followUpMode,
 				compaction: { enabled: settings.pi.compaction },

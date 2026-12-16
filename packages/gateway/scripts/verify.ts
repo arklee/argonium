@@ -6,7 +6,7 @@
  *   npm run verify
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -741,6 +741,50 @@ async function main() {
 				["Agent", "get_subagent_result", "stop_subagent", "ask", "exit_plan_mode"].includes(name),
 			),
 		short(`${own} | ${childs.split("\n").at(-1)}`),
+	);
+
+	// A type of the project's own: its prompt, its tools and reading only apply; the model is told it exists.
+	mkdirSync(join(home, ".argonium", "agents"), { recursive: true });
+	writeFileSync(
+		join(home, ".argonium", "agents", "reviewer.md"),
+		"---\ndescription: Reviews a change.\ntools: read, bash\npermissionMode: read-only\n---\nMARKER-REVIEWER\n",
+	);
+	await h.prompt("??prompt", "h-15c");
+	done += 1;
+	await settled(h, done);
+	const withType = h.state.items.findLast((item) => item.kind === "assistant");
+	const ownNow =
+		withType?.kind === "assistant" ? withType.blocks.map((block) => ("text" in block ? block.text : "")).join("") : "";
+	await h.prompt(agent("??prompt", { subagent_type: "reviewer" }), "h-15d");
+	await nextAnswer();
+	const reviewer = lastTool()?.output ?? "";
+	await h.prompt(agent("!touch reviewed.txt", { subagent_type: "reviewer" }), "h-15e");
+	await nextAnswer();
+	const reviewerWrite = lastTool()?.output ?? "";
+	await h.prompt(agent("x", { subagent_type: "nope" }), "h-15f");
+	await nextAnswer();
+	const unknownType = lastTool();
+	const saved = await h.client.request("subagents.save", {
+		preset: { name: "tester", description: "Runs tests.", systemPrompt: "Run them.", tools: ["bash"] },
+		cwd: home,
+	});
+	const listedTypes = await h.client.request("subagents.list", { cwd: home });
+	const afterDelete = await h.client.request("subagents.delete", { name: "tester", cwd: home });
+	check(
+		"子代理类型：项目里的 Markdown 定义生效（提示词、工具、只读），模型能看到类型列表；可保存和删除自己的类型",
+		/types:general-purpose,explore,reviewer\b/.test(ownNow) &&
+			ownNow.includes("marker:none") &&
+			reviewer.includes("subagent-rules:true read-only:true tools:read,bash ") &&
+			reviewer.includes("marker:MARKER-REVIEWER") &&
+			reviewerWrite.includes("only reads") &&
+			!existsSync(join(home, "reviewed.txt")) &&
+			unknownType?.status === "error" &&
+			(unknownType.output ?? "").includes("general-purpose, explore, reviewer") &&
+			saved.agent.source === "user" &&
+			listedTypes.agents.map((agent) => agent.name).join() === "general-purpose,explore,tester,reviewer" &&
+			listedTypes.agents.find((agent) => agent.name === "reviewer")?.source === "project" &&
+			afterDelete.agents.length === 3,
+		short(`${ownNow} | ${reviewer.split("\n").at(-1)}`),
 	);
 
 	// In the background: the call returns at once, the session is told when it ends, and the model goes on.

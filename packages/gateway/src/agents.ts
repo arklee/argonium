@@ -1,0 +1,219 @@
+/**
+ * Agent types: what a subagent can be started as.
+ *
+ * Two are built in. More are Markdown files, the front matter saying what the type is and the body what it is told:
+ *
+ *     ---
+ *     name: reviewer
+ *     description: Reviews a change for bugs. Reads only.
+ *     tools: read, bash
+ *     permissionMode: read-only
+ *     model: anthropic/claude-sonnet-5-5
+ *     ---
+ *     You review code changes. ...
+ *
+ * A person's own are in `<gateway home>/agents/`, a project's in `<project>/.argonium/agents/`. A project's file
+ * replaces a person's of the same name, and either replaces a built-in one. A type can narrow what its subagent may do
+ * (fewer tools, reading only); it can never widen it: a subagent works under its session's permissions.
+ */
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SubagentInfo, SubagentPresetInput } from "@argonium/shared";
+
+export interface AgentDefinition {
+	name: string;
+	description: string;
+	source: "builtin" | "user" | "project";
+	path?: string;
+	displayName?: string;
+	color?: string;
+	/** The only tools it is offered; absent: all of them. */
+	tools?: string[];
+	/** "provider/id"; absent: the model of the session that starts it. */
+	model?: string;
+	thinking?: string;
+	/** It reads and reports, and changes nothing. */
+	readOnly: boolean;
+	/** What it is told besides the rules every subagent gets. */
+	systemPrompt: string;
+	warnings?: string[];
+}
+
+export const DEFAULT_AGENT = "general-purpose";
+
+export const BUILTIN_AGENTS: readonly AgentDefinition[] = [
+	{
+		name: "general-purpose",
+		description:
+			"Researches and makes changes: reads, edits files and runs commands, under your permissions. For tasks of several steps and for searches you are not sure to get right in a few tries.",
+		source: "builtin",
+		readOnly: false,
+		systemPrompt: "",
+	},
+	{
+		name: "explore",
+		description:
+			"Only reads: searches the code, reads files, answers questions about them. Fast and changes nothing. For finding where something is and how it works; say how thorough to be.",
+		source: "builtin",
+		readOnly: true,
+		systemPrompt:
+			"You search and read code to answer a question. Look in several places and under several names before concluding something is absent. Report what you found with paths and line numbers; quote only the lines that matter.",
+	},
+];
+
+const NAME = /^[a-z][a-z0-9-]{0,39}$/;
+export const agentsDirOf = (home: string) => join(home, "agents");
+
+/** Front matter as plain `key: value` lines; a value is text, or a list written `a, b`, `[a, b]` or as `- a` lines. */
+export function parseAgentFile(text: string): { fields: Record<string, string | string[]>; body: string } {
+	const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+	if (!match) return { fields: {}, body: text.trim() };
+	const fields: Record<string, string | string[]> = {};
+	let list: string[] | undefined;
+	for (const line of match[1]!.split(/\r?\n/)) {
+		const item = /^\s+-\s+(.*)$/.exec(line);
+		if (item && list) {
+			list.push(unquote(item[1]!));
+			continue;
+		}
+		const pair = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+		if (!pair) continue;
+		const key = pair[1]!.replace(/[-_](\w)/g, (_, letter: string) => letter.toUpperCase());
+		const value = pair[2]!.trim();
+		if (value === "") {
+			list = [];
+			fields[key] = list;
+		} else {
+			list = undefined;
+			fields[key] = unquote(value);
+		}
+	}
+	return { fields, body: match[2]!.trim() };
+}
+
+const unquote = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
+const listOf = (value: string | string[] | undefined): string[] | undefined => {
+	if (value === undefined) return undefined;
+	const items = Array.isArray(value) ? value : value.replace(/^\[|\]$/g, "").split(",");
+	const cleaned = items.map(unquote).filter(Boolean);
+	return cleaned.length ? cleaned : undefined;
+};
+const textOf = (value: string | string[] | undefined) => (typeof value === "string" && value ? value : undefined);
+
+function readDefinition(path: string, source: "user" | "project"): AgentDefinition | undefined {
+	let text: string;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch {
+		return undefined;
+	}
+	const { fields, body } = parseAgentFile(text);
+	const name = (textOf(fields.name) ?? path.split(/[\\/]/).at(-1)!.replace(/\.md$/, "")).toLowerCase();
+	if (!NAME.test(name)) return undefined;
+	const warnings: string[] = [];
+	const description = textOf(fields.description);
+	if (!description) warnings.push("No description: the model cannot tell when to use this type.");
+	const mode = textOf(fields.permissionMode);
+	if (mode && mode !== "read-only" && mode !== "default")
+		warnings.push(`permissionMode "${mode}" is not applied: a subagent works under its session's permissions.`);
+	const displayName = textOf(fields.displayName);
+	const color = textOf(fields.color);
+	const tools = listOf(fields.tools);
+	const model = textOf(fields.model);
+	const thinking = textOf(fields.thinking);
+	return {
+		name,
+		description: description ?? name,
+		source,
+		path,
+		...(displayName ? { displayName } : {}),
+		...(color ? { color } : {}),
+		...(tools ? { tools } : {}),
+		...(model ? { model } : {}),
+		...(thinking ? { thinking } : {}),
+		readOnly: mode === "read-only",
+		systemPrompt: body,
+		...(warnings.length ? { warnings } : {}),
+	};
+}
+
+function readDir(dir: string, source: "user" | "project"): AgentDefinition[] {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return [];
+	}
+	return names
+		.filter((name) => name.endsWith(".md"))
+		.sort()
+		.flatMap((name) => readDefinition(join(dir, name), source) ?? []);
+}
+
+/** Every type a session in `cwd` can start, built-in ones first. Read from disk each time: an edit applies at once. */
+export function discoverAgents(home: string, cwd?: string): AgentDefinition[] {
+	const byName = new Map<string, AgentDefinition>(BUILTIN_AGENTS.map((agent) => [agent.name, agent]));
+	for (const agent of readDir(agentsDirOf(home), "user")) byName.set(agent.name, agent);
+	if (cwd) for (const agent of readDir(join(cwd, ".argonium", "agents"), "project")) byName.set(agent.name, agent);
+	return [...byName.values()];
+}
+
+export const findAgent = (agents: readonly AgentDefinition[], name: string | undefined) =>
+	agents.find((agent) => agent.name === (name ?? DEFAULT_AGENT).trim().toLowerCase());
+
+export function agentInfo(agent: AgentDefinition): SubagentInfo {
+	const builtin = BUILTIN_AGENTS.some((other) => other.name === agent.name);
+	return {
+		name: agent.name,
+		description: agent.description,
+		source: agent.source,
+		...(builtin ? { builtin: true } : {}),
+		...(builtin && agent.source !== "builtin" ? { modified: true } : {}),
+		...(agent.path ? { path: agent.path } : {}),
+		...(agent.displayName ? { displayName: agent.displayName } : {}),
+		...(agent.color ? { color: agent.color } : {}),
+		systemPrompt: agent.systemPrompt,
+		...(agent.tools ? { tools: agent.tools } : {}),
+		...(agent.model ? { model: agent.model } : {}),
+		...(agent.thinking ? { thinking: agent.thinking as never } : {}),
+		...(agent.readOnly ? { permissionMode: "read-only" as never } : {}),
+		...(agent.warnings ? { warnings: agent.warnings } : {}),
+	};
+}
+
+const oneLine = (value: string) => value.replace(/\s*\r?\n\s*/g, " ").trim();
+
+/** Write one of a person's own types. Renaming removes the file of the old name. */
+export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefinition {
+	const name = preset.name.trim().toLowerCase();
+	if (!NAME.test(name))
+		throw new Error("A type's name is lowercase letters, digits and dashes, starting with a letter, at most 40 long.");
+	if (!preset.description.trim()) throw new Error("A type needs a description: it tells the model when to use it.");
+	const dir = agentsDirOf(home);
+	mkdirSync(dir, { recursive: true });
+	const front = [
+		`name: ${name}`,
+		`description: ${oneLine(preset.description)}`,
+		...(preset.displayName?.trim() ? [`display_name: ${oneLine(preset.displayName)}`] : []),
+		...(preset.color?.trim() ? [`color: "${preset.color.trim()}"`] : []),
+		...(preset.tools?.length ? [`tools: ${preset.tools.join(", ")}`] : []),
+		...(preset.model?.trim() ? [`model: ${preset.model.trim()}`] : []),
+		...(preset.thinking ? [`thinking: ${preset.thinking}`] : []),
+		...(preset.permissionMode === "read-only" ? ["permissionMode: read-only"] : []),
+	];
+	const path = join(dir, `${name}.md`);
+	writeFileSync(path, `---\n${front.join("\n")}\n---\n\n${preset.systemPrompt.trim()}\n`);
+	const before = preset.originalName?.trim().toLowerCase();
+	if (before && before !== name && NAME.test(before)) rmSync(join(dir, `${before}.md`), { force: true });
+	return readDefinition(path, "user")!;
+}
+
+/** Remove one of a person's own types; a built-in one it replaced is back as it was. */
+export function deleteAgent(home: string, name: string): void {
+	const wanted = name.trim().toLowerCase();
+	if (!NAME.test(wanted)) throw new Error(`No such type: ${name}`);
+	const path = join(agentsDirOf(home), `${wanted}.md`);
+	if (!existsSync(path)) throw new Error(`No such type of your own: ${name}`);
+	rmSync(path);
+}

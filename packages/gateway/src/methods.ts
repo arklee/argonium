@@ -14,6 +14,7 @@ import type {
 	ProjectPrefs,
 } from "@argonium/shared";
 import { accessTo } from "./access.ts";
+import { agentInfo, deleteAgent, discoverAgents, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
 import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID } from "./devices.ts";
@@ -32,6 +33,7 @@ export const CAPABILITIES: string[] = [
 	"users",
 	"codex.process",
 	"subagents",
+	"subagents.manage",
 	"subagents.async",
 	"onboarding",
 	"sessions.continue",
@@ -346,7 +348,16 @@ export function createHandler(options: {
 			await auth.logout(providerId);
 			return empty;
 		},
-		"subagents.list": () => ({ agents: [] }),
+		// Types in a project's folder are listed with the project; a person's own are the gateway's (admin-only to change).
+		"subagents.list": ({ cwd }) => ({ agents: discoverAgents(config.home, cwd).map(agentInfo) }),
+		"subagents.save": ({ preset, cwd }) => {
+			const agent = saveAgent(config.home, preset);
+			return { agent: agentInfo(agent), agents: discoverAgents(config.home, cwd).map(agentInfo) };
+		},
+		"subagents.delete": ({ name, cwd }) => {
+			deleteAgent(config.home, name);
+			return { agents: discoverAgents(config.home, cwd).map(agentInfo) };
+		},
 		"extensions.globalUi": () => ({ clients: {}, states: {} }),
 		...options.workspace,
 	};

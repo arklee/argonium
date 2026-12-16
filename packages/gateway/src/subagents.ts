@@ -22,23 +22,25 @@ export const MAX_RUNNING = 8;
 const NOTICE_REPORT_CHARS = 8000;
 const PREVIEW_CHARS = 300;
 
-export const AGENT_TYPES = {
-	"general-purpose": {
-		readOnly: false,
-		description: "Researches and makes changes: reads, edits files and runs commands, under your permissions.",
-	},
-	explore: {
-		readOnly: true,
-		description: "Only reads: searches the code, reads files, answers questions about them. Changes nothing.",
-	},
-} as const;
-export type AgentType = keyof typeof AGENT_TYPES;
+/** The type a subagent is started as (agents.ts), as far as running it goes. */
+export interface AgentSpec {
+	name: string;
+	readOnly: boolean;
+	systemPrompt: string;
+	tools?: string[];
+	displayName?: string;
+	color?: string;
+}
 
 /** What the index keeps of a subagent: the record clients see, and what finds its conversation and report again. */
 export interface StoredSubagent extends SubagentRecord {
 	conversationId: number | string;
 	/** The last round's whole report. */
 	result?: string;
+	/** Of its type, as it was when it started: a type edited later does not change one that is running. */
+	readOnly?: boolean;
+	systemPrompt?: string;
+	tools?: string[];
 	/** What a later round was started with; the first round's is `prompt`. */
 	roundPrompt?: string;
 }
@@ -53,14 +55,14 @@ interface Conversation {
 export interface SubagentHost {
 	context: unknown;
 	/** A new conversation for a subagent of `sessionId`, with the model its parent runs on. */
-	create(sessionId: string, model: unknown, readOnly: boolean): Promise<Conversation>;
+	create(sessionId: string, options: { model: unknown; thinking?: string; tools?: string[] }): Promise<Conversation>;
 	conversation(id: number | string): Promise<Conversation | undefined>;
 	stored(sessionId: string): StoredSubagent[];
 	/** Write the session's subagents; `child` also makes the conversation answer to the session's permissions. */
 	store(
 		sessionId: string,
 		subagents: StoredSubagent[],
-		child?: { conversationId: number | string; readOnly: boolean; id: string; name: string },
+		child?: { conversationId: number | string; readOnly: boolean; tools?: string[]; id: string; name: string },
 	): Promise<void>;
 	sessions(): string[];
 	/** Tell the session's model something, once per `requestId`. Without `wake` it is only written down. */
@@ -73,6 +75,10 @@ export interface SubagentHost {
 	changed(sessionId: string): void;
 	log(...parts: unknown[]): void;
 }
+
+/** A subagent's part of its system prompt: the rules every one gets, then what its type says. */
+export const subagentPrompt = (record: Pick<StoredSubagent, "readOnly" | "systemPrompt">) =>
+	[subagentRules(record.readOnly === true), ...(record.systemPrompt ? [record.systemPrompt] : [])].join("\n\n");
 
 /** What a subagent is told about being one, in its system prompt. */
 export const subagentRules = (readOnly: boolean) =>
@@ -215,11 +221,14 @@ export function createSubagents(host: SubagentHost) {
 			sessionId: string;
 			prompt: string;
 			description?: string;
-			agent: AgentType;
+			agent: AgentSpec;
 			name?: string;
 			toolCallId?: string;
 			background: boolean;
 			model: unknown;
+			/** "provider/id", for people to see. */
+			modelLabel?: string;
+			thinking?: string;
 		}): Promise<StoredSubagent> {
 			const { sessionId } = options;
 			const existing = options.toolCallId
@@ -234,12 +243,24 @@ export function createSubagents(host: SubagentHost) {
 				throw new Error(
 					`${running} subagents are already running, which is the limit. Do this task yourself, or wait for one to finish.`,
 				);
-			const conversation = await host.create(sessionId, options.model, AGENT_TYPES[options.agent].readOnly);
+			const { agent } = options;
+			const conversation = await host.create(sessionId, {
+				model: options.model,
+				...(options.thinking ? { thinking: options.thinking } : {}),
+				...(agent.tools ? { tools: agent.tools } : {}),
+			});
 			const now = Date.now();
 			const record: StoredSubagent = {
 				id: randomBytes(4).toString("hex").slice(0, 6),
-				handle: handleFor(sessionId, options.agent, options.name),
-				agent: options.agent,
+				handle: handleFor(sessionId, agent.name, options.name),
+				agent: agent.name,
+				...(agent.displayName ? { agentDisplayName: agent.displayName } : {}),
+				...(agent.color ? { agentColor: agent.color } : {}),
+				...(options.modelLabel ? { model: options.modelLabel } : {}),
+				...(options.thinking ? { thinkingLevel: options.thinking } : {}),
+				readOnly: agent.readOnly,
+				...(agent.systemPrompt ? { systemPrompt: agent.systemPrompt } : {}),
+				...(agent.tools ? { tools: agent.tools } : {}),
 				description: options.description?.trim() || options.prompt.trim().split(/\s+/).slice(0, 5).join(" "),
 				prompt: options.prompt,
 				origin: "tool",
@@ -254,7 +275,8 @@ export function createSubagents(host: SubagentHost) {
 			};
 			await write(sessionId, record, {
 				conversationId: record.conversationId,
-				readOnly: AGENT_TYPES[options.agent].readOnly,
+				readOnly: agent.readOnly,
+				...(agent.tools ? { tools: agent.tools } : {}),
 				id: record.id,
 				name: `${record.handle}: ${record.description}`,
 			});
@@ -406,8 +428,7 @@ export const agentToolDescription = () =>
 	[
 		"Start a subagent: another agent with its own context that works on one task and reports back.",
 		"",
-		"Agent types (`subagent_type`, default general-purpose):",
-		...Object.entries(AGENT_TYPES).map(([name, type]) => `- ${name}: ${type.description}`),
+		"The agent types you can start (`subagent_type`, default general-purpose) are listed under <agent-types> in your instructions.",
 		"",
 		"When to use it:",
 		"- Broad searches and investigations whose intermediate output you do not need in your own context.",
