@@ -38,8 +38,11 @@ const run = async (command: string, mode: Parameters<typeof policy>[0] = "worksp
 describe.skipIf(!sandbox.enforces)("commands are held to the policy", () => {
 	test("the project, temporary folders and nothing else can be changed", async () => {
 		expect(
-			(await run("echo a > inside.txt && echo b > $TMPDIR/argonium-sandbox-probe && rm $TMPDIR/argonium-sandbox-probe"))
-				.code,
+			(
+				await run(
+					`echo a > inside.txt && echo b > ${tmpdir()}/argonium-sandbox-probe && rm ${tmpdir()}/argonium-sandbox-probe`,
+				)
+			).code,
 		).toBe(0);
 		expect(readFileSync(join(project, "inside.txt"), "utf8")).toBe("a\n");
 		const denied = await run(`echo x > ${join(outside, "escaped.txt")}`);

@@ -30,6 +30,7 @@ export const CAPABILITIES: string[] = [
 	"heartbeat",
 	"devices",
 	"users",
+	"codex.process",
 	"onboarding",
 	"sessions.continue",
 	"system.notifications",
@@ -161,6 +162,10 @@ export function createHandler(options: {
 		},
 		"sessions.abort": async ({ sessionId }) => {
 			await registry.abort(sessionId);
+			return empty;
+		},
+		"sessions.stopProcess": async ({ sessionId, processId }) => {
+			await registry.stopProcess(sessionId, processId);
 			return empty;
 		},
 		"sessions.rename": async ({ sessionId, name }) => {

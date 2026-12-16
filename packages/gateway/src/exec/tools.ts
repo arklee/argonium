@@ -146,6 +146,7 @@ export function createShellTools(host: ShellHost) {
 				cwd,
 				policy,
 				shellPath: host.shellPath(),
+				callId: api.callId,
 			});
 			// Output shows as it comes; the Harness keeps the end of it within the tool's limits.
 			const stop = host.jobs.follow(job.id, (text) => api.output(text));

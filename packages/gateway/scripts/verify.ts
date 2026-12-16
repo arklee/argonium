@@ -729,14 +729,18 @@ async function main() {
 	await h.prompt(call("bash", { command: "echo up; sleep 1; echo built", run_in_background: true }), "h-job-1");
 	await h.until("background start", () => jobIdIn(/running in the background as job (\w+)/) !== undefined);
 	const firstJob = jobIdIn(/running in the background as job (\w+)/)!;
+	const listedWhileRunning = (h.state.processes ?? []).map((process) => process.command).join("|");
 	await h.until("end notice", () => jobNotices().some((notice) => notice.title.includes(firstJob)) && h.idle(), 20_000);
+	const listedAfterEnd = h.state.processes?.length ?? 0;
 	const ended = jobNotices().find((notice) => notice.title.includes(firstJob))!;
 	const afterNotice = h.state.items.slice(h.state.items.indexOf(ended) + 1);
 	check(
 		"后台命令：立即返回任务号，结束时通知会话并让模型继续",
 		/exit code: 0/.test(ended.title) &&
 			(ended.text ?? "").includes("built") &&
-			afterNotice.some((item) => item.kind === "assistant"),
+			afterNotice.some((item) => item.kind === "assistant") &&
+			listedWhileRunning === "echo up; sleep 1; echo built" &&
+			listedAfterEnd === 0,
 		short(`${ended.title} | ${ended.text}`),
 	);
 
@@ -778,6 +782,43 @@ async function main() {
 		"job_kill 停止后台任务，模型自己停掉的任务不再另行通知",
 		!jobNotices().some((notice) => notice.title.includes(doomed)),
 		`${jobNotices().length} notices`,
+	);
+
+	// Stopped from a client: the model is told, not set off.
+	await h.until("idle", () => h.idle());
+	await h.prompt(call("bash", { command: "sleep 60", run_in_background: true }), "h-job-6");
+	await h.until("listed", () => h.state.processes?.length === 1 && h.idle());
+	const answersAtStop = answersBefore();
+	const stopped = h.state.processes![0]!;
+	await h.client.request("sessions.stopProcess", { sessionId: hid, processId: stopped.id });
+	await h.until("stop notice", () => jobNotices().some((notice) => /stopped by the user/.test(notice.title)));
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	check(
+		"进程条：运行中的后台任务列在会话里，用户可以停止；停止后只记一条提示，不唤醒模型",
+		stopped.command === "sleep 60" &&
+			(h.state.processes?.length ?? 0) === 0 &&
+			h.idle() &&
+			answersBefore() === answersAtStop,
+		short(jobNotices().at(-1)!.title),
+	);
+
+	// The user stops a reply: what ends in the background afterwards is noted, and waits for the user's next message.
+	await h.prompt(call("bash", { command: "sleep 2; echo after-the-stop", run_in_background: true }), "h-job-7");
+	await h.until("started", () => h.state.processes?.length === 1 && h.idle());
+	await h.prompt(call("bash", { command: "sleep 30" }), "h-job-8");
+	await h.until("waiting on a command", () => Object.values(h.state.tools).at(-1)?.status === "running");
+	await h.client.request("sessions.abort", { sessionId: hid });
+	await h.until("quiet notice", () => (jobNotices().at(-1)?.text ?? "").includes("after-the-stop"), 20_000);
+	await h.until("idle", () => h.idle());
+	const quietNotice = jobNotices().at(-1)!;
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	const silent = h.idle() && h.state.items.at(-1) === quietNotice;
+	await h.prompt("carry on", "h-job-9");
+	await h.until("answer", () => h.idle() && h.state.items.at(-1)?.kind === "assistant");
+	check(
+		"中止规则：用户停止回复后，后台任务继续，结束时只记提示不自动续跑；用户再发消息后恢复",
+		silent && (h.state.processes?.length ?? 0) === 0,
+		short(`${quietNotice.title} | last ${h.state.items.at(-1)?.kind}`),
 	);
 
 	// ---- scripts (code mode) ----
@@ -939,7 +980,10 @@ async function main() {
 			await settled(s, 10);
 			check(
 				"沙箱：网关自己的数据目录，文件工具和命令都读不到",
-				/protected/.test(outputs().at(-2) ?? "") && /not permitted|denied/i.test(outputs().at(-1) ?? ""),
+				// Seatbelt refuses the listing; Bubblewrap shows an empty folder in its place.
+				/protected/.test(outputs().at(-2) ?? "") &&
+					/\[exit code: \d+\]/.test(outputs().at(-1) ?? "") &&
+					!/argonium\.sqlite/.test(outputs().at(-1) ?? ""),
 				short(`${outputs().at(-2)} | ${outputs().at(-1)}`),
 			);
 		} finally {

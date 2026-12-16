@@ -52,6 +52,8 @@ export interface JobInfo {
 	bytes: number;
 	/** The operating system holds it to the policy it was started under. */
 	sandboxed: boolean;
+	/** The tool call that started it, for clients to show it there. */
+	callId?: string;
 }
 
 interface Job extends JobInfo {
@@ -121,6 +123,7 @@ export class JobManager {
 		policy: ExecPolicy;
 		shellPath?: string;
 		env?: Record<string, string>;
+		callId?: string;
 	}): JobInfo {
 		const running = this.list(options.sessionId).filter((job) => !job.end).length;
 		if (running >= MAX_RUNNING_PER_SESSION)
@@ -138,6 +141,7 @@ export class JobManager {
 			logPath: join(this.dir, `${id}.log`),
 			bytes: 0,
 			sandboxed: false,
+			...(options.callId ? { callId: options.callId } : {}),
 			ring: Buffer.alloc(0),
 			dropped: 0,
 			cursor: 0,
@@ -351,7 +355,12 @@ const infoOf = (job: Job): JobInfo => ({
 	logPath: job.logPath,
 	bytes: job.bytes,
 	sandboxed: job.sandboxed,
+	...(job.callId ? { callId: job.callId } : {}),
 });
+
+/** Clients name a job by number; ids are six hex digits. */
+export const processIdOf = (jobId: string) => Number.parseInt(jobId, 16);
+export const jobIdOf = (processId: number) => processId.toString(16).padStart(6, "0");
 
 function killGroup(pid: number) {
 	try {

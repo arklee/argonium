@@ -7,7 +7,7 @@ Pi Durable 1.10.0 的接口。
 状态（2026-12-16）：第 1–4 步的网关部分已实现，代码在 `packages/gateway/src/exec/` 与 `engine.ts`。
 
 - 已有：策略解析器；任务管理器；`bash` 转后台与 `job_output`/`job_kill`/`job_list`；结束通知；重启对账；
-  沙箱后端（macOS Seatbelt 已实测，Linux bubblewrap 只测了参数生成、未在 Linux 上实跑）；模型用
+  沙箱后端（macOS Seatbelt 与 Linux bubblewrap 均已实测，Linux 在 Docker 容器里跑）；模型用
   `unsandboxed` + `justification` 申请出沙箱，用户审批；文件工具按同一策略拒绝读取受保护路径；
   codemode（库自带 QuickJS，设置 `argon.codemode` 开启，默认关）：脚本的每次工具调用照常过审批与沙箱，
   `tools.bash()` 返回 `{ output, exitCode, jobId, background }`，脚本启动的后台任务归会话；`ask`、
@@ -15,10 +15,13 @@ Pi Durable 1.10.0 的接口。
 - 与设计的出入：没有可用沙箱时（Linux 未装 bwrap、Windows、`ARGONIUM_SANDBOX=off`）不拒绝执行，而是退回
   “执行前询问”；只有沙箱在启动某条命令时失败，才让那条命令失败。
 - 已知未解：脚本自己设了 `timeout_ms` 时，等待审批的时间也算在内，等久了脚本会超时失败。
-- 未做：网络隔离；Windows 沙箱；界面进程条。
+- 进程条：后台任务进入会话状态（`processes` 与工具调用上的 `process`），客户端可用 `sessions.stopProcess` 停止。
+- 中止规则：用户停止回复后，后台任务继续运行，但结束时只写入提示、不自动开始新回复，直到用户发下一条消息；
+  用户手动停止的任务、网关重启丢失的任务同样只写提示。
+- 未做：网络隔离；Windows 沙箱。
 
 - 已有：策略解析器；任务管理器；`bash` 转后台与 `job_output`/`job_kill`/`job_list`；结束通知；重启对账；
-  沙箱后端（macOS Seatbelt 已实测，Linux bubblewrap 只测了参数生成、未在 Linux 上实跑）；模型用
+  沙箱后端（macOS Seatbelt 与 Linux bubblewrap 均已实测，Linux 在 Docker 容器里跑）；模型用
   `unsandboxed` + `justification` 申请出沙箱，用户审批；文件工具按同一策略拒绝读取受保护路径。
 - 与设计的出入：没有可用沙箱时（Linux 未装 bwrap、Windows、`ARGONIUM_SANDBOX=off`）不拒绝执行，而是退回
   “执行前询问”；只有沙箱在启动某条命令时失败，才让那条命令失败。

@@ -19,6 +19,7 @@ import { branchPoints, neighbour } from "./branches.ts";
 import { log } from "./config.ts";
 import { eventsBetween } from "./diff.ts";
 import { context, type Engine, type SessionRecord } from "./engine.ts";
+import { jobIdOf } from "./exec/jobs.ts";
 import {
 	type DurableView,
 	entryBefore,
@@ -107,6 +108,7 @@ export class LoadedSession {
 				planMode: this.engine.planMode(this.id),
 				modelInfo: (model) => this.engine.models.info(model),
 				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
+				jobs: () => this.engine.jobs.list(this.id),
 				branchPoints: (userMessages) => branchPoints(this.record.branches, this.record.conversationId, userMessages),
 			},
 			approvals,
@@ -175,6 +177,9 @@ export class SessionRegistry {
 		/** A session started another one that clients showing it should open. */
 		private readonly sessionRequested: (fromSessionId: string, sessionPath: string) => void = () => {},
 	) {
+		engine.jobs.onChanged((sessionId) => {
+			void this.loaded.get(sessionId)?.then((session) => session.refresh());
+		});
 		engine.onApprovalsChanged((sessionId) => {
 			void this.loaded.get(sessionId)?.then((session) => session.refresh());
 			// Nobody may be watching a session whose call just parked: load it so its approval reaches clients.
@@ -275,6 +280,11 @@ export class SessionRegistry {
 	) {
 		const session = await this.open(id);
 		const busy = session.running;
+		// The user is back: what ends in the background may start replies again.
+		if (this.engine.sessions()[id]?.jobsQuiet)
+			await this.engine.updateSession(id, (record) => {
+				delete record.jobsQuiet;
+			});
 		const content =
 			images.length === 0
 				? text
@@ -449,9 +459,24 @@ export class SessionRegistry {
 		});
 	}
 
+	/**
+	 * Stop the reply. What runs in the background goes on, but from here it no longer starts replies by itself: the
+	 * user said stop, and a build finishing a minute later must not set the model off again. Its end is still noted
+	 * in the conversation, and the model reads it with the user's next message.
+	 */
 	async abort(id: string) {
 		const session = await this.open(id);
+		await this.engine.updateSession(id, (record) => {
+			record.jobsQuiet = true;
+		});
 		await session.conversation.abort(context);
+	}
+
+	/** Stop a background process from a client. The model is told with the next message, not woken. */
+	async stopProcess(id: string, processId: number) {
+		const job = this.engine.jobs.get(jobIdOf(processId));
+		if (job?.sessionId !== id) throw new RequestError("not_found", "No such process in this session.");
+		this.engine.jobs.kill(job.id, "user");
 	}
 
 	async respond(id: string, interactionId: string, response: InteractionResponse): Promise<boolean> {

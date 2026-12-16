@@ -22,6 +22,7 @@ import type {
 	UsageInfo,
 } from "@argonium/shared";
 import { createEmptySessionState } from "@argonium/shared";
+import { type JobInfo, processIdOf } from "./exec/jobs.ts";
 import { grantLabel } from "./permissions.ts";
 
 /** The parts of Durable's view this projection reads, as plain JSON. */
@@ -134,6 +135,8 @@ export interface SessionMeta {
 	branchPoints(userMessages: number): SessionState["userBranches"];
 	/** The change a file-changing call was about to make, worked out before it ran (diffs.ts). */
 	previewOf(toolCallId: string): FileDiff[] | undefined;
+	/** The session's background jobs, oldest first: running ones and those that ended recently (exec/jobs.ts). */
+	jobs?(): readonly JobInfo[];
 }
 
 const RUN_FAILURES: Record<string, string> = {
@@ -311,6 +314,44 @@ export function projectSession(
 			...(display ? { display } : {}),
 		};
 	}
+
+	// A background job shows on the call that started it and, while it runs, in the session's list of processes,
+	// where it can be stopped whatever the transcript shows.
+	const processes: NonNullable<SessionState["processes"]> = [];
+	for (const job of meta.jobs?.() ?? []) {
+		if (!job.background) continue;
+		const id = processIdOf(job.id);
+		const callId = job.callId ?? "";
+		const tool = tools[callId];
+		if (tool) {
+			const status = !job.end
+				? "running"
+				: job.end.kind === "exited"
+					? "exited"
+					: job.end.kind === "killed"
+						? "stopped"
+						: "failed";
+			tools[callId] = {
+				...tool,
+				process: {
+					id,
+					startedAt: job.startedAt,
+					output: tool.output ?? "",
+					status,
+					...(job.end?.kind === "exited" && job.end.exitCode !== null ? { exitCode: job.end.exitCode } : {}),
+					...(job.endedAt === undefined ? {} : { durationMs: job.endedAt - job.startedAt }),
+				},
+			};
+		}
+		if (!job.end)
+			processes.push({
+				id,
+				toolCallId: callId,
+				command: job.command.split("\n").at(-1) ?? "",
+				startedAt: job.startedAt,
+			});
+	}
+	if (processes.length > 0) state.processes = processes;
 
 	state.items = items;
 	state.tools = tools;

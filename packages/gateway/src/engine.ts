@@ -81,6 +81,8 @@ export interface SessionRecord {
 	permissionMode?: PermissionMode;
 	/** Rules granted with "allow for this session". */
 	grants?: PermissionRule[];
+	/** The user stopped a reply: background jobs that end are noted, without starting a reply (sessions.ts). */
+	jobsQuiet?: boolean;
 	/** The name was made up from the first exchange; the user has not chosen one. */
 	autoNamed?: boolean;
 	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
@@ -504,21 +506,39 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		}, context);
 		index = { ...index, [id]: record };
 	};
-	/** Something happened outside the conversation that the model should hear of: placed as a notice, not as a person's message. */
-	const tellSession = async (sessionId: string, text: string) => {
+	/**
+	 * Something happened outside the conversation that the model should hear of: placed as a notice, not as a person's
+	 * message. With `wake` it is input the model answers; without, it is only written down, for the model to read when
+	 * the user next speaks.
+	 */
+	const tellSession = async (sessionId: string, text: string, wake: boolean) => {
 		const record = index[sessionId];
 		if (!record || record.deleted) return;
 		try {
 			const conversation = await harness.conversation(record.conversationId as never, context);
-			await conversation?.submit({ type: "input", content: text, entry: { kind: JOB_ENTRY } }, context);
+			if (wake) await conversation?.submit({ type: "input", content: text, entry: { kind: JOB_ENTRY } }, context);
+			else
+				await conversation?.submit(
+					{
+						type: "write",
+						entry: {
+							kind: JOB_ENTRY,
+							model: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
+						},
+					},
+					context,
+				);
 		} catch (error) {
 			log(`could not tell session ${sessionId} about a job:`, error);
 		}
 	};
 	jobs.onEnd((job) => {
-		// The model is owed the end of a job it was told would go on; not one it stopped itself, or that went with its session.
-		if (!job.background || (job.end?.kind === "killed" && job.end.by !== "user")) return;
-		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)));
+		// The model is owed the end of a job it was told would go on; not one it stopped itself, or that went with its
+		// session. One the user stopped, or that ends after the user stopped the reply, does not set the model off.
+		if (!job.background) return;
+		const byUser = job.end?.kind === "killed" && job.end.by === "user";
+		if (job.end?.kind === "killed" && !byUser) return;
+		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet);
 	});
 	const startingAgent = (model: ModelChoice, cwd: string) => {
 		const known = models.models.getModel(model.provider, model.modelId);
@@ -581,6 +601,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				void tellSession(
 					lost.sessionId,
 					`[background job ${lost.id} was stopped: the gateway restarted]\n$ ${lost.command.split("\n").at(-1)}`,
+					false,
 				);
 		},
 		sessions: () => index,

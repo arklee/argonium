@@ -117,6 +117,34 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 		events.push(target.retry ? { type: "retry_started", ...target.retry } : { type: "retry_ended" });
 	}
 
+	// Background processes: one event carries the state on the call and, with `command`, lists a running one.
+	const commands = new Map(target.processes?.map((process) => [process.id, process.command]));
+	const told = new Set<number>();
+	for (const [id, tool] of Object.entries(target.tools)) {
+		if (!tool.process || canonical(previous.tools[id]?.process) === canonical(tool.process)) continue;
+		const command = commands.get(tool.process.id);
+		events.push({ type: "exec_process", toolCallId: id, process: tool.process, ...(command ? { command } : {}) });
+		told.add(tool.process.id);
+	}
+	// One started on another branch has no call in this transcript; it is still listed.
+	for (const process of target.processes ?? []) {
+		if (told.has(process.id) || previous.processes?.some((other) => other.id === process.id)) continue;
+		events.push({
+			type: "exec_process",
+			toolCallId: process.toolCallId,
+			process: { id: process.id, startedAt: process.startedAt, output: "", status: "running" },
+			command: process.command,
+		});
+	}
+	for (const process of previous.processes ?? []) {
+		if (told.has(process.id) || target.processes?.some((other) => other.id === process.id)) continue;
+		events.push({
+			type: "exec_process",
+			toolCallId: process.toolCallId,
+			process: { id: process.id, startedAt: process.startedAt, output: "", status: "exited" },
+		});
+	}
+
 	if (previous.status === "running" && target.status === "idle") {
 		events.push({ type: "run_settled", aborted, ...(target.lastRunOutcome ? { outcome: target.lastRunOutcome } : {}) });
 	}
