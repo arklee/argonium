@@ -1231,6 +1231,9 @@ export const en = {
 			piVersion: "pi version",
 		},
 		providers: {
+			offered: "Models offered ({{shown}} of {{total}})",
+			offerAll: "All",
+			offerNone: "None",
 			title: "Providers",
 			intro:
 				"A provider is something you add: its own name, address, sign-in and models. You can add several of one kind (two OpenAI accounts, say); they have nothing to do with each other.",

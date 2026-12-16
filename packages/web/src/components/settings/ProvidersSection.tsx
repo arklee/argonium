@@ -527,6 +527,8 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const generic = provider ? provider.methods.length === 0 && provider.config?.api !== undefined : false;
+	const [catalog, setCatalog] = useState<{ id: string; name: string }[]>([]);
+	const [hidden, setHidden] = useState<Set<string>>(new Set());
 
 	useEffect(() => {
 		if (!provider) return;
@@ -539,6 +541,12 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 			models: (provider.config?.models ?? []).map((model) => model.id).join("\n"),
 			headers: headersText(provider.config?.headers),
 		});
+		setHidden(new Set(provider.hidden ?? []));
+		setCatalog([]);
+		getClient()
+			.request("providers.catalog", { id: provider.id })
+			.then(({ models }) => setCatalog(models))
+			.catch(() => undefined);
 	}, [provider]);
 
 	const save = async () => {
@@ -546,7 +554,10 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 		setBusy(true);
 		setError(undefined);
 		try {
-			await getClient().request("providers.update", { id: provider.id, provider: changeOf(form, generic, provider) });
+			await getClient().request("providers.update", {
+				id: provider.id,
+				provider: { ...changeOf(form, generic, provider), ...(generic ? {} : { hidden: [...hidden] }) },
+			});
 			await refresh();
 			onClose();
 		} catch (e) {
@@ -574,6 +585,49 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 						keyField={generic || Boolean(provider?.methods.some((method) => method.type === "api_key"))}
 						providerId={provider?.id}
 					/>
+					{catalog.length > 0 && (
+						<div className="mt-4 space-y-1.5">
+							<div className="flex items-center justify-between">
+								<span className="text-[13px] font-medium">
+									{t("settings.providers.offered", {
+										shown: String(catalog.length - hidden.size),
+										total: String(catalog.length),
+									})}
+								</span>
+								<Button
+									type="button"
+									size="xs"
+									variant="ghost"
+									onClick={() => setHidden(hidden.size === 0 ? new Set(catalog.map((model) => model.id)) : new Set())}
+								>
+									{hidden.size === 0 ? t("settings.providers.offerNone") : t("settings.providers.offerAll")}
+								</Button>
+							</div>
+							<div className="max-h-48 overflow-y-auto rounded-md border px-1 py-1">
+								{catalog.map((model) => (
+									<label
+										key={model.id}
+										className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[13px] hover:bg-muted"
+									>
+										<input
+											type="checkbox"
+											checked={!hidden.has(model.id)}
+											onChange={(e) => {
+												const next = new Set(hidden);
+												if (e.target.checked) next.delete(model.id);
+												else next.add(model.id);
+												setHidden(next);
+											}}
+										/>
+										<span className="truncate">{model.name}</span>
+										<span className="ml-auto shrink-0 truncate font-mono text-[11px] text-muted-foreground">
+											{model.id}
+										</span>
+									</label>
+								))}
+							</div>
+						</div>
+					)}
 					{error && <p className="mt-3 text-xs whitespace-pre-wrap text-destructive">{error}</p>}
 				</div>
 				<div className="flex justify-end gap-2 border-t px-5 py-3">

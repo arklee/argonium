@@ -1210,6 +1210,9 @@ export const zhCN = {
 			piVersion: "pi 版本",
 		},
 		providers: {
+			offered: "提供的模型（{{shown}} / {{total}}）",
+			offerAll: "全选",
+			offerNone: "全不选",
 			title: "提供方",
 			intro:
 				"提供方是你添加出来的：各有自己的名字、地址、登录和模型。同一种可以加多个（比如两个 OpenAI 账号），彼此互不相干。",

@@ -10,7 +10,6 @@ import {
 	CalendarCheck,
 	Check,
 	ChevronDown,
-	ChevronRight,
 	ChevronUp,
 	Loader2,
 	MoreHorizontal,
@@ -20,12 +19,10 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
-import { AddProviderDialog } from "@/components/settings/AddProviderDialog";
 import { FlowPanel } from "@/components/settings/AuthFlowPanel";
 import { AuthJsonEditor, ModelsJsonEditor } from "@/components/settings/ModelsJsonEditor";
 import { ProviderEditor } from "@/components/settings/ProviderEditor";
-import { Group, Loading, Row } from "@/components/settings/parts";
+import { Row } from "@/components/settings/parts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
@@ -60,38 +57,7 @@ export interface ProviderTree {
 	accounts: ProviderInfo[];
 }
 
-let catalogRefresh: Promise<void> | undefined;
-
-/** Fetch the built-in model catalogs now (`models.refreshCatalog`) and report the outcome as a toast. */
-function refreshModelCatalog(providers: ProviderInfo[]): Promise<void> {
-	catalogRefresh ??= (async () => {
-		const id = toast.loading(t("settings.accounts.refreshCatalog"));
-		const nameOf = (pid: string) => providers.find((p) => p.id === pid)?.name ?? pid;
-		const names = (ids: string[]) => ids.map(nameOf).join(", ");
-		try {
-			const { failed, reloginRequired } = await getClient().request("models.refreshCatalog", {});
-			if (failed.length > 0) {
-				const description =
-					failed.length > 1 ? failed.map((f) => `${nameOf(f.providerId)}: ${f.error}`).join("\n") : failed[0]?.error;
-				toast.error(
-					t("settings.accounts.refreshCatalogPartial", { providers: names(failed.map((f) => f.providerId)) }),
-					{ id, description },
-				);
-				if (reloginRequired.length > 0)
-					toast.warning(t("settings.accounts.refreshCatalogRelogin", { providers: names(reloginRequired) }));
-			} else if (reloginRequired.length > 0)
-				toast.warning(t("settings.accounts.refreshCatalogRelogin", { providers: names(reloginRequired) }), { id });
-			else toast.success(t("settings.accounts.refreshCatalogDone"), { id });
-		} catch (e) {
-			toast.error(t("settings.accounts.refreshCatalogFailed", { error: e instanceof Error ? e.message : String(e) }), {
-				id,
-			});
-		} finally {
-			catalogRefresh = undefined;
-		}
-	})();
-	return catalogRefresh;
-}
+let _catalogRefresh: Promise<void> | undefined;
 
 function useMultiAccount() {
 	return useApp(
@@ -179,114 +145,6 @@ export function useProviderDialogs(): { actions: RowActions; dialogs: ReactNode 
 		</>
 	);
 	return { actions, dialogs };
-}
-
-/**
- * Built-in providers and custom endpoints (plugin providers live under magpie plugins): the ones set
- * up as one row each, the rest behind "Add provider". A row opens the provider's page.
- */
-export function AccountsSection({ onPlugins }: { onPlugins?: () => void } = {}) {
-	const { t } = useTranslation();
-	const providers = useSettings((s) => s.providers);
-	const flows = useSettings((s) => s.flows);
-	const setSection = useSettings((s) => s.setSection);
-	const openPlugins = onPlugins ?? (() => setSection("plugins"));
-	const { actions, dialogs } = useProviderDialogs();
-	const [adding, setAdding] = useState(false);
-	const rawEditor = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("config.text"),
-	);
-	const canRefreshCatalog = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("models.catalogRefresh"),
-	);
-	if (!providers) return <Loading />;
-
-	const trees = buildProviderTrees(providers).filter((tree) => tree.base.origin !== "plugin");
-	const shown = trees.filter((tree) => isProviderShown(tree, flows));
-	const available = trees.filter((tree) => !isProviderShown(tree, flows)).map((tree) => tree.base);
-	const hasPluginProviders = providers.some((p) => p.origin === "plugin");
-
-	return (
-		<>
-			<Group
-				title={t("settings.accounts.connected")}
-				actions={
-					<>
-						<Button variant="outline" size="xs" onClick={() => setAdding(true)}>
-							<Plus />
-							{t("settings.accounts.addProvider")}
-						</Button>
-						<DropdownMenu>
-							<DropdownMenuTrigger asChild>
-								<Button variant="ghost" size="icon-xs" aria-label={t("settings.accounts.more")}>
-									<MoreHorizontal />
-								</Button>
-							</DropdownMenuTrigger>
-							<DropdownMenuContent align="end" className="min-w-52">
-								<DropdownMenuItem onSelect={actions.addCustom}>{t("settings.accounts.addCustom")}</DropdownMenuItem>
-								{canRefreshCatalog && (
-									<DropdownMenuItem onSelect={() => void refreshModelCatalog(providers)}>
-										{t("settings.accounts.refreshCatalog")}
-									</DropdownMenuItem>
-								)}
-								{rawEditor && (
-									<>
-										<DropdownMenuSeparator />
-										<DropdownMenuItem onSelect={() => actions.editJson("models")}>
-											{t("settings.accounts.editFile", { file: "models.json" })}
-										</DropdownMenuItem>
-										<DropdownMenuItem onSelect={() => actions.editJson("auth")}>
-											{t("settings.accounts.editFile", { file: "auth.json" })}
-										</DropdownMenuItem>
-									</>
-								)}
-							</DropdownMenuContent>
-						</DropdownMenu>
-					</>
-				}
-			>
-				{shown.length === 0 ? (
-					<div className="flex flex-col items-center gap-3 py-10 text-center">
-						<p className="text-sm text-muted-foreground">{t("settings.accounts.empty")}</p>
-						<Button size="sm" onClick={() => setAdding(true)}>
-							<Plus />
-							{t("settings.accounts.addProvider")}
-						</Button>
-					</div>
-				) : (
-					shown.map((tree) => <ProviderItem key={tree.base.id} tree={tree} actions={actions} />)
-				)}
-			</Group>
-			{hasPluginProviders && (
-				<button
-					type="button"
-					onClick={openPlugins}
-					className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-				>
-					{t("settings.accounts.pluginProvidersHint")}
-					<ChevronRight className="size-3.5" />
-				</button>
-			)}
-			<AddProviderDialog
-				open={adding}
-				onOpenChange={setAdding}
-				providers={available}
-				onEditEndpoint={(provider) => {
-					setAdding(false);
-					actions.edit(provider);
-				}}
-				onCustom={() => {
-					setAdding(false);
-					actions.addCustom();
-				}}
-				onPlugins={() => {
-					setAdding(false);
-					openPlugins();
-				}}
-			/>
-			{dialogs}
-		</>
-	);
 }
 
 /**

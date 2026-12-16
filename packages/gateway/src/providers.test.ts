@@ -137,6 +137,18 @@ describe("providers", () => {
 			expect(server.seen[0]!.headers.authorization).toBe("Bearer local-key");
 			// Headers used to be set on the provider, where pi does not read them.
 			expect(server.seen[0]!.headers["x-proxy"]).toBe("yes");
+			// One without a key (a local server) is usable all the same; one whose key is named and missing is not.
+			const keyless = await setup.add("openai-compatible", { baseUrl: server.address, models: [{ id: "m" }] });
+			const missing = await setup.add("openai-compatible", {
+				baseUrl: server.address,
+				apiKey: "$NOT_SET",
+				models: [{ id: "m" }],
+			});
+			const now = await setup.providers();
+			expect(now.find((provider) => provider.id === keyless)!.auth.configured).toBe(true);
+			expect(now.find((provider) => provider.id === missing)!.auth.configured).toBe(false);
+			await setup.remove(keyless);
+			await setup.remove(missing);
 			// An empty key in a change keeps the key.
 			await setup.update(id, { apiKey: "", models: [{ id: "other" }] });
 			expect((await setup.providers())[0]).toMatchObject({ stored: "api_key", modelCount: 1 });
@@ -217,5 +229,20 @@ describe("providers", () => {
 		expect(existsSync(join(dir, "endpoints.v1.json"))).toBe(true);
 		expect(existsSync(join(dir, "endpoints.json"))).toBe(false);
 		expect(kept(dir).version).toBe(2);
+	});
+});
+
+describe("a provider's catalog", () => {
+	it("is its type's models, and nothing for a generic one", async () => {
+		const setup = await setupModels({}, home());
+		const id = await setup.add("anthropic", { apiKey: "key" });
+		const all = setup.catalog(id);
+		await setup.update(id, { hidden: [all[0]!.id] });
+		// What it hides is still in the catalog, to be offered again.
+		expect(setup.catalog(id)).toEqual(all);
+		expect(setup.list().filter((model) => model.provider === id).length).toBe(all.length - 1);
+		const generic = await setup.add("openai-compatible", { baseUrl: "http://x.test", models: [{ id: "m" }] });
+		expect(setup.catalog(generic)).toEqual([]);
+		expect(() => setup.catalog("nope")).toThrow(/No such provider/);
 	});
 });

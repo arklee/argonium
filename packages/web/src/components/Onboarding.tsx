@@ -12,10 +12,9 @@ import {
 } from "@/components/profiles/meta";
 import { PromptTab } from "@/components/profiles/ProfileEditor";
 import { KeyFeatureSwitches, PresetCards, Segmented, StepList, WorkModeFields } from "@/components/profiles/parts";
-import { AccountsSection } from "@/components/settings/AccountsSection";
-import { ProvidersSection } from "@/components/settings/ProvidersSection";
 import { ColorSchemeGroup } from "@/components/settings/ColorSchemePicker";
 import { PluginsSection } from "@/components/settings/PluginsSection";
+import { ProvidersSection } from "@/components/settings/ProvidersSection";
 import { FontInput } from "@/components/settings/SettingsDialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -433,9 +432,6 @@ function AppearancePreview() {
 
 function ModelsStep({ onPlugins }: { onPlugins: () => void }) {
 	const { t } = useTranslation();
-	const instances = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("providers.instances"),
-	);
 	const providers = useSettings((s) => s.providers);
 	const signedIn = providers?.filter((p) => p.auth.configured) ?? [];
 	return (
@@ -453,7 +449,7 @@ function ModelsStep({ onPlugins }: { onPlugins: () => void }) {
 					: t("onboarding.models.none")}
 			</div>
 			<div className="rounded-lg border px-4">
-				{instances ? <ProvidersSection /> : <AccountsSection onPlugins={onPlugins} />}
+				<ProvidersSection />
 			</div>
 		</div>
 	);

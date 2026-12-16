@@ -3202,6 +3202,8 @@ export interface Methods {
 	"providers.add": { params: { type: string; provider: ProviderChange }; result: { id: string } };
 	"providers.update": { params: { id: string; provider: ProviderChange }; result: Record<string, never> };
 	"providers.setEnabled": { params: { id: string; enabled: boolean }; result: Record<string, never> };
+	/** The models of a provider's type, to choose which of them it offers (`ProviderChange.hidden`). Empty for generic types. */
+	"providers.catalog": { params: { id: string }; result: { models: { id: string; name: string }[] } };
 	/** What `providers.remove` would clear, for the question before it. */
 	"providers.references": { params: { id: string }; result: { settings: string[] } };
 	/**

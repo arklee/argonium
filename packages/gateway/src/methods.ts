@@ -376,6 +376,13 @@ export function createHandler(options: {
 		},
 		"providers.update": ({ id, provider }) => changeProviders(() => engine.models.update(id, provider)),
 		"providers.setEnabled": ({ id, enabled }) => changeProviders(() => engine.models.setEnabled(id, enabled)),
+		"providers.catalog": ({ id }) => {
+			try {
+				return { models: engine.models.catalog(id) };
+			} catch (error) {
+				throw new RequestError("not_found", error instanceof Error ? error.message : String(error));
+			}
+		},
 		"providers.references": ({ id }) => ({ settings: settingsNaming(id).map((entry) => entry.label) }),
 		"providers.remove": async ({ id }) => {
 			const naming = settingsNaming(id);

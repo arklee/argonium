@@ -84,6 +84,8 @@ export interface ModelSetup {
 	remove(id: string): Promise<void>;
 	/** The type a provider is of. */
 	typeOf(id: string): string | undefined;
+	/** The models of a provider's type; none for a generic one. */
+	catalog(id: string): { id: string; name: string }[];
 	/** What an OpenAI-compatible endpoint lists; with no key given, the saved provider's is used. */
 	discover(baseUrl: string, apiKey?: string, providerId?: string): Promise<{ id: string }[]>;
 	/** Work out again which models are offered; call after a sign-in or sign-out. */
@@ -499,6 +501,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		},
 		has: (choice) => offered.some((model) => model.provider === choice.provider && model.id === choice.modelId),
 		typeOf: (id) => state.providers[id]?.type,
+		catalog: (id) =>
+			(builtin.get(known(id).type)?.getModels() ?? []).map((model) => ({ id: model.id, name: model.name })),
 		types() {
 			const generic = Object.entries(GENERIC).map(
 				([id, type]): ProviderTypeInfo => ({
@@ -556,7 +560,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 									...(check?.source ? { label: check.source } : {}),
 								}
 							: {
-									configured: Boolean(resolveKey(provider.apiKey)),
+									// A server that wants no key can always be asked; a key that is named and not there cannot be sent.
+									configured: !provider.apiKey || Boolean(resolveKey(provider.apiKey)),
 									source: fromEnvironment ? "environment" : "stored",
 									...(fromEnvironment ? { label: provider.apiKey!.slice(1) } : {}),
 								},
