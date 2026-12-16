@@ -75,8 +75,9 @@ const DAY = 24 * 60 * 60 * 1000;
 const SUBAGENT = "Agent";
 const SUBAGENT_RESULT = "get_subagent_result";
 const STOP_SUBAGENT = "stop_subagent";
+const STEER_SUBAGENT = "steer_subagent";
 /** A subagent does its task and reports: these are for the agent the user talks to. */
-const SUBAGENT_TOOLS = new Set([SUBAGENT, SUBAGENT_RESULT, STOP_SUBAGENT]);
+const SUBAGENT_TOOLS = new Set([SUBAGENT, SUBAGENT_RESULT, STOP_SUBAGENT, STEER_SUBAGENT]);
 
 export interface SessionRecord {
 	conversationId: number | string;
@@ -193,6 +194,8 @@ export interface Engine {
 	sandbox: Sandbox;
 	subagents: Subagents;
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
+	/** Give the model the reports that waited, and let it go on. Returns how many there were. */
+	deliverSubagents(sessionId: string): Promise<number>;
 }
 
 const FILE_TOOL_NAMES = new Set(["read", "edit", "write"]);
@@ -248,7 +251,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						...startingAgent((model as ModelChoice | undefined) ?? models.model, index[sessionId]!.cwd),
 						extensions: { add: [subagentRules[String(readOnly)]!] },
 						// It does its task and reports: no questions to the user, no plans, no subagents of its own.
-						modelTools: { remove: [askTool, exitPlanModeTool, agentTool, subagentResultTool, stopSubagentTool] },
+						modelTools: {
+							remove: [askTool, exitPlanModeTool, agentTool, subagentResultTool, steerSubagentTool, stopSubagentTool],
+						},
 					},
 				},
 				context,
@@ -320,7 +325,6 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
 			if (!index[sessionId]) throw new Error("This conversation belongs to no session.");
-			const background = args.run_in_background !== false;
 			const parent = (await api.agent(ctx)) as { model?: ModelChoice };
 			let record: StoredSubagent;
 			try {
@@ -331,17 +335,21 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					...(args.description ? { description: args.description } : {}),
 					...(args.name ? { name: args.name } : {}),
 					toolCallId: api.callId,
-					background,
+					background: args.run_in_background !== false,
 					model: parent.model,
 				});
 			} catch (error) {
 				return textResult(error instanceof Error ? error.message : String(error), true);
 			}
-			if (background)
-				return textResult(
-					`Started ${record.handle} (id ${record.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.`,
+			const started = (now: StoredSubagent) =>
+				textResult(
+					`Started ${now.handle} (id ${now.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.`,
 				);
+			// The record, not the argument: the user may have moved it to the background before a restart.
+			if (record.mode === "background") return started(record);
 			await subagents.settled(sessionId, record.id, ctx.abortSignal);
+			const now = subagents.find(sessionId, record.id) ?? record;
+			if (!ctx.abortSignal?.aborted && now.status === "running" && now.mode === "background") return started(now);
 			if (ctx.abortSignal?.aborted) {
 				// The user stopped the reply that was waiting on it: it goes too.
 				await subagents.stop(sessionId, record.id, "model");
@@ -366,6 +374,29 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				await subagents.settled(sessionId, record.id, ctx.abortSignal);
 			}
 			return textResult(describeSubagent(subagents.find(sessionId, record.id) ?? record));
+		},
+	});
+	const steerSubagentTool = defineTool({
+		name: STEER_SUBAGENT,
+		callers: ["model"],
+		description:
+			"Send a message to a subagent. A running one reads it after its current tool call and adjusts; one that has finished starts again with it in the same conversation, remembering what it did, and you are told when it finishes.",
+		parameters: obj({
+			agent_id: str({ minLength: 1, description: "Its id or name." }),
+			message: str({ minLength: 1 }),
+		}),
+		async execute(args, api) {
+			const sessionId = sessionOfConversation(api.conversationId);
+			try {
+				const how = await subagents.steer(sessionId, args.agent_id, args.message, api.callId);
+				return textResult(
+					how === "steered"
+						? "Sent. It reads the message after its current tool call."
+						: "It has started again with your message, in the background. You will be told when it finishes.",
+				);
+			} catch (error) {
+				return textResult(error instanceof Error ? error.message : String(error), true);
+			}
 		},
 	});
 	const stopSubagentTool = defineTool({
@@ -520,7 +551,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;
 			}),
 		],
-		tools: [askTool, exitPlanModeTool, agentTool, subagentResultTool, stopSubagentTool],
+		tools: [askTool, exitPlanModeTool, agentTool, subagentResultTool, steerSubagentTool, stopSubagentTool],
 	});
 
 	const registry = createRegistry();
@@ -707,6 +738,16 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		sandbox,
 		subagents,
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
+		async deliverSubagents(sessionId) {
+			const held = await subagents.takeHeld(sessionId);
+			if (held.length > 0)
+				await tellSession(
+					sessionId,
+					`[the user asked you to go on with the subagent reports above: ${held.map((record) => record.handle).join(", ")}]`,
+					true,
+				);
+			return held.length;
+		},
 		start: () => {
 			harness.resume();
 			subagents.resume();

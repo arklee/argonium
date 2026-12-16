@@ -311,6 +311,8 @@ export class SessionRegistry {
 			await this.engine.updateSession(id, (record) => {
 				delete record.jobsQuiet;
 			});
+		// The reports that waited are in the transcript: with this message the model reads them.
+		await this.engine.subagents.takeHeld(id);
 		const content =
 			images.length === 0
 				? text
@@ -504,6 +506,26 @@ export class SessionRegistry {
 			record.jobsQuiet = true;
 		});
 		await session.conversation.abort(context);
+	}
+
+	async steerSubagent(id: string, target: string, text: string, clientMessageId: string) {
+		await this.open(id);
+		return this.engine.subagents.steer(id, target, text, clientMessageId);
+	}
+
+	async backgroundSubagents(id: string, target?: string) {
+		await this.open(id);
+		return this.engine.subagents.background(id, target);
+	}
+
+	/** Reports that waited for the user's next message: hand them to the model now. Not while it is replying. */
+	async deliverSubagents(id: string) {
+		const session = await this.open(id);
+		if (session.running) throw new RequestError("conflict", "The session is still working.");
+		await this.engine.updateSession(id, (record) => {
+			delete record.jobsQuiet;
+		});
+		return this.engine.deliverSubagents(id);
 	}
 
 	/** Stop a subagent from a client, or all of the session's. The model is told with the next message, not woken. */

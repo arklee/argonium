@@ -795,6 +795,56 @@ async function main() {
 			h.state.subagents?.find((record) => record.handle === "reader")?.delivery === "read",
 		short(`${subagentNotices().at(-1)?.title}`),
 	);
+	// Said to while it works, and given more to do once it has finished: the same conversation both times.
+	const recordOf = (handle: string) => h.state.subagents?.find((record) => record.handle === handle);
+	const noticesOf = (handle: string) => subagentNotices().filter((item) => item.title.includes(`[subagent ${handle} `));
+	await h.prompt(call("Agent", { prompt: "!sleep 3; echo first-part", name: "worker" }), "h-20");
+	await h.until("worker started", () => /Started worker/.test(lastTool()?.output ?? "") && h.idle());
+	const steered = await h.client.request("subagents.steer", {
+		sessionId: hid,
+		target: "worker",
+		text: "!echo steered-part",
+		clientMessageId: "steer-1",
+	});
+	await h.until("worker's first notice", () => noticesOf("worker").length === 1 && h.idle(), 30_000);
+	const firstRound = noticesOf("worker")[0]!;
+	await h.prompt(call("steer_subagent", { agent_id: "worker", message: "!echo second-round" }), "h-21");
+	await h.until("worker's second notice", () => noticesOf("worker").length === 2 && h.idle(), 30_000);
+	check(
+		"子代理：运行中可以插话，结束后可以在同一个对话里续跑",
+		steered.disposition === "steered" &&
+			(firstRound.text ?? "").includes("steered-part") &&
+			(noticesOf("worker")[1]!.text ?? "").includes("second-round") &&
+			recordOf("worker")?.round === 2 &&
+			recordOf("worker")?.status === "completed",
+		short(`${firstRound.text} | ${noticesOf("worker")[1]?.text}`),
+	);
+
+	// A foreground one the user does not want to wait for goes on in the background.
+	await h.prompt(call("Agent", { prompt: "!sleep 3; echo moved-on", name: "mover", run_in_background: false }), "h-22");
+	await h.until("mover running", () => recordOf("mover")?.status === "running");
+	const { moved } = await h.client.request("subagents.background", { sessionId: hid, target: "mover" });
+	await h.until("call returned", () => /Started mover/.test(lastTool()?.output ?? "") && h.idle());
+	await h.until("mover's notice", () => noticesOf("mover").length === 1 && h.idle(), 30_000);
+	// Reports that arrive after the user stopped the reply wait; the user can hand them over.
+	await h.prompt(call("Agent", { prompt: "!sleep 2; echo held-back", name: "late" }), "h-23");
+	await h.until("late started", () => /Started late/.test(lastTool()?.output ?? "") && h.idle());
+	await h.client.request("sessions.abort", { sessionId: hid });
+	await h.until("late's note", () => noticesOf("late").length === 1, 30_000);
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	const heldRecord = recordOf("late")?.delivery;
+	const quietAnswers = answersBefore();
+	const { delivered } = await h.client.request("subagents.deliver", { sessionId: hid });
+	await h.until("answer after deliver", () => answersBefore() === quietAnswers + 1 && h.idle());
+	check(
+		"子代理：前台的可以转到后台；用户停止后到达的报告先留着，可以手动交给模型",
+		moved === 1 &&
+			(noticesOf("mover")[0]!.text ?? "").includes("moved-on") &&
+			heldRecord === "held" &&
+			delivered === 1 &&
+			recordOf("late")?.delivery === "delivered",
+		short(`${noticesOf("mover")[0]?.text} | ${heldRecord}`),
+	);
 	done = answersBefore();
 
 	// ---- background jobs ----

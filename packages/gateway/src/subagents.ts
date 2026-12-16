@@ -39,6 +39,8 @@ export interface StoredSubagent extends SubagentRecord {
 	conversationId: number | string;
 	/** The last round's whole report. */
 	result?: string;
+	/** What a later round was started with; the first round's is `prompt`. */
+	roundPrompt?: string;
 }
 
 interface Conversation {
@@ -146,15 +148,21 @@ export function createSubagents(host: SubagentHost) {
 			const submission = await conversation.submit(
 				{
 					type: "input",
-					content: started.prompt,
+					content: started.round > 1 ? (started.roundPrompt ?? started.prompt) : started.prompt,
 					requestId: `subagent:${id}:${started.round}`,
 				},
 				host.context,
 			);
 			await submission.wait(host.context);
-			const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
-			const view = watch.value as DurableView;
-			await watch.stop();
+			// Something said to it while it worked is answered in the same run: the round ends when it is idle.
+			let view: DurableView;
+			for (;;) {
+				const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
+				view = watch.value as DurableView;
+				await watch.stop();
+				if ((view.docs["pi.live"] as { run?: unknown } | undefined)?.run === undefined) break;
+				await new Promise((resolve) => setTimeout(resolve, 300));
+			}
 			const last = view.entries.findLast((entry) => entry.kind === "pi.assistant")?.model?.at(-1);
 			const report = textOf(last?.content).trim();
 			const stopped = stopping.delete(key) || last?.stopReason === "aborted";
@@ -295,6 +303,65 @@ export function createSubagents(host: SubagentHost) {
 			return stopped;
 		},
 
+		/**
+		 * Say something to one: a running one takes it after its current tool; one that has ended starts another
+		 * round with it, in the same conversation, so it remembers what it did.
+		 */
+		async steer(sessionId: string, target: string, text: string, requestId: string): Promise<"steered" | "resumed"> {
+			const record = find(sessionId, target);
+			if (!record) throw new Error(`No subagent ${target} in this session.`);
+			if (record.status === "running") {
+				const conversation = await host.conversation(record.conversationId);
+				if (!conversation) throw new Error("its conversation is gone");
+				await conversation.submit(
+					{ type: "input", content: text, whenBusy: "steer", requestId: `subagent:${record.id}:steer:${requestId}` },
+					host.context,
+				);
+				return "steered";
+			}
+			const running = host.stored(sessionId).filter((other) => other.status === "running").length;
+			if (running >= MAX_RUNNING)
+				throw new Error(`${running} subagents are already running, which is the limit. Wait for one to finish.`);
+			const { endedAt: _e, error: _x, delivery: _d, ...kept } = record;
+			await write(sessionId, {
+				...kept,
+				status: "running",
+				mode: "background",
+				round: record.round + 1,
+				roundPrompt: text,
+				startedAt: Date.now(),
+			});
+			void follow(sessionId, record.id);
+			return "resumed";
+		},
+
+		/** Stop waiting for foreground ones: they go on in the background, and report like any other. */
+		async background(sessionId: string, target?: string): Promise<number> {
+			const targets = target === undefined ? host.stored(sessionId) : [find(sessionId, target)];
+			let moved = 0;
+			for (const record of targets) {
+				if (record?.status !== "running" || record.mode !== "foreground") continue;
+				await write(sessionId, { ...record, mode: "background" });
+				for (const waiter of [...(waiters.get(`${sessionId}:${record.id}`) ?? [])]) waiter();
+				moved++;
+			}
+			return moved;
+		},
+
+		/** Reports that waited because the user had stopped the reply: marked as given. Returns their subagents. */
+		async takeHeld(sessionId: string): Promise<StoredSubagent[]> {
+			const held = host.stored(sessionId).filter((record) => record.delivery === "held");
+			if (held.length === 0) return [];
+			await host.store(
+				sessionId,
+				host
+					.stored(sessionId)
+					.map((record) => (record.delivery === "held" ? { ...record, delivery: "delivered" } : record)),
+			);
+			host.changed(sessionId);
+			return held;
+		},
+
 		list(sessionId: string): SubagentRecord[] {
 			return host.stored(sessionId).map((record) => publicOf(record, host.waitingApproval(record.conversationId)));
 		},
@@ -351,7 +418,7 @@ export const agentToolDescription = () =>
 		"- `run_in_background` defaults to true: the call returns at once and you are told when the subagent finishes. Go on with other work meanwhile. Do not poll, sleep, or call get_subagent_result in a loop, and never guess or make up a result that has not arrived. When nothing is left but waiting, end your turn.",
 		"- Set `run_in_background` to false only when your very next step depends on the result; the call then waits for the subagent.",
 		"- Subagents that change files at the same time must not touch the same files. Say in each prompt which files are its own.",
-		"- stop_subagent ends one whose work is no longer needed.",
+		"- steer_subagent corrects a running subagent, or gives a finished one more to do in the same conversation (it remembers what it did). stop_subagent ends one whose work is no longer needed.",
 		"",
 		"Writing the prompt:",
 		"- The subagent sees nothing of this conversation. Give it everything: the goal, the paths that matter, the constraints, what done looks like, and what to report.",

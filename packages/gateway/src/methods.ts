@@ -166,6 +166,13 @@ export function createHandler(options: {
 			await registry.abort(sessionId);
 			return empty;
 		},
+		"subagents.steer": async ({ sessionId, target, text, clientMessageId }) => ({
+			disposition: await registry.steerSubagent(sessionId, target, text, clientMessageId),
+		}),
+		"subagents.background": async ({ sessionId, target }) => ({
+			moved: await registry.backgroundSubagents(sessionId, target),
+		}),
+		"subagents.deliver": async ({ sessionId }) => ({ delivered: await registry.deliverSubagents(sessionId) }),
 		"subagents.stop": async ({ sessionId, target }) => ({ stopped: await registry.stopSubagents(sessionId, target) }),
 		"sessions.stopProcess": async ({ sessionId, processId }) => {
 			await registry.stopProcess(sessionId, processId);
