@@ -65,12 +65,33 @@ export interface DurableMessage {
 	toolName?: string;
 	isError?: boolean;
 	durationMs?: number;
-	details?: { diff?: string };
+	details?: { diff?: string; calls?: NestedCall[] };
+}
+/** A call a script made, as its result lists it (`CodemodeToolDetails`). */
+interface NestedCall {
+	id: number;
+	name: string;
+	/** Compact JSON, cut for display. */
+	args: string;
+	status: "running" | "ok" | "error" | "cancelled";
+	durationMs?: number;
+	error?: string;
 }
 interface LiveDoc {
 	run?: { taskId: number | string };
 	generation?: { message?: DurableMessage; retry?: { from: number; at: number; error: string } };
 	tools?: { callId: string; name: string; status: string; output?: string; taskId?: number | string }[];
+	/** Calls made by running tool calls (a script's), parents before children. */
+	nestedTools?: {
+		callId: string;
+		parentCallId: string;
+		taskId?: number | string;
+		name: string;
+		status: string;
+		output?: string;
+		arguments?: unknown;
+		summary?: { isError?: boolean; error?: string };
+	}[];
 	compactions?: unknown[];
 	compactionFailure?: { error?: string };
 	runFailure?: { reason: string; detail?: string };
@@ -209,6 +230,27 @@ export function projectSession(
 				...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
 				...(diffs && !message.isError ? { diffs } : {}),
 			};
+			// What a script did is kept as a list on its result: the calls, not their output.
+			for (const call of message.details?.calls ?? []) {
+				const id = `${message.toolCallId}/c${call.id}`;
+				let args: unknown;
+				try {
+					args = JSON.parse(call.args);
+				} catch {
+					// Cut for display: no longer JSON.
+				}
+				const display = args === undefined ? undefined : toolDisplay(call.name, args);
+				tools[id] = {
+					toolCallId: id,
+					parentToolCallId: message.toolCallId,
+					name: call.name,
+					args: args ?? call.args,
+					status: call.status === "ok" ? "done" : "error",
+					...(call.error ? { output: call.error } : {}),
+					...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
+					...(display ? { display } : {}),
+				};
+			}
 		} else if (entry.kind === JOB_ENTRY) {
 			const [title = "", ...rest] = textOf(message.content).split("\n");
 			items.push({
@@ -249,6 +291,24 @@ export function projectSession(
 			status: slot.status === "running" ? "running" : "pending",
 			...(slot.output === undefined ? {} : { output: slot.output }),
 			...(meta.previewOf(slot.callId) ? { diffs: meta.previewOf(slot.callId) } : {}),
+		};
+	}
+
+	for (const slot of live.nestedTools ?? []) {
+		// Only under a call that is still running; a finished script's calls come from its result.
+		const parent = tools[slot.parentCallId];
+		if (!parent || parent.status === "done" || parent.status === "error") continue;
+		const display = toolDisplay(slot.name, slot.arguments);
+		const ended = slot.status === "done";
+		tools[slot.callId] = {
+			toolCallId: slot.callId,
+			parentToolCallId: slot.parentCallId,
+			name: slot.name,
+			args: slot.arguments,
+			status: ended ? (slot.summary?.isError ? "error" : "done") : slot.status === "running" ? "running" : "pending",
+			...(slot.output === undefined ? {} : { output: slot.output }),
+			...(ended && slot.summary?.error ? { output: slot.summary.error } : {}),
+			...(display ? { display } : {}),
 		};
 	}
 
@@ -344,7 +404,8 @@ export function approvalInteraction(approval: PendingApproval): Interaction {
 export function sleepingTaskIds(view: DurableView): Set<string> {
 	const live = (view.docs["pi.live"] ?? {}) as LiveDoc;
 	const ids = new Set<string>();
-	for (const slot of live.tools ?? [])
+	// A script's calls park like any other.
+	for (const slot of [...(live.tools ?? []), ...(live.nestedTools ?? [])])
 		if (slot.status === "sleeping" && slot.taskId !== undefined) ids.add(String(slot.taskId));
 	return ids;
 }
@@ -372,7 +433,14 @@ export function toolDisplay(name: string, args: unknown): ToolDisplay | undefine
 	const input = (args ?? {}) as Record<string, unknown>;
 	const path = typeof input.path === "string" ? input.path : undefined;
 	if (name === "bash" && typeof input.command === "string")
-		return { kind: "shell", title: "bash", command: input.command };
+		return {
+			kind: "shell",
+			title: "bash",
+			command: input.command,
+			...(input.run_in_background === true ? { background: true } : {}),
+		};
+	if (name === "codemode" && typeof input.code === "string")
+		return { kind: "script", title: "script", language: "javascript", source: input.code };
 	if (name === "read" && path) return { kind: "file_read", title: "read", path };
 	if (name === "write" && path) return { kind: "file_change", title: "write", files: [{ path, op: "add" }] };
 	if (name === "edit" && path) return { kind: "file_change", title: "edit", files: [{ path, op: "update" }] };

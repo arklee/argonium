@@ -780,6 +780,93 @@ async function main() {
 		`${jobNotices().length} notices`,
 	);
 
+	// ---- scripts (code mode) ----
+	const scriptOutput = (marker: string) => toolOutputs().findLast((output) => output.includes(marker));
+	const nestedUnder = (parent: string) =>
+		Object.values(h.state.tools).filter((tool) => tool.parentToolCallId === parent);
+	const scriptCall = (marker: string) =>
+		Object.values(h.state.tools).findLast((tool) => tool.name === "codemode" && (tool.output ?? "").includes(marker));
+	await h.until("idle", () => h.idle());
+	await h.prompt(call("codemode", { code: 'return "off-" + "marker";' }), "h-cm-0");
+	await h.until("scriptRefused", () => h.idle() && Object.values(h.state.tools).at(-1)?.name === "codemode");
+	const scriptRefused = Object.values(h.state.tools).at(-1)!;
+	await h.client.request("settings.update", { argon: { codemode: true } });
+	await h.prompt(
+		call("codemode", {
+			code: [
+				'const a = await tools.bash({ command: "echo one" });',
+				'const b = await tools.bash({ command: "exit 3" });',
+				'await tools.write({ path: "from-script.txt", content: "written by a script" });',
+				'return "cm1:" + a.output.split("\\n")[0] + "|" + b.exitCode;',
+			].join("\n"),
+		}),
+		"h-cm-1",
+	);
+	await h.until("script result", () => scriptOutput("cm1:") !== undefined && h.idle(), 30_000);
+	const ran = scriptCall("cm1:")!;
+	check(
+		"脚本：默认关闭；开启后脚本调用工具，命令失败时拿到退出码，嵌套调用可见",
+		scriptRefused.status === "error" &&
+			!(scriptRefused.output ?? "").includes("off-marker") &&
+			(ran.output ?? "").includes("cm1:one|3") &&
+			existsSync(join(home, "from-script.txt")) &&
+			nestedUnder(ran.toolCallId)
+				.map((tool) => tool.name)
+				.join(",") === "bash,bash,write",
+		short(`${scriptRefused.output} | ${ran.output} | ${nestedUnder(ran.toolCallId).length} nested`),
+	);
+
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "workspace-write" });
+	await h.prompt(
+		call("codemode", {
+			code: [
+				'const listed = await tools.bash({ command: "ls from-script.txt" });',
+				'const made = await tools.bash({ command: "touch asked-first.txt" });',
+				'return "cm2:" + listed.output.split("\\n")[0] + "|" + made.exitCode;',
+			].join("\n"),
+		}),
+		"h-cm-2",
+	);
+	await h.until("nested approval", () => h.state.pendingInteractions.length === 1);
+	const nestedAsk = h.state.pendingInteractions[0]!;
+	const beforeAnswer = existsSync(join(home, "asked-first.txt"));
+	await h.respond("allow");
+	await h.until("script after approval", () => scriptOutput("cm2:") !== undefined && h.idle(), 30_000);
+	check(
+		"脚本没有自己的权限：它的每次调用照常过审批，批准后脚本继续",
+		nestedAsk.kind === "tool_approval" &&
+			nestedAsk.toolName === "bash" &&
+			!beforeAnswer &&
+			existsSync(join(home, "asked-first.txt")) &&
+			(scriptOutput("cm2:") ?? "").includes("cm2:from-script.txt|0"),
+		short(scriptOutput("cm2:") ?? ""),
+	);
+
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
+	const noticesBefore = jobNotices().length;
+	await h.prompt(
+		call("codemode", {
+			code: [
+				'const job = await tools.bash({ command: "sleep 1; echo from-script-job", run_in_background: true });',
+				'return "cm3:" + job.background + ":" + job.jobId;',
+			].join("\n"),
+		}),
+		"h-cm-3",
+	);
+	await h.until("script returned", () => scriptOutput("cm3:true:") !== undefined);
+	const scriptJob = /cm3:true:(\w+)/.exec(scriptOutput("cm3:true:")!)![1]!;
+	await h.until(
+		"script job's end",
+		() => jobNotices().some((notice) => notice.title.includes(scriptJob)) && h.idle(),
+		20_000,
+	);
+	check(
+		"脚本启动的后台任务归会话所有：脚本结束后任务继续，结束时照常通知",
+		jobNotices().length === noticesBefore + 1 && (jobNotices().at(-1)!.text ?? "").includes("from-script-job"),
+		short(`${jobNotices().at(-1)!.title}`),
+	);
+	await h.client.request("settings.update", { argon: { codemode: false } });
+
 	const tools = await h.client.request("tools.status", {});
 	check(
 		"搜索工具状态可查询",

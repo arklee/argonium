@@ -25,15 +25,7 @@ export type Dispose = () => void;
 export type Text = (key: string, values?: Record<string, string | number>) => string;
 export type Label = string | ((t: Text) => string);
 export type GuiErrorCode =
-	| "invalid"
-	| "conflict"
-	| "unavailable"
-	| "forbidden"
-	| "offline"
-	| "syncing"
-	| "stale"
-	| "unknown_outcome"
-	| "failed";
+	"invalid" | "conflict" | "unavailable" | "forbidden" | "offline" | "syncing" | "stale" | "unknown_outcome" | "failed";
 
 export interface ExtensionPort {
 	useState(): unknown;
@@ -145,8 +137,7 @@ export interface PetSkinFrame {
  * SVG is shown through <img>, so it cannot run script.
  */
 export type PetSkinAnimation =
-	| string
-	| { sheet: string; frames: readonly PetSkinFrame[]; direction?: "forward" | "reverse" | "pingpong" };
+	string | { sheet: string; frames: readonly PetSkinFrame[]; direction?: "forward" | "reverse" | "pingpong" };
 /** A skin as the host passes it on: validated, title resolved, images as data URLs. */
 export interface PetSkinInfo {
 	readonly id: string;

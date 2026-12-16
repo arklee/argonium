@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	AgentDoc,
 	type Conversation,
@@ -22,6 +23,7 @@ import {
 	section,
 	ToolTask,
 } from "@earendil-works/pi-durable";
+import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
@@ -212,6 +214,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 	const subagentTool = defineTool({
 		name: SUBAGENT,
+		callers: ["model"],
 		description: [
 			"Hand a self-contained task to a subagent and wait for its report. The subagent starts with no knowledge of this conversation: put everything it needs in `task` (goal, paths, what to report back).",
 			'`agent`: "explore" only reads (searching and reading code, answering questions about it); "general" can also change files and run commands, under the same permissions as you.',
@@ -355,8 +358,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						return park({ plan: { plan, planPath, ...(typeof title === "string" && title ? { title } : {}) } });
 					}
 
-					// Starting a subagent changes nothing by itself; what it does is asked about call by call.
-					if (call.name === SUBAGENT) return undefined;
+					// Starting a subagent changes nothing by itself; what it does is asked about call by call. A script likewise:
+					// each call it makes comes through here on its own.
+					if (call.name === SUBAGENT || call.name === CODEMODE_TOOL_NAME) return undefined;
 
 					if (index[sessionId]?.planMode && state === undefined) {
 						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
@@ -453,6 +457,26 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		}),
 	);
 	registry.install(Approvals);
+
+	// Scripts that call the tools above (docs/harness-execution-design.md). They have no authority of their own: a
+	// script is JavaScript in a QuickJS VM with no files, network or processes, and every tool call it makes is a call
+	// like any other, through the gate above and, for commands, the sandbox. Off unless turned on in Settings; a change
+	// applies to the next request.
+	const scriptVm = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
+	const codemode = createCodemodeExtension({ sandbox: scriptVm, models: false });
+	let installed = false;
+	const syncCodemode = () => {
+		const wanted = settings.argon.codemode === true;
+		if (wanted && !installed) registry.install(codemode);
+		if (!wanted && installed) registry.uninstall(codemode);
+		installed = wanted;
+	};
+	syncCodemode();
+	const updateSettings = settings.update.bind(settings);
+	settings.update = (change) => {
+		updateSettings(change);
+		syncCodemode();
+	};
 
 	const harness = await Harness.open(
 		await openNodeSqliteStorage(join(config.home, "argonium.sqlite")),
@@ -761,6 +785,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 		close: async () => {
 			jobs.dispose();
+			// A script cut off here is not ended: it goes on from its journal when the gateway is back.
+			await scriptVm.close();
 			await harness.close(context);
 		},
 	};

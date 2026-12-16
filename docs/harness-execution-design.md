@@ -4,7 +4,18 @@
 （`~/Code/codex`，2026-12-09）、DeepSeek Harness 源码与文档（`~/Code/deepseek-harness`，v0.3.0-rc）、
 Pi Durable 1.10.0 的接口。
 
-状态（2026-12-16）：第 1–3 步的网关部分已实现，代码在 `packages/gateway/src/exec/`。
+状态（2026-12-16）：第 1–4 步的网关部分已实现，代码在 `packages/gateway/src/exec/` 与 `engine.ts`。
+
+- 已有：策略解析器；任务管理器；`bash` 转后台与 `job_output`/`job_kill`/`job_list`；结束通知；重启对账；
+  沙箱后端（macOS Seatbelt 已实测，Linux bubblewrap 只测了参数生成、未在 Linux 上实跑）；模型用
+  `unsandboxed` + `justification` 申请出沙箱，用户审批；文件工具按同一策略拒绝读取受保护路径；
+  codemode（库自带 QuickJS，设置 `argon.codemode` 开启，默认关）：脚本的每次工具调用照常过审批与沙箱，
+  `tools.bash()` 返回 `{ output, exitCode, jobId, background }`，脚本启动的后台任务归会话；`ask`、
+  `exit_plan_mode`、`subagent` 只能由模型直接调用。
+- 与设计的出入：没有可用沙箱时（Linux 未装 bwrap、Windows、`ARGONIUM_SANDBOX=off`）不拒绝执行，而是退回
+  “执行前询问”；只有沙箱在启动某条命令时失败，才让那条命令失败。
+- 已知未解：脚本自己设了 `timeout_ms` 时，等待审批的时间也算在内，等久了脚本会超时失败。
+- 未做：网络隔离；Windows 沙箱；界面进程条。
 
 - 已有：策略解析器；任务管理器；`bash` 转后台与 `job_output`/`job_kill`/`job_list`；结束通知；重启对账；
   沙箱后端（macOS Seatbelt 已实测，Linux bubblewrap 只测了参数生成、未在 Linux 上实跑）；模型用

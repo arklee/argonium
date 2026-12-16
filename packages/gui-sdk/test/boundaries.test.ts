@@ -24,7 +24,8 @@ function allowed(from: string, spec: string) {
 	if (!local) {
 		if (spec === "react") return true;
 		return (
-			workspace === "gui-plugins" && ["@argonium/gui-sdk", "@argonium/gui-sdk/builtin", "lucide-react", "cn"].includes(spec)
+			workspace === "gui-plugins" &&
+			["@argonium/gui-sdk", "@argonium/gui-sdk/builtin", "lucide-react", "cn"].includes(spec)
 		);
 	}
 	if (!dest.startsWith(`${workspace}/src/`)) return false;

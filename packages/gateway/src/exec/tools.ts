@@ -6,7 +6,7 @@
  */
 
 import { defineTool } from "@earendil-works/pi-durable";
-import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { JobEnd, JobInfo, JobManager, JobRead } from "./jobs.ts";
 import type { ExecPolicy } from "./policy.ts";
 import { sandboxVerdict } from "./sandbox.ts";
@@ -22,6 +22,16 @@ const MAX_WAIT_SECONDS = 600;
 /** What one result carries; the rest stays in the job's log file. */
 const RESULT_BYTES = 30 * 1024;
 const RESULT_LINES = 2000;
+
+const BASH_RESULT = obj(
+	{
+		output: str({ description: "Combined stdout and stderr so far: its end, as the model sees it" }),
+		exitCode: opt(num({ description: "Absent while the command is still running, or when it was stopped" })),
+		jobId: str({ description: "For job_output and job_kill" }),
+		background: bool({ description: "The command is still running as a background job" }),
+	},
+	{ open: true },
+);
 
 const SANDBOX_NOTE =
 	"Commands run in a sandbox: they can change files only in the working directory, temporary folders and package caches, and cannot read the user's keys. When a command needs more (git push over SSH, installing something system-wide, writing elsewhere), run it again with `unsandboxed: true` and a `justification`; the user is asked. Do not use it for commands that work inside the sandbox.";
@@ -92,6 +102,8 @@ export function createShellTools(host: ShellHost) {
 	const bash = defineTool({
 		name: "bash",
 		outputLimits: { retain: "tail" },
+		// What a script gets from `tools.bash()`: a value also for a failed command, so it can look at the exit code.
+		structuredOutputSchema: BASH_RESULT,
 		description: [
 			"Run a bash command in the working directory and return its combined stdout and stderr, then `[exit code: N]`.",
 			`A command still running after \`timeout\` seconds (default ${DEFAULT_WAIT_SECONDS}) is not stopped: it becomes a background job, and you are told when it ends. Set \`run_in_background\` for dev servers, watchers and other commands that do not end by themselves, or to keep working during a long build or test run; do not use \`&\` or \`nohup\` for that.`,
@@ -161,6 +173,12 @@ export function createShellTools(host: ShellHost) {
 					return {
 						isError: now.end.kind !== "exited" || exitCode !== 0,
 						details: { jobId: job.id, background: false, exitCode },
+						structuredOutput: {
+							output: api.retainedOutput().text,
+							...(exitCode === null ? {} : { exitCode }),
+							jobId: job.id,
+							background: false,
+						},
 					};
 				}
 				host.jobs.markBackground(job.id);
@@ -170,7 +188,10 @@ export function createShellTools(host: ShellHost) {
 						: `[still running after ${seconds(now)}s; moved to background job ${job.id}]`,
 				);
 				say(`You will be told when it ends. ${JOB_OUTPUT} reads its new output, ${JOB_KILL} stops it.`);
-				return { details: { jobId: job.id, background: true, exitCode: null } };
+				return {
+					details: { jobId: job.id, background: true, exitCode: null },
+					structuredOutput: { output: api.retainedOutput().text, jobId: job.id, background: true },
+				};
 			} finally {
 				stop();
 			}

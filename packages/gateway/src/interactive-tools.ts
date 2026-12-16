@@ -62,6 +62,8 @@ const placeholder = { output: [{ type: "text" as const, text: "(waiting for the 
 
 export const askTool = defineTool({
 	name: ASK,
+	// Asked by the model in its own words, not from inside a script.
+	callers: ["model"],
 	description: [
 		"Ask the user 1-3 focused questions and wait for their answers. Supports single choice, multiple choice, and free-form text; the UI adds an 'Other' option for choice questions and a cancel action.",
 		"Only ask when blocked by genuine product or architecture ambiguity, approaches with meaningful tradeoffs, or missing external information (credentials, environment details, a preference) that files and read-only checks cannot reveal.",
@@ -74,6 +76,7 @@ export const askTool = defineTool({
 
 export const exitPlanModeTool = defineTool({
 	name: EXIT_PLAN_MODE,
+	callers: ["model"],
 	description: "Submit the plan file for user approval before implementation. Only available in Plan Mode.",
 	parameters: obj({ title: opt(str({ description: "Short title of the plan." })) }),
 	execute: async () => placeholder,

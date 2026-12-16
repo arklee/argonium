@@ -2103,6 +2103,10 @@ export const en = {
 			anyBash: "bash (any command)",
 			ask: "Ask before running",
 			auto: "Run without asking",
+			scripts: "Scripts",
+			codemode: "Let the model write scripts",
+			codemodeDescription:
+				"The model gets a tool that runs a short script calling its other tools, which saves round trips on repetitive work. A script has no access of its own: each call it makes is approved and sandboxed like any other. Applies from the next message.",
 			commandMatching:
 				"A command rule matches the command itself and the command followed by arguments. Commands that chain, pipe, redirect or substitute always ask.",
 			defaultMode: "Default sandbox mode",

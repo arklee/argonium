@@ -72,7 +72,12 @@ function serveGateway(socket: WebSocket) {
 		}
 		if (!id) {
 			clearTimeout(registerTimer);
-			const valid = frame.t === "register" && typeof frame.id === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(frame.id) && typeof frame.secret === "string" && frame.secret.length >= 16;
+			const valid =
+				frame.t === "register" &&
+				typeof frame.id === "string" &&
+				/^[A-Za-z0-9_-]{8,64}$/.test(frame.id) &&
+				typeof frame.secret === "string" &&
+				frame.secret.length >= 16;
 			if (!valid || !claim(frame.id!, frame.secret!)) {
 				socket.send(JSON.stringify({ t: "error", message: "This gateway id is registered with another secret." }));
 				socket.close(4403, "refused");
@@ -143,7 +148,9 @@ const MIME: Record<string, string> = {
 const http = createServer((request, response) => {
 	const path = new URL(request.url ?? "/", "http://relay").pathname;
 	if (path === "/healthz") {
-		response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, relay: true, gateways: gateways.size }));
+		response
+			.writeHead(200, { "content-type": "application/json" })
+			.end(JSON.stringify({ ok: true, relay: true, gateways: gateways.size }));
 		return;
 	}
 	if (!WEB_ROOT) {
@@ -151,7 +158,10 @@ const http = createServer((request, response) => {
 		return;
 	}
 	const requested = normalize(join(WEB_ROOT, path));
-	const file = requested.startsWith(WEB_ROOT) && existsSync(requested) && statSync(requested).isFile() ? requested : join(WEB_ROOT, "index.html");
+	const file =
+		requested.startsWith(WEB_ROOT) && existsSync(requested) && statSync(requested).isFile()
+			? requested
+			: join(WEB_ROOT, "index.html");
 	response.writeHead(200, {
 		"content-type": MIME[extname(file)] ?? "application/octet-stream",
 		"cache-control": /\/assets\//.test(file) ? "public, max-age=31536000, immutable" : "no-store",
@@ -171,5 +181,7 @@ http.on("upgrade", (request, socket, head) => {
 	wss.handleUpgrade(request, socket, head, (ws) => (client ? serveClient(ws, client[1]!) : serveGateway(ws)));
 });
 
-http.listen(PORT, HOST, () => log(`argonium relay listening on ${HOST}:${PORT}${WEB_ROOT ? "  (serving the web client)" : ""}`));
+http.listen(PORT, HOST, () =>
+	log(`argonium relay listening on ${HOST}:${PORT}${WEB_ROOT ? "  (serving the web client)" : ""}`),
+);
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));

@@ -1183,6 +1183,16 @@ function PermissionsSection() {
 				</Group>
 			)}
 			<p className="mb-6 text-xs text-muted-foreground">{t("settings.permissions.commandMatching")}</p>
+			{!project && (
+				<Group title={t("settings.permissions.scripts")}>
+					<Row label={t("settings.permissions.codemode")} description={t("settings.permissions.codemodeDescription")}>
+						<Switch
+							checked={argon.codemode === true}
+							onCheckedChange={(checked) => void updateArgon({ codemode: checked })}
+						/>
+					</Row>
+				</Group>
+			)}
 			{networkIsolated && (
 				<Group title={project ? t("settings.permissions.projectHosts") : t("settings.permissions.allowedHosts")}>
 					<p className="pt-2 text-xs text-muted-foreground">{t("settings.permissions.allowedHostsDescription")}</p>

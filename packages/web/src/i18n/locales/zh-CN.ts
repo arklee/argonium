@@ -2050,6 +2050,10 @@ export const zhCN = {
 			anyBash: "bash（任何命令）",
 			ask: "运行前询问",
 			auto: "无需询问",
+			scripts: "脚本",
+			codemode: "允许模型编写脚本",
+			codemodeDescription:
+				"给模型一个工具，用一小段脚本批量调用其他工具，重复性工作可以少往返几轮。脚本自身没有任何权限：它的每次调用都照常审批、照常进沙箱。从下一条消息起生效。",
 			commandMatching: "命令规则匹配命令本身及其带参数的形式。涉及命令串联、管道、重定向或命令替换时，始终需要审批。",
 			defaultMode: "默认沙箱模式",
 			defaultModeDescription:

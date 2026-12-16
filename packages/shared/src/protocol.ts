@@ -1669,6 +1669,11 @@ export interface ArgonSettings {
 	permissions: { defaultMode: PermissionMode; rules: PermissionRule[] };
 	/** OS sandbox policy (decisions D15); used in "ask" mode where the sandbox is supported. */
 	sandbox: { allowedDomains: string[] };
+	/**
+	 * Offer the model `codemode`: a tool that runs a script of its own writing, which calls the other tools. The script
+	 * has no access of its own; its tool calls are approved and sandboxed like any other. Default false.
+	 */
+	codemode?: boolean;
 	/** Whether Argon's built-in preset system is enabled. Default true; when false, Argon leaves tools and prompt to pi / extensions (decisions D29). */
 	presetsEnabled?: boolean;
 	/**
