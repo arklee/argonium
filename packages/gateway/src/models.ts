@@ -276,6 +276,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 							id: provider.id,
 							name: provider.name,
 							origin: config && !environment ? "custom" : "builtin",
+							...(config && environment ? { fixed: true } : {}),
 							...(config ? { config: visible } : override ? { config: override } : {}),
 							auth: config
 								? {
@@ -339,7 +340,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			if (!(id in saved))
 				throw new Error(
 					id in configs()
-						? `${id} comes from the gateway's environment and cannot be removed here.`
+						? `${id} is set in the gateway's environment (OPENAI_API_KEY / OPENAI_BASE_URL in gateway.env): change it there and restart the gateway.`
 						: `No such provider: ${id}`,
 				);
 			const { [id]: _removed, ...rest } = saved;

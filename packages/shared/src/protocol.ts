@@ -971,6 +971,8 @@ export interface ProviderInfo {
 	name: string;
 	/** "plugin": a magpie community plugin provider. "custom": defined in models.json only. */
 	origin: "builtin" | "plugin" | "custom";
+	/** Its endpoint is set where the backend runs (its environment), so there is nothing here to remove or reset. */
+	fixed?: boolean;
 	/** What models.json sets for this provider (a custom provider, or overrides of a built-in one). */
 	config?: CustomProviderConfig;
 	/** Whether requests can authenticate, and from where (stored credential, env var, ...). */

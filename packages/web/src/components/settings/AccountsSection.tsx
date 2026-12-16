@@ -533,7 +533,7 @@ function SingleProviderRow({ provider, actions }: { provider: ProviderInfo; acti
 										{custom ? t("settings.accounts.editProvider") : t("settings.accounts.editEndpoint")}
 									</DropdownMenuItem>
 								)}
-								{hasEndpoint && (custom || provider.config) && (
+								{hasEndpoint && (custom || provider.config) && !provider.fixed && (
 									<DropdownMenuItem variant="destructive" onSelect={() => actions.remove(provider)}>
 										{custom ? t("settings.accounts.deleteProvider") : t("settings.accounts.resetEndpoint")}
 									</DropdownMenuItem>
@@ -606,7 +606,7 @@ function EndpointMenu({ provider, actions }: { provider: ProviderInfo; actions: 
 				<DropdownMenuItem onSelect={() => actions.edit(provider)}>
 					{custom ? t("settings.accounts.editProvider") : t("settings.accounts.editEndpoint")}
 				</DropdownMenuItem>
-				{(custom || provider.config) && (
+				{(custom || provider.config) && !provider.fixed && (
 					<DropdownMenuItem variant="destructive" onSelect={() => actions.remove(provider)}>
 						{custom ? t("settings.accounts.deleteProvider") : t("settings.accounts.resetEndpoint")}
 					</DropdownMenuItem>
