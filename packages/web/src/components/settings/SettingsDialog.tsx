@@ -49,6 +49,7 @@ import { OverlaySettingsGroup } from "@/components/settings/OverlaySettingsGroup
 import { PeopleSection } from "@/components/settings/PeopleSection";
 import { PluginsSection, usePluginUpdateCount } from "@/components/settings/PluginsSection";
 import { PresetsSection } from "@/components/settings/PresetsSection";
+import { ProvidersSection } from "@/components/settings/ProvidersSection";
 import { Choice, Group, Loading, Row, ScopeSwitch } from "@/components/settings/parts";
 import { ResourcesSection } from "@/components/settings/ResourcesSection";
 import { SearchToolsSection } from "@/components/settings/SearchToolsSection";
@@ -106,7 +107,7 @@ const FIXED_SECTIONS: {
 }[] = [
 	{ id: "general", order: 10, icon: SlidersHorizontal, component: GeneralSection },
 	{ id: "appearance", order: 20, icon: Palette, component: AppearanceSection },
-	{ id: "accounts", order: 30, icon: KeyRound, component: AccountsSection },
+	{ id: "accounts", order: 30, icon: KeyRound, component: Providers },
 	{ id: "plugins", order: 40, icon: Store, component: PluginsSection, requires: "plugins" },
 	{ id: "presets", order: 50, icon: Blocks, component: PresetsSection, requires: "presets" },
 	{ id: "permissions", order: 60, icon: ShieldCheck, component: PermissionsSection },
@@ -125,6 +126,14 @@ const GROUPS: SectionGroup[] = ["app", "models", "agent", "capabilities", "other
  * Sidebar group by `order`: app < 30 ≤ models < 50 ≤ agent < 70 ≤ capabilities < 90 ≤ other < 1000.
  * Extension sections (1000 and up) end the capabilities group.
  */
+/** Providers as things that were added, where the backend has them so; else the accounts of before. */
+function Providers() {
+	const instances = useApp(
+		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("providers.instances"),
+	);
+	return instances ? <ProvidersSection /> : <AccountsSection />;
+}
+
 function groupOf(order: number): SectionGroup {
 	if (order >= 1000) return "capabilities";
 	if (order < 30) return "app";
