@@ -1,25 +1,40 @@
 /**
  * Which models the gateway can run.
  *
- * Providers come from three places:
- *   - pi-ai's built-in providers (Anthropic, OpenAI, Google, OpenRouter, ...). One is usable once it can authenticate:
- *     with a key or an OAuth sign-in made from a client (auth.ts; stored in `$ARGONIUM_HOME/auth.json`), or with the
- *     provider's usual variable (ANTHROPIC_API_KEY, ...) in the gateway's environment;
- *   - `$ARGONIUM_HOME/providers.json`, edited from a client's settings (providers.save / providers.remove);
- *   - the environment (the process's own, plus the gateway's env file, see config.ts), read-only from clients:
+ * A provider is something the user ADDED: an instance, with its own id, name, address, credential and model list.
+ * What it was made from is its type: one of pi-ai's providers (OpenAI, Anthropic, GitHub Copilot, ...), which brings
+ * a sign-in, a model catalog and a request format, or a generic one ("OpenAI-compatible") that brings only the
+ * request format. Any number of providers can be of one type, and they have nothing to do with each other
+ * (provider-instance.ts; docs/providers-design.md). Nothing is listed that was not added.
+ *
+ *   `$ARGONIUM_HOME/providers.json`   the providers (keys of generic ones included)
+ *   `$ARGONIUM_HOME/auth.json`        sign-ins and keys of providers of pi's types, by provider id (auth.ts)
+ *
+ * The environment (the process's own, plus the gateway's env file, see config.ts) is where a first provider may
+ * come from: what it configures is added ONCE, as a provider like any other that keeps reading its key from there.
+ * Removing it is final; it does not come back at the next start.
  *       OPENAI_API_KEY, OPENAI_BASE_URL?, OPENAI_MODEL?   an OpenAI or OpenAI-compatible endpoint
  *       ARGONIUM_OPENAI_API?                              "completions" (default for other hosts) or "responses"
  *       ARGONIUM_MODELS?                                  comma-separated model ids to offer
+ *       ANTHROPIC_API_KEY, ...                            the usual variable of any of pi's types
  *       ARGONIUM_FAUX=1                                   also offer the scripted test model
  * None of this enters `process.env`, so tool calls do not inherit API keys; keys are never sent back to clients.
  *
- * With no provider configured the scripted model is the only one, so the gateway still starts.
+ * With no provider the scripted model is the only one, so the gateway still starts.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { CustomModelConfig, CustomProviderConfig, ModelInfo, ProviderInfo } from "@argonium/shared";
+import type {
+	CustomModelConfig,
+	CustomProviderConfig,
+	ModelInfo,
+	ProviderChange,
+	ProviderInfo,
+	ProviderTypeInfo,
+} from "@argonium/shared";
 import {
 	type Credential,
 	type CredentialStore,
@@ -28,6 +43,7 @@ import {
 	getSupportedThinkingLevels,
 	type Model,
 	type MutableModels,
+	type Provider,
 } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
@@ -37,6 +53,7 @@ import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { log } from "./config.ts";
+import { asInstance } from "./provider-instance.ts";
 
 export interface ModelChoice {
 	provider: string;
@@ -55,9 +72,18 @@ export interface ModelSetup {
 	info(choice: ModelChoice): ModelInfo | undefined;
 	has(choice: ModelChoice): boolean;
 	providers(): Promise<ProviderInfo[]>;
-	/** Add or change a saved provider. Leaving `apiKey` out of a change keeps the saved key. */
-	save(id: string, config: CustomProviderConfig, create: boolean): Promise<void>;
+	/** What a provider can be made from. */
+	types(): ProviderTypeInfo[];
+	/** Add a provider of a type; its id is made here and never changes. */
+	add(type: string, config: ProviderChange): Promise<string>;
+	/** Change a provider in place. What the change leaves out stays; an empty key keeps the one there is. */
+	update(id: string, change: ProviderChange): Promise<void>;
+	/** Off: kept with its sign-in, its models withdrawn. */
+	setEnabled(id: string, enabled: boolean): Promise<void>;
+	/** Remove a provider and its sign-in. Its id is not given out again. */
 	remove(id: string): Promise<void>;
+	/** The type a provider is of. */
+	typeOf(id: string): string | undefined;
 	/** What an OpenAI-compatible endpoint lists; with no key given, the saved provider's is used. */
 	discover(baseUrl: string, apiKey?: string, providerId?: string): Promise<{ id: string }[]>;
 	/** Work out again which models are offered; call after a sign-in or sign-out. */
@@ -69,6 +95,41 @@ export interface ModelSetup {
 type AnyModel = Model<"openai-completions">;
 const APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
 const OPENAI_HOST = "api.openai.com";
+
+/** Types that are only a request format: the address, key and models are all the provider's own. */
+const GENERIC: Record<string, { name: string; api: string }> = {
+	"openai-compatible": { name: "OpenAI-compatible", api: "openai-completions" },
+	"anthropic-compatible": { name: "Anthropic-compatible", api: "anthropic-messages" },
+};
+
+/** A provider as it is kept. */
+interface StoredProvider {
+	type: string;
+	name: string;
+	enabled: boolean;
+	/** Where requests go; for a provider of one of pi's types, instead of the type's own address. */
+	baseUrl?: string;
+	headers?: Record<string, string>;
+	/** Generic types: the request format, when not the type's usual one. */
+	api?: string;
+	/** Generic types: the key, or `$NAME` for a variable of the gateway's environment. */
+	apiKey?: string;
+	/** pi's types: with nothing stored for it, it uses what the environment holds for its type. */
+	ambient?: boolean;
+	/** Generic types: its models. pi's types: models added to the type's catalog. */
+	models?: CustomModelConfig[];
+	/** pi's types: models of the catalog it does not offer. */
+	hidden?: string[];
+	createdAt: number;
+}
+interface ProvidersFile {
+	version: 2;
+	providers: Record<string, StoredProvider>;
+	/** Ids of removed providers: not given out again, so nothing that still names one gets another provider. */
+	retired: string[];
+	/** What the environment configured and was added once already ("env:openai", "env:anthropic", ...). */
+	seen: string[];
+}
 const FAUX = "faux";
 
 /** Stored sign-ins (API keys entered in a client, OAuth tokens): one JSON file only the gateway's user can read. */
@@ -107,50 +168,161 @@ function fileCredentials(file: string | undefined): CredentialStore {
 
 export async function setupModels(env: Record<string, string | undefined>, home?: string): Promise<ModelSetup> {
 	const credentials = fileCredentials(home ? join(home, "auth.json") : undefined);
-	const models = createModels({
-		credentials,
-		// Provider keys are looked up in the gateway's provider environment, never in `process.env` alone.
-		authContext: {
-			env: async (name) => env[name],
-			fileExists: async (path) => existsSync(path.replace(/^~(?=$|\/)/, homedir())),
-		},
-	});
-	const file = home ? join(home, "providers.json") : undefined;
-	let saved: Record<string, CustomProviderConfig> =
-		file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-	// A built-in provider pointed at another endpoint (a reverse proxy, a company gateway): its sign-in and model
-	// list stay, only where requests go changes.
-	const overridesFile = home ? join(home, "endpoints.json") : undefined;
-	let overrides: Record<string, EndpointOverride> =
-		overridesFile && existsSync(overridesFile) ? JSON.parse(readFileSync(overridesFile, "utf8")) : {};
-	const fromEnv = await environmentProvider(env);
+	const authContext = {
+		env: async (name: string) => env[name],
+		fileExists: async (path: string) => existsSync(path.replace(/^~(?=$|\/)/, homedir())),
+	};
+	// Provider keys are looked up in the gateway's provider environment, never in `process.env` alone.
+	const models = createModels({ credentials, authContext });
 	// pi-ai's catalog knows context windows, reasoning support and prices for well-known models; borrow what matches.
 	const catalog = new Map(
 		openaiProvider()
 			.getModels()
 			.map((model) => [model.id, model]),
 	);
-	const builtin = builtinProviders();
-	const builtinIds = new Set(builtin.map((provider) => provider.id));
+	const builtin = new Map(builtinProviders().map((provider) => [provider.id, provider as unknown as Provider]));
 	let offered: Model<string>[] = [];
 	const changeListeners = new Set<() => void>();
-
 	const faux = scriptedModel(Number(env.ARGONIUM_FAUX_TPS ?? 40));
-
 	const resolveKey = (value: string | undefined) => (value?.startsWith("$") ? env[value.slice(1)] : value);
-	const configs = (): Record<string, CustomProviderConfig> => ({ ...(fromEnv ? { openai: fromEnv } : {}), ...saved });
 
-	function build(id: string, config: CustomProviderConfig) {
-		const baseUrl = (config.baseUrl ?? "").replace(/\/+$/, "");
-		const providerApi = config.api && APIS.includes(config.api) ? config.api : "openai-completions";
-		const list = (config.models ?? []).map((model: CustomModelConfig) => {
+	const file = home ? join(home, "providers.json") : undefined;
+	const state: ProvidersFile = await load();
+	const persist = () => {
+		if (file) writeFileSync(file, JSON.stringify(state, null, "\t"), { mode: 0o600 });
+	};
+
+	/** What is kept, or what the files of before this format amount to. */
+	async function load(): Promise<ProvidersFile> {
+		const read = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined;
+		if (read?.version === 2) return read as ProvidersFile;
+		const next: ProvidersFile = { version: 2, providers: {}, retired: [], seen: [] };
+		const now = Date.now();
+		// Before: a file of custom providers by id, one of addresses for pi's providers, and pi's providers all listed
+		// whether used or not. Each that was in use becomes a provider under the id it had, so sessions and settings
+		// that name it go on naming it.
+		for (const [id, config] of Object.entries((read ?? {}) as Record<string, CustomProviderConfig>)) {
+			next.providers[id] = {
+				type: config.api === "anthropic-messages" ? "anthropic-compatible" : "openai-compatible",
+				name: config.name ?? id,
+				enabled: true,
+				...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+				...(config.headers ? { headers: config.headers } : {}),
+				...(config.api ? { api: config.api } : {}),
+				...(config.apiKey ? { apiKey: config.apiKey } : {}),
+				models: config.models ?? [],
+				createdAt: now,
+			};
+		}
+		const endpointsFile = home ? join(home, "endpoints.json") : undefined;
+		const endpoints: Record<string, { baseUrl?: string; headers?: Record<string, string> }> =
+			endpointsFile && existsSync(endpointsFile) ? JSON.parse(readFileSync(endpointsFile, "utf8")) : {};
+		const signedIn = new Set((await credentials.list()).map((info) => info.providerId));
+		for (const [id, provider] of builtin) {
+			if (id in next.providers || (!signedIn.has(id) && !(id in endpoints))) continue;
+			next.providers[id] = {
+				type: id,
+				name: provider.name,
+				enabled: true,
+				...endpoints[id],
+				// It may have had the environment's key rather than a stored one.
+				...(signedIn.has(id) ? {} : { ambient: true }),
+				createdAt: now,
+			};
+		}
+		if (file && read) copyFileSync(file, join(home!, "providers.v1.json"));
+		if (endpointsFile && existsSync(endpointsFile)) renameSync(endpointsFile, join(home!, "endpoints.v1.json"));
+		if (file && (read || Object.keys(next.providers).length > 0))
+			writeFileSync(file, JSON.stringify(next, null, "\t"), { mode: 0o600 });
+		return next;
+	}
+
+	const taken = (id: string) => id === FAUX || id in state.providers || state.retired.includes(id);
+	/** An id for a new provider: its type and a few letters. Never one that was used before. */
+	const newId = (type: string, preferred?: string) => {
+		if (preferred && !taken(preferred)) return preferred;
+		for (;;) {
+			const id = `${type}-${randomBytes(3).toString("hex").slice(0, 4)}`;
+			if (!taken(id)) return id;
+		}
+	};
+	/** A name no other provider has: the wanted one, or it with a number. */
+	const freeName = (wanted: string, except?: string) => {
+		const used = new Set(
+			Object.entries(state.providers)
+				.filter(([id]) => id !== except)
+				.map(([, provider]) => provider.name),
+		);
+		if (!used.has(wanted)) return wanted;
+		for (let n = 2; ; n += 1) if (!used.has(`${wanted} ${n}`)) return `${wanted} ${n}`;
+	};
+
+	/**
+	 * What the environment configures, added once each. A key in the gateway's environment is how a first provider
+	 * usually gets there; after that it is a provider like the others, and removing it is not undone here.
+	 */
+	async function addFromEnvironment() {
+		let changed = false;
+		const once = (mark: string) => {
+			if (state.seen.includes(mark)) return false;
+			state.seen.push(mark);
+			changed = true;
+			return true;
+		};
+		if (env.OPENAI_API_KEY && !state.seen.includes("env:openai")) {
+			try {
+				const config = await environmentProvider(env);
+				if (config && once("env:openai")) {
+					state.providers[newId("openai-compatible", "openai")] = {
+						type: "openai-compatible",
+						name: freeName(config.name ?? "OpenAI"),
+						enabled: true,
+						baseUrl: config.baseUrl!,
+						api: config.api!,
+						// Not the key: where it is, so a new key in the environment is the provider's new key.
+						apiKey: "$OPENAI_API_KEY",
+						models: config.models ?? [],
+						createdAt: Date.now(),
+					};
+				}
+			} catch (error) {
+				log("the OpenAI endpoint of the environment was not added:", error instanceof Error ? error.message : error);
+			}
+		}
+		for (const [id, provider] of builtin) {
+			// OPENAI_API_KEY is the endpoint above, whatever address it is for.
+			if (state.seen.includes(`env:${id}`) || id in state.providers || (id === "openai" && env.OPENAI_API_KEY))
+				continue;
+			const apiKey = provider.auth.apiKey;
+			if (!apiKey) continue;
+			const input = { ctx: authContext, signal: AbortSignal.timeout(5_000) };
+			const found = await (apiKey.check ? apiKey.check(input) : apiKey.resolve(input)).catch(() => undefined);
+			if (!found || !once(`env:${id}`)) continue;
+			state.providers[newId(id, id)] = {
+				type: id,
+				name: freeName(provider.name),
+				enabled: true,
+				ambient: true,
+				createdAt: Date.now(),
+			};
+		}
+		if (changed) persist();
+	}
+	await addFromEnvironment();
+
+	/** A model of a provider's own list, with what pi-ai's catalog knows about one of that id. */
+	const modelOf =
+		(provider: string, baseUrl: string, api: string, headers: Record<string, string> | undefined) =>
+		(model: CustomModelConfig) => {
 			const known = catalog.get(model.id);
 			return {
 				id: model.id,
 				name: model.name ?? known?.name ?? model.id,
-				api: model.api && APIS.includes(model.api) ? model.api : providerApi,
-				provider: id,
+				api: model.api && APIS.includes(model.api) ? model.api : api,
+				provider,
 				baseUrl,
+				// pi sends a model's headers, not a provider's.
+				...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
 				reasoning: model.reasoning ?? known?.reasoning ?? false,
 				...(known?.thinkingLevelMap ? { thinkingLevelMap: known.thinkingLevelMap } : {}),
 				input: model.input ?? known?.input ?? ["text", "image"],
@@ -158,42 +330,67 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 				contextWindow: model.contextWindow ?? known?.contextWindow ?? 200_000,
 				maxTokens: model.maxTokens ?? known?.maxTokens ?? 32_000,
 			} as unknown as AnyModel;
-		});
-		const apiKey = resolveKey(config.apiKey) ?? "";
+		};
+
+	function build(id: string, stored: StoredProvider): Provider {
+		const baseUrl = (stored.baseUrl ?? "").replace(/\/+$/, "");
+		const type = builtin.get(stored.type);
+		if (type) {
+			const instance = asInstance(type, {
+				id,
+				name: stored.name,
+				...(baseUrl ? { baseUrl } : {}),
+				...(stored.headers ? { headers: stored.headers } : {}),
+				...(stored.ambient ? { ambient: true } : {}),
+			});
+			const hidden = new Set(stored.hidden ?? []);
+			if (hidden.size === 0 && !stored.models?.length) return instance;
+			// Its own choice from the type's catalog, and models the catalog does not have.
+			const api = type.getModels()[0]?.api ?? "openai-completions";
+			const added = (stored.models ?? []).map(modelOf(id, baseUrl || type.baseUrl || "", api, stored.headers));
+			const own = (list: readonly { id: string }[]) => [
+				...list.filter((model) => !hidden.has(model.id) && !added.some((extra) => extra.id === model.id)),
+				...added,
+			];
+			return new Proxy(instance, {
+				get(target, key) {
+					if (key === "getModels") return () => own(target.getModels());
+					if (key === "getAllModels" && target.getAllModels) return () => own(target.getAllModels!());
+					return Reflect.get(target, key, target);
+				},
+			});
+		}
+		const api =
+			stored.api && APIS.includes(stored.api) ? stored.api : (GENERIC[stored.type]?.api ?? "openai-completions");
+		const apiKey = resolveKey(stored.apiKey) ?? "";
 		return createProvider({
 			id,
-			name: config.name ?? id,
+			name: stored.name,
 			baseUrl,
-			...(config.headers ? { headers: config.headers } : {}),
+			// A local server needs no key: a generic provider can always be asked.
 			auth: { apiKey: { name: "API key", resolve: async () => ({ auth: { apiKey } }) } },
-			models: list,
+			models: (stored.models ?? []).map(modelOf(id, baseUrl, api, stored.headers)),
 			api: {
 				"openai-completions": openAICompletionsApi(),
 				"openai-responses": openAIResponsesApi(),
 				"anthropic-messages": anthropicMessagesApi(),
 				"google-generative-ai": googleGenerativeAIApi(),
 			},
-		} as never);
+		} as never) as unknown as Provider;
 	}
 
 	/**
-	 * Bring the runtime in line with the configured providers, then work out which models can be used right now.
+	 * Bring the runtime in line with the providers there are, then work out which models can be used right now.
 	 * Running requests keep the provider they started with.
 	 */
 	async function refresh() {
-		const wanted = configs();
-		for (const provider of builtin) {
-			if (provider.id in wanted) continue;
-			const override = overrides[provider.id];
-			models.setProvider(override ? atEndpoint(provider, override) : provider);
-		}
+		const wanted = Object.entries(state.providers).filter(([, stored]) => stored.enabled);
 		for (const provider of models.getProviders()) {
-			if (provider.id !== FAUX && !builtinIds.has(provider.id) && !(provider.id in wanted))
-				models.deleteProvider(provider.id);
+			if (provider.id !== FAUX && !wanted.some(([id]) => id === provider.id)) models.deleteProvider(provider.id);
 		}
-		for (const [id, config] of Object.entries(wanted)) {
+		for (const [id, stored] of wanted) {
 			try {
-				models.setProvider(build(id, config));
+				models.setProvider(build(id, stored) as never);
 			} catch (error) {
 				log(`provider ${id} is not usable:`, error instanceof Error ? error.message : error);
 			}
@@ -214,12 +411,6 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		.then(refresh)
 		.catch((error) => log("could not refresh provider model lists:", error instanceof Error ? error.message : error));
 
-	const persist = () => {
-		if (file) writeFileSync(file, JSON.stringify(saved, null, "\t"), { mode: 0o600 });
-	};
-	const persistOverrides = () => {
-		if (overridesFile) writeFileSync(overridesFile, JSON.stringify(overrides, null, "\t"), { mode: 0o600 });
-	};
 	const describe = (model: Model<string>): ModelInfo => ({
 		provider: model.provider,
 		id: model.id,
@@ -228,6 +419,69 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		thinkingLevels: getSupportedThinkingLevels(model as never),
 		contextWindow: model.contextWindow,
 	});
+	const methodsOf = (type: Provider | undefined): ProviderInfo["methods"] => {
+		if (!type) return [];
+		const { oauth, apiKey } = type.auth;
+		return [
+			...(oauth
+				? [
+						{
+							type: "oauth" as const,
+							name: oauth.name,
+							...(oauth.loginLabel ? { label: oauth.loginLabel } : {}),
+							...(oauth.isSubscription ? { subscription: true } : {}),
+						},
+					]
+				: []),
+			...(apiKey?.login ? [{ type: "api_key" as const, name: apiKey.name }] : []),
+		];
+	};
+	const address = (value: string | undefined, required: boolean) => {
+		const baseUrl = value?.trim().replace(/\/+$/, "") ?? "";
+		if (!baseUrl && required) throw new Error("A provider of this type needs a base URL (http:// or https://).");
+		if (baseUrl && !/^https?:\/\//.test(baseUrl)) throw new Error("The base URL must start with http:// or https://.");
+		return baseUrl;
+	};
+	/** Apply a change to a provider as kept; `previous` is what there was. */
+	const changed = async (id: string, previous: StoredProvider, change: ProviderChange): Promise<StoredProvider> => {
+		const generic = !builtin.has(previous.type);
+		const next: StoredProvider = { ...previous };
+		if (change.name !== undefined) {
+			const name = change.name.trim();
+			if (!name) throw new Error("A provider needs a name.");
+			next.name = freeName(name, id);
+		}
+		if (change.baseUrl !== undefined || (generic && !previous.baseUrl)) {
+			const baseUrl = address(change.baseUrl, generic);
+			if (baseUrl) next.baseUrl = baseUrl;
+			else delete next.baseUrl;
+		}
+		if (change.headers !== undefined) {
+			if (Object.keys(change.headers).length > 0) next.headers = change.headers;
+			else delete next.headers;
+		}
+		if (change.api !== undefined && generic) {
+			if (!APIS.includes(change.api)) throw new Error(`Not a request format: ${change.api}`);
+			next.api = change.api;
+		}
+		if (change.models !== undefined) next.models = change.models;
+		if (change.hidden !== undefined && !generic) next.hidden = change.hidden;
+		if (change.apiKey) {
+			if (generic) next.apiKey = change.apiKey;
+			else {
+				// A key of one of pi's types is a sign-in like any other, kept where those are.
+				if (!builtin.get(previous.type)!.auth.apiKey) throw new Error(`${previous.name} does not sign in with a key.`);
+				await credentials.modify(id, async () => ({ type: "api_key", key: change.apiKey! }));
+				delete next.ambient;
+			}
+		}
+		return next;
+	};
+	const known = (id: string) => {
+		const stored = state.providers[id];
+		if (!stored) throw new Error(`No such provider: ${id}`);
+		return stored;
+	};
 
 	const setup: ModelSetup = {
 		models,
@@ -244,112 +498,119 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			return model ? describe(model as Model<string>) : undefined;
 		},
 		has: (choice) => offered.some((model) => model.provider === choice.provider && model.id === choice.modelId),
+		typeOf: (id) => state.providers[id]?.type,
+		types() {
+			const generic = Object.entries(GENERIC).map(
+				([id, type]): ProviderTypeInfo => ({
+					id,
+					name: type.name,
+					generic: true,
+					api: type.api,
+					methods: [],
+					modelCount: 0,
+				}),
+			);
+			const own = [...builtin.values()]
+				.map(
+					(type): ProviderTypeInfo => ({
+						id: type.id,
+						name: type.name,
+						generic: false,
+						...(type.baseUrl ? { baseUrl: type.baseUrl } : {}),
+						methods: methodsOf(type),
+						modelCount: type.getModels().length,
+					}),
+				)
+				.sort((a, b) => a.name.localeCompare(b.name));
+			return [...own, ...generic];
+		},
 		async providers() {
-			const custom = configs();
 			const stored = new Map((await credentials.list()).map((info) => [info.providerId, info.type]));
 			const listed = await Promise.all(
-				models
-					.getProviders()
-					.filter((provider) => provider.id !== FAUX)
-					.map(async (provider): Promise<ProviderInfo> => {
-						const config = custom[provider.id];
-						const override = config ? undefined : overrides[provider.id];
-						const environment = config !== undefined && !(provider.id in saved);
-						const methods: ProviderInfo["methods"] = [];
-						if (config === undefined) {
-							const { oauth, apiKey } = provider.auth;
-							if (oauth) {
-								methods.push({
-									type: "oauth",
-									name: oauth.name,
-									...(oauth.loginLabel ? { label: oauth.loginLabel } : {}),
-									...(oauth.isSubscription ? { subscription: true } : {}),
-								});
-							}
-							if (apiKey?.login) methods.push({ type: "api_key", name: apiKey.name });
-						}
-						const check = config ? undefined : await models.checkAuth(provider.id).catch(() => undefined);
-						const storedType = stored.get(provider.id);
+				Object.entries(state.providers).map(async ([id, provider]): Promise<ProviderInfo> => {
+					const type = builtin.get(provider.type);
+					const check = type && provider.enabled ? await models.checkAuth(id).catch(() => undefined) : undefined;
+					const storedType = stored.get(id);
+					const fromEnvironment = type
+						? provider.ambient === true && !storedType
+						: provider.apiKey?.startsWith("$") === true;
+					return {
+						id,
+						name: provider.name,
+						origin: "custom",
+						type: provider.type,
+						typeName: type?.name ?? GENERIC[provider.type]?.name ?? provider.type,
+						enabled: provider.enabled,
 						// Keys stay on the gateway: a client gets everything else, and whether a key is set.
-						const { apiKey: key, ...visible } = config ?? {};
-						return {
-							id: provider.id,
-							name: provider.name,
-							origin: config && !environment ? "custom" : "builtin",
-							...(config && environment ? { fixed: true } : {}),
-							...(config ? { config: visible } : override ? { config: override } : {}),
-							auth: config
-								? {
-										configured: Boolean(resolveKey(key)),
-										source: environment ? "environment" : "stored",
-										...(environment ? { label: "Set in the gateway's environment" } : {}),
-									}
-								: {
-										configured: check !== undefined,
-										...(check ? { source: storedType ? "stored" : "environment" } : {}),
-										...(check?.source ? { label: check.source } : {}),
-									},
-							...(config
-								? environment
-									? {}
-									: { stored: "api_key" as const }
-								: storedType
-									? { stored: storedType }
-									: {}),
-							methods,
-							modelCount: offered.filter((model) => model.provider === provider.id).length,
-						};
-					}),
+						config: {
+							...(provider.baseUrl ? { baseUrl: provider.baseUrl } : type?.baseUrl ? {} : {}),
+							...(provider.headers ? { headers: provider.headers } : {}),
+							...(type ? {} : { api: provider.api ?? GENERIC[provider.type]?.api ?? "openai-completions" }),
+							...(provider.models ? { models: provider.models } : {}),
+						},
+						...(provider.hidden?.length ? { hidden: provider.hidden } : {}),
+						auth: type
+							? {
+									configured: provider.enabled ? check !== undefined : Boolean(storedType),
+									...(check || storedType ? { source: fromEnvironment ? "environment" : "stored" } : {}),
+									...(check?.source ? { label: check.source } : {}),
+								}
+							: {
+									configured: Boolean(resolveKey(provider.apiKey)),
+									source: fromEnvironment ? "environment" : "stored",
+									...(fromEnvironment ? { label: provider.apiKey!.slice(1) } : {}),
+								},
+						...(type
+							? storedType
+								? { stored: storedType }
+								: {}
+							: provider.apiKey && !fromEnvironment
+								? { stored: "api_key" as const }
+								: {}),
+						methods: methodsOf(type),
+						modelCount: offered.filter((model) => model.provider === id).length,
+					};
+				}),
 			);
-			return listed.sort(
-				(a, b) => Number(b.auth.configured) - Number(a.auth.configured) || a.name.localeCompare(b.name),
-			);
+			const order = Object.keys(state.providers);
+			return listed.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 		},
-		async save(id, config, create) {
-			if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id) || id === FAUX) throw new Error(`Not a usable provider id: ${id}`);
-			if (create && (id in configs() || builtinIds.has(id))) throw new Error(`A provider named ${id} already exists.`);
-			if (builtinIds.has(id) && !(id in configs())) {
-				const baseUrl = config.baseUrl?.trim().replace(/\/+$/, "");
-				if (baseUrl && !/^https?:\/\//.test(baseUrl))
-					throw new Error("The base URL must start with http:// or https://.");
-				const headers = config.headers && Object.keys(config.headers).length > 0 ? config.headers : undefined;
-				const { [id]: _previous, ...rest } = overrides;
-				overrides =
-					baseUrl || headers
-						? { ...rest, [id]: { ...(baseUrl ? { baseUrl } : {}), ...(headers ? { headers } : {}) } }
-						: rest;
-				persistOverrides();
-				await refresh();
-				return;
+		async add(type, change) {
+			const from = builtin.get(type);
+			if (!from && !GENERIC[type]) throw new Error(`No such provider type: ${type}`);
+			const id = newId(type);
+			const blank: StoredProvider = { type, name: "", enabled: true, createdAt: Date.now() };
+			const name = change.name?.trim() || from?.name || GENERIC[type]!.name;
+			try {
+				state.providers[id] = await changed(id, blank, { ...change, name });
+			} catch (error) {
+				await credentials.delete(id);
+				throw error;
 			}
-			if (!config.baseUrl || !/^https?:\/\//.test(config.baseUrl))
-				throw new Error("A provider needs a base URL (http:// or https://).");
-			const previous = saved[id] ?? (id === "openai" ? fromEnv : undefined);
-			saved = { ...saved, [id]: { ...config, apiKey: config.apiKey || previous?.apiKey } };
+			persist();
+			await refresh();
+			return id;
+		},
+		async update(id, change) {
+			state.providers[id] = await changed(id, known(id), change);
+			persist();
+			await refresh();
+		},
+		async setEnabled(id, enabled) {
+			state.providers[id] = { ...known(id), enabled };
 			persist();
 			await refresh();
 		},
 		async remove(id) {
-			if (id in overrides && !(id in saved)) {
-				const { [id]: _removed, ...rest } = overrides;
-				overrides = rest;
-				persistOverrides();
-				await refresh();
-				return;
-			}
-			if (!(id in saved))
-				throw new Error(
-					id in configs()
-						? `${id} is set in the gateway's environment (OPENAI_API_KEY / OPENAI_BASE_URL in gateway.env): change it there and restart the gateway.`
-						: `No such provider: ${id}`,
-				);
-			const { [id]: _removed, ...rest } = saved;
-			saved = rest;
+			known(id);
+			delete state.providers[id];
+			state.retired.push(id);
 			persist();
+			await credentials.delete(id);
 			await refresh();
 		},
 		async discover(baseUrl, apiKey, providerId) {
-			const key = apiKey || resolveKey(providerId ? configs()[providerId]?.apiKey : undefined) || "";
+			const key = apiKey || resolveKey(providerId ? state.providers[providerId]?.apiKey : undefined) || "";
 			const ids = await listEndpointModels(baseUrl.replace(/\/+$/, ""), key, true);
 			return ids.map((id) => ({ id }));
 		},
@@ -357,30 +618,6 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		onChanged: (listener) => void changeListeners.add(listener),
 	};
 	return setup;
-}
-
-interface EndpointOverride {
-	baseUrl?: string;
-	headers?: Record<string, string>;
-}
-
-/** The same provider (sign-in, model list, request format) sending its requests somewhere else. */
-function atEndpoint<P extends object>(provider: P, { baseUrl, headers }: EndpointOverride): P {
-	const moved = <M extends { baseUrl?: string; headers?: Record<string, string> }>(model: M): M => ({
-		...model,
-		...(baseUrl ? { baseUrl } : {}),
-		...(headers ? { headers: { ...model.headers, ...headers } } : {}),
-	});
-	return new Proxy(provider, {
-		get(target, key) {
-			const value = Reflect.get(target, key, target);
-			if (key === "baseUrl") return baseUrl ?? value;
-			if (key === "headers" && headers) return { ...(value as Record<string, string> | undefined), ...headers };
-			if ((key === "getModels" || key === "getAllModels") && typeof value === "function")
-				return () => (value.call(target) as { baseUrl?: string }[]).map(moved);
-			return typeof value === "function" ? value.bind(target) : value;
-		},
-	});
 }
 
 /** The provider described by OPENAI_* variables, in the same shape as a saved one. */

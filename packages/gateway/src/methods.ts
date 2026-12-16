@@ -37,6 +37,7 @@ export const CAPABILITIES: string[] = [
 	"subagents.customize",
 	"subagents.mention",
 	"subagents.async",
+	"providers.instances",
 	"onboarding",
 	"sessions.continue",
 	"system.notifications",
@@ -73,6 +74,43 @@ export function createHandler(options: {
 	broadcast: (event: GlobalEvent) => void;
 }): RequestHandler {
 	const { config, engine, registry, devices, auth, broadcast } = options;
+	/** The settings that name a model of this provider, each with how to stop it doing so. */
+	const settingsNaming = (id: string): { label: string; clear: () => void }[] => {
+		const { pi, argon } = engine.settings;
+		const found: { label: string; clear: () => void }[] = [];
+		if (pi.defaultModel?.provider === id)
+			found.push({ label: "Default model", clear: () => engine.settings.update({ pi: { defaultModel: undefined } }) });
+		const patterns = pi.enabledModels ?? [];
+		if (patterns.some((pattern) => pattern.startsWith(`${id}/`)))
+			found.push({
+				label: "Models to cycle through",
+				clear: () =>
+					engine.settings.update({
+						pi: {
+							enabledModels: (engine.settings.pi.enabledModels ?? []).filter(
+								(pattern) => !pattern.startsWith(`${id}/`),
+							),
+						},
+					}),
+			});
+		for (const [type, model] of Object.entries(argon.subagents?.models ?? {})) {
+			if (model?.provider !== id) continue;
+			found.push({
+				label: `Subagent model: ${type}`,
+				clear: () => {
+					const { [type]: _gone, ...rest } = engine.settings.argon.subagents?.models ?? {};
+					engine.settings.update({ argon: { subagents: { ...engine.settings.argon.subagents, models: rest } } });
+				},
+			});
+		}
+		if (argon.webSearch?.model?.provider === id)
+			found.push({
+				label: "Web search model",
+				clear: () =>
+					engine.settings.update({ argon: { webSearch: { ...engine.settings.argon.webSearch, model: undefined } } }),
+			});
+		return found;
+	};
 	// Saving or removing a provider ends in `models.refresh()`, whose listeners tell clients.
 	const changeProviders = async (change: () => Promise<void>) => {
 		try {
@@ -328,9 +366,24 @@ export function createHandler(options: {
 			return empty;
 		},
 		"providers.list": async () => ({ providers: await engine.models.providers() }),
-		"providers.save": ({ id, config: provider, create }) =>
-			changeProviders(() => engine.models.save(id, provider, create)),
-		"providers.remove": ({ id }) => changeProviders(() => engine.models.remove(id)),
+		"providers.types": () => ({ types: engine.models.types() }),
+		"providers.add": async ({ type, provider }) => {
+			let id = "";
+			await changeProviders(async () => {
+				id = await engine.models.add(type, provider);
+			});
+			return { id };
+		},
+		"providers.update": ({ id, provider }) => changeProviders(() => engine.models.update(id, provider)),
+		"providers.setEnabled": ({ id, enabled }) => changeProviders(() => engine.models.setEnabled(id, enabled)),
+		"providers.references": ({ id }) => ({ settings: settingsNaming(id).map((entry) => entry.label) }),
+		"providers.remove": async ({ id }) => {
+			const naming = settingsNaming(id);
+			await changeProviders(() => engine.models.remove(id));
+			// Nothing is left pointing at a provider that is gone: what named it falls back to what there is.
+			for (const entry of naming) entry.clear();
+			return { cleared: naming.map((entry) => entry.label) };
+		},
 		"providers.discoverModels": async ({ baseUrl, apiKey, providerId }) => {
 			try {
 				return { models: await engine.models.discover(baseUrl, apiKey, providerId) };
@@ -340,6 +393,23 @@ export function createHandler(options: {
 		},
 		"auth.flows": () => ({ flows: auth.list() }),
 		"auth.login": ({ providerId, type }) => {
+			// Two providers of one type sign in on the same local port: one at a time.
+			const kind = engine.models.typeOf(providerId);
+			const other = auth
+				.list()
+				.find(
+					(flow) =>
+						flow.status === "running" &&
+						flow.type === "oauth" &&
+						type === "oauth" &&
+						flow.providerId !== providerId &&
+						engine.models.typeOf(flow.providerId) === kind,
+				);
+			if (other)
+				throw new RequestError(
+					"conflict",
+					`Finish or cancel the sign-in of ${other.providerName} first: two of the same kind cannot run at once.`,
+				);
 			try {
 				return { flowId: auth.start(providerId, type) };
 			} catch (error) {

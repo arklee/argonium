@@ -494,25 +494,63 @@ async function main() {
 		flows.push(event.flow.status);
 		if (event.flow.prompt) prompt = { flowId: event.flow.flowId, promptId: event.flow.prompt.id };
 	});
-	const beforeLogin = (await req("providers.list", {})).providers.find((provider) => provider.id === "anthropic");
-	await req("auth.login", { providerId: "anthropic", type: "api_key" });
+	// A provider is added, of a type; a second of the same type is another provider altogether.
+	const noneYet = (await req("providers.list", {})).providers.length;
+	const kinds = (await req("providers.types", {})).types;
+	const { id: one } = await req("providers.add", { type: "anthropic", provider: {} });
+	const { id: two } = await req("providers.add", { type: "anthropic", provider: { name: "Work" } });
+	const find = async (id: string) => (await req("providers.list", {})).providers.find((provider) => provider.id === id);
+	const beforeLogin = await find(one);
+	await req("auth.login", { providerId: one, type: "api_key" });
 	for (let i = 0; i < 50 && !prompt; i++) await new Promise((r) => setTimeout(r, 100));
 	if (prompt) await req("auth.respond", { ...prompt, value: "sk-ant-verify-not-a-real-key" });
 	for (let i = 0; i < 50 && !flows.includes("succeeded"); i++) await new Promise((r) => setTimeout(r, 100));
-	const afterLogin = (await req("providers.list", {})).providers.find((provider) => provider.id === "anthropic");
-	const offered = (await req("models.list", {})).models.filter((model) => model.provider === "anthropic");
+	const afterLogin = await find(one);
+	const workOne = await find(two);
+	const modelsOf = async (id: string) => (await req("models.list", {})).models.filter((model) => model.provider === id);
+	const offered = await modelsOf(one);
 	check(
-		"用 API key 登录内置 provider 后其模型可选",
-		beforeLogin?.auth.configured === false &&
+		"添加提供方：同一类型可以加多个，各自登录，互不相干",
+		noneYet === 0 &&
+			kinds.some((kind) => kind.id === "anthropic") &&
+			kinds.some((kind) => kind.id === "openai-compatible" && kind.generic) &&
+			one !== two &&
+			beforeLogin?.auth.configured === false &&
 			afterLogin?.auth.configured === true &&
 			afterLogin.stored === "api_key" &&
-			offered.length > 0,
-		`${offered.length} 个模型，流程状态 ${flows.join(",")}`,
+			afterLogin.type === "anthropic" &&
+			offered.length > 0 &&
+			workOne?.name === "Work" &&
+			workOne.auth.configured === false &&
+			(await modelsOf(two)).length === 0,
+		`${offered.length} 个模型，流程状态 ${flows.join(",")}，${one} / ${two}`,
 	);
 	const leaked = JSON.stringify(await req("providers.list", {})).includes("sk-ant-verify");
-	await req("auth.logout", { providerId: "anthropic" });
-	const afterLogout = (await req("models.list", {})).models.filter((model) => model.provider === "anthropic");
+	await req("auth.logout", { providerId: one });
+	const afterLogout = await modelsOf(one);
 	check("登出后模型撤下，密钥从不回传给客户端", afterLogout.length === 0 && !leaked);
+
+	// Removing one clears the settings that named it, and says which.
+	await req("providers.update", { id: two, provider: { apiKey: "sk-ant-verify-second" } });
+	const pick = (await modelsOf(two))[0]!;
+	await req("settings.update", { pi: { defaultModel: { provider: two, id: pick.id } } });
+	const naming = (await req("providers.references", { id: two })).settings;
+	await req("providers.setEnabled", { id: two, enabled: false });
+	const whileOff = (await modelsOf(two)).length;
+	await req("providers.setEnabled", { id: two, enabled: true });
+	const { cleared } = await req("providers.remove", { id: two });
+	await req("providers.remove", { id: one });
+	const left = (await req("providers.list", {})).providers;
+	check(
+		"提供方可以停用、删除；删除时清掉指向它的设置并告知",
+		naming.join() === "Default model" &&
+			whileOff === 0 &&
+			(cleared ?? []).join() === "Default model" &&
+			(await req("settings.get", {})).pi.defaultModel === undefined &&
+			left.length === 0 &&
+			(await modelsOf(two)).length === 0,
+		JSON.stringify({ naming, cleared, left: left.length }),
+	);
 
 	const { path: created } = await req("fs.createFile", { path: join(home, "notes.txt") });
 	await req("fs.writeFile", { path: created, text: "hello workspace" });

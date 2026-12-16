@@ -71,6 +71,8 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   Without it a backend has no such things to load, and clients do not offer the switches.
  * - "planMode": Plan Mode (decisions D50, docs/plan-mode.md): `SessionState.planMode`, the `plan_mode_changed`
  *   event, `sessions.setPlanMode`, `plan_approval` interactions, and `ArgonSettings.planMode`.
+ * - "providers.instances": a provider is something the user added, of a type (`providers.types / add / update /
+ *   setEnabled / references`, `ProviderInfo.type`); `providers.save` is not offered.
  * - "providers.builtinModels": `providers.save` on a built-in provider applies `models` (custom models added to, or
  *   replacing same-ID entries of, its catalog) and `CustomModelConfig.api`. Without it only `baseUrl` / `headers` apply.
  * - "models.maxThinking": persists the `max` thinking level for models, defaults and subagent overrides.
@@ -171,6 +173,7 @@ export type Capability =
 	| "models.catalogRefresh"
 	| "models.maxThinking"
 	| "providers.builtinModels"
+	| "providers.instances"
 	| "providers.account"
 	| "providers.autoCheckin"
 	| "providers.multiAccount"
@@ -966,13 +969,52 @@ export interface CustomProviderConfig {
 	models?: CustomModelConfig[];
 }
 
+/** What a provider can be made from ("providers.instances"). */
+export interface ProviderTypeInfo {
+	id: string;
+	name: string;
+	/** Only a request format: the address is required, and the models are all the provider's own. */
+	generic: boolean;
+	/** The type's own address, used unless the provider has another. */
+	baseUrl?: string;
+	/** Generic types: the usual request format. */
+	api?: string;
+	/** How a provider of this type signs in. Empty for generic types, whose key is part of the provider. */
+	methods: { type: AuthType; name: string; label?: string; subscription?: boolean }[];
+	/** How many models the type's catalog has. */
+	modelCount: number;
+}
+
+/** What to set on a provider when adding or changing one. What is left out stays as it is. */
+export interface ProviderChange {
+	name?: string;
+	/** Empty: back to the type's own address. */
+	baseUrl?: string;
+	headers?: Record<string, string>;
+	/** Generic types only. */
+	api?: string;
+	/** A key to sign in with; empty or left out keeps the one there is. */
+	apiKey?: string;
+	/** Generic types: its models. Other types: models added to the catalog. */
+	models?: CustomModelConfig[];
+	/** Models of the type's catalog not to offer. */
+	hidden?: string[];
+}
+
 export interface ProviderInfo {
 	id: string;
 	name: string;
 	/** "plugin": a magpie community plugin provider. "custom": defined in models.json only. */
 	origin: "builtin" | "plugin" | "custom";
-	/** Its endpoint is set where the backend runs (its environment), so there is nothing here to remove or reset. */
-	fixed?: boolean;
+	/**
+	 * Backends where a provider is something the user added ("providers.instances"): the type it was made from, by
+	 * id and by name, and whether it is on. Any number of providers can be of one type.
+	 */
+	type?: string;
+	typeName?: string;
+	enabled?: boolean;
+	/** Models of its type's catalog it does not offer. */
+	hidden?: string[];
 	/** What models.json sets for this provider (a custom provider, or overrides of a built-in one). */
 	config?: CustomProviderConfig;
 	/** Whether requests can authenticate, and from where (stored credential, env var, ...). */
@@ -3150,7 +3192,18 @@ export interface Methods {
 		result: { failed: { providerId: string; error: string }[]; reloginRequired: string[] };
 	};
 	/** Remove the provider's models.json entry (a custom provider disappears; a built-in one loses its overrides). */
-	"providers.remove": { params: { id: string }; result: Record<string, never> };
+	/**
+	 * Removes a provider and its sign-in. Settings that named one of its models (the default model, a subagent
+	 * type's) are cleared and reported; sessions on one keep their history and ask for another model.
+	 */
+	"providers.remove": { params: { id: string }; result: { cleared?: string[] } };
+	/** "providers.instances". */
+	"providers.types": { params: Record<string, never>; result: { types: ProviderTypeInfo[] } };
+	"providers.add": { params: { type: string; provider: ProviderChange }; result: { id: string } };
+	"providers.update": { params: { id: string; provider: ProviderChange }; result: Record<string, never> };
+	"providers.setEnabled": { params: { id: string; enabled: boolean }; result: Record<string, never> };
+	/** What `providers.remove` would clear, for the question before it. */
+	"providers.references": { params: { id: string }; result: { settings: string[] } };
 	/**
 	 * List the models an OpenAI-compatible endpoint offers (`GET {baseUrl}/models`). Without `apiKey`,
 	 * a saved provider's (`providerId`) credentials are used.

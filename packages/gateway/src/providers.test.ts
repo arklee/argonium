@@ -1,0 +1,221 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { setupModels } from "./models.ts";
+
+const homes: string[] = [];
+const home = () => {
+	const dir = mkdtempSync(join(tmpdir(), "argonium-providers-"));
+	homes.push(dir);
+	return dir;
+};
+afterEach(() => {
+	for (const dir of homes.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const say = { messages: [{ role: "user", content: "hi", timestamp: 0 }] } as never;
+const kept = (dir: string) => JSON.parse(readFileSync(join(dir, "providers.json"), "utf8"));
+/** A server that records what it is asked and refuses, so nothing waits. */
+const endpoint = async () => {
+	const seen: { url: string; headers: Record<string, unknown> }[] = [];
+	const server = createServer((request, response) => {
+		seen.push({ url: request.url ?? "", headers: request.headers });
+		response.writeHead(500, { "content-type": "application/json" }).end("{}");
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	return { seen, address: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+};
+
+describe("providers", () => {
+	it("lists nothing that was not added, and offers every type to add", async () => {
+		const setup = await setupModels({}, home());
+		expect(await setup.providers()).toEqual([]);
+		const types = setup.types();
+		expect(types.find((type) => type.id === "anthropic")).toMatchObject({ generic: false });
+		expect(
+			types
+				.find((type) => type.id === "openai")!
+				.methods.map((method) => method.type)
+				.sort(),
+		).toEqual(["api_key", "oauth"]);
+		expect(types.find((type) => type.id === "openai-compatible")).toMatchObject({
+			generic: true,
+			api: "openai-completions",
+		});
+		expect(setup.list().map((model) => model.provider)).toEqual(["faux"]);
+	});
+
+	it("keeps two providers of one type apart: ids, names, keys, addresses, models", async () => {
+		const server = await endpoint();
+		try {
+			const dir = home();
+			const setup = await setupModels({}, dir);
+			const first = await setup.add("anthropic", { apiKey: "key-one" });
+			const second = await setup.add("anthropic", {
+				apiKey: "key-two",
+				baseUrl: `${server.address}/`,
+				headers: { "x-team": "b" },
+			});
+			expect(first).toMatch(/^anthropic-[0-9a-f]{4}$/);
+			expect(second).not.toBe(first);
+			const listed = await setup.providers();
+			expect(listed.map((provider) => [provider.id, provider.name, provider.type])).toEqual([
+				[first, "Anthropic", "anthropic"],
+				[second, "Anthropic 2", "anthropic"],
+			]);
+			expect(listed.every((provider) => provider.auth.configured && provider.stored === "api_key")).toBe(true);
+			expect(JSON.stringify(listed)).not.toContain("key-one");
+			// Each offers the type's models under its own id.
+			const one = setup.list().filter((model) => model.provider === first);
+			const two = setup.list().filter((model) => model.provider === second);
+			expect(one.length).toBeGreaterThan(0);
+			expect(two.map((model) => model.id)).toEqual(one.map((model) => model.id));
+
+			const model = setup.models.getModel(second, two[0]!.id)!;
+			expect(model.baseUrl).toBe(server.address);
+			await setup.models.completeSimple(model, say, { maxRetries: 0 } as never).catch(() => undefined);
+			expect(server.seen[0]!.headers["x-api-key"]).toBe("key-two");
+			expect(server.seen[0]!.headers["x-team"]).toBe("b");
+
+			// A new name is only a name; a cleared address is the type's again; both are kept across a restart.
+			await setup.update(second, { name: "Work", baseUrl: "" });
+			const again = await setupModels({}, dir);
+			const work = (await again.providers()).find((provider) => provider.id === second)!;
+			expect(work).toMatchObject({ name: "Work", config: {} });
+			expect(again.models.getModel(second, two[0]!.id)!.baseUrl).toBe(
+				setup.models.getModel(first, one[0]!.id)!.baseUrl,
+			);
+		} finally {
+			server.close();
+		}
+	}, 30_000);
+
+	it("turns one off without losing it, and removes one for good", async () => {
+		const dir = home();
+		const setup = await setupModels({}, dir);
+		const id = await setup.add("anthropic", { apiKey: "key" });
+		await setup.setEnabled(id, false);
+		expect(setup.list().some((model) => model.provider === id)).toBe(false);
+		expect((await setup.providers())[0]).toMatchObject({ id, enabled: false, modelCount: 0, stored: "api_key" });
+		await setup.setEnabled(id, true);
+		expect(setup.list().some((model) => model.provider === id)).toBe(true);
+
+		await setup.remove(id);
+		expect(await setup.providers()).toEqual([]);
+		expect(setup.list().map((model) => model.provider)).toEqual(["faux"]);
+		expect(JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"))).toEqual({});
+		expect(kept(dir).retired).toEqual([id]);
+		await expect(setup.remove(id)).rejects.toThrow(/No such provider/);
+		await expect(setup.add("nope", {})).rejects.toThrow(/No such provider type/);
+	});
+
+	it("makes a generic provider from an address, a key and models, and sends its headers", async () => {
+		const server = await endpoint();
+		try {
+			const setup = await setupModels({}, home());
+			await expect(setup.add("openai-compatible", { models: [{ id: "m" }] })).rejects.toThrow(/base URL/);
+			await expect(setup.add("openai-compatible", { baseUrl: "ftp://x" })).rejects.toThrow(/http/);
+			const id = await setup.add("openai-compatible", {
+				name: "Local",
+				baseUrl: server.address,
+				apiKey: "local-key",
+				headers: { "x-proxy": "yes" },
+				models: [{ id: "some-model", contextWindow: 32_000 }],
+			});
+			const info = (await setup.providers())[0]!;
+			expect(info).toMatchObject({ id, name: "Local", type: "openai-compatible", stored: "api_key", modelCount: 1 });
+			expect(info.config).toEqual({
+				baseUrl: server.address,
+				headers: { "x-proxy": "yes" },
+				api: "openai-completions",
+				models: [{ id: "some-model", contextWindow: 32_000 }],
+			});
+			const model = setup.models.getModel(id, "some-model")!;
+			await setup.models.completeSimple(model, say, { maxRetries: 0 } as never).catch(() => undefined);
+			expect(server.seen[0]!.headers.authorization).toBe("Bearer local-key");
+			// Headers used to be set on the provider, where pi does not read them.
+			expect(server.seen[0]!.headers["x-proxy"]).toBe("yes");
+			// An empty key in a change keeps the key.
+			await setup.update(id, { apiKey: "", models: [{ id: "other" }] });
+			expect((await setup.providers())[0]).toMatchObject({ stored: "api_key", modelCount: 1 });
+		} finally {
+			server.close();
+		}
+	}, 30_000);
+
+	it("hides models of the type's catalog and adds ones it lacks", async () => {
+		const setup = await setupModels({}, home());
+		const id = await setup.add("anthropic", { apiKey: "key" });
+		const before = setup.list().filter((model) => model.provider === id);
+		await setup.update(id, { hidden: [before[0]!.id], models: [{ id: "claude-next", name: "Next" }] });
+		const after = setup.list().filter((model) => model.provider === id);
+		expect(after.some((model) => model.id === before[0]!.id)).toBe(false);
+		expect(after.find((model) => model.id === "claude-next")).toMatchObject({ name: "Next", provider: id });
+		expect(after.length).toBe(before.length);
+		expect(setup.models.getModel(id, "claude-next")!.api).toBe("anthropic-messages");
+	});
+
+	it("adds what the environment configures once, and does not bring it back when removed", async () => {
+		const dir = home();
+		const env = {
+			ANTHROPIC_API_KEY: "from-env",
+			OPENAI_API_KEY: "sk-env",
+			OPENAI_BASE_URL: "https://llm.example.test/v1",
+			OPENAI_MODEL: "gpt-x",
+		};
+		const setup = await setupModels(env, dir);
+		const listed = await setup.providers();
+		expect(listed.map((provider) => [provider.id, provider.type, provider.auth.source])).toEqual([
+			["openai", "openai-compatible", "environment"],
+			["anthropic", "anthropic", "environment"],
+		]);
+		expect(listed[0]).toMatchObject({ name: "OpenAI-compatible (llm.example.test)", modelCount: 1 });
+		// The key is read where it is: nothing of it is kept.
+		expect(readFileSync(join(dir, "providers.json"), "utf8")).not.toContain("sk-env");
+		expect(kept(dir).providers.openai.apiKey).toBe("$OPENAI_API_KEY");
+		// One of the same type added by hand does not get the environment's key.
+		const mine = await setup.add("anthropic", {});
+		expect((await setup.providers()).find((provider) => provider.id === mine)!.auth.configured).toBe(false);
+
+		await setup.remove("openai");
+		await setup.remove("anthropic");
+		const again = await setupModels(env, dir);
+		expect((await again.providers()).map((provider) => provider.id)).toEqual([mine]);
+		// A variable that appears later is still added, once.
+		const later = await setupModels({ ...env, GEMINI_API_KEY: "g" }, dir);
+		expect((await later.providers()).map((provider) => provider.type)).toEqual(["anthropic", "google"]);
+	});
+
+	it("turns what was kept before into providers under the ids they had", async () => {
+		const dir = home();
+		writeFileSync(
+			join(dir, "providers.json"),
+			JSON.stringify({
+				lab: { name: "Lab", baseUrl: "http://lab.test/v1", apiKey: "lab-key", models: [{ id: "lab-1" }] },
+			}),
+		);
+		writeFileSync(join(dir, "endpoints.json"), JSON.stringify({ google: { baseUrl: "https://proxy.test" } }));
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "stored" } }));
+		const setup = await setupModels({ GEMINI_API_KEY: "g" }, dir);
+		const listed = await setup.providers();
+		expect(listed.map((provider) => [provider.id, provider.type, provider.name])).toEqual([
+			["lab", "openai-compatible", "Lab"],
+			["anthropic", "anthropic", "Anthropic"],
+			["google", "google", "Google"],
+		]);
+		expect(listed.find((provider) => provider.id === "google")).toMatchObject({
+			config: { baseUrl: "https://proxy.test" },
+			auth: { configured: true, source: "environment" },
+		});
+		expect(listed.find((provider) => provider.id === "anthropic")).toMatchObject({ stored: "api_key" });
+		expect(setup.has({ provider: "lab", modelId: "lab-1" })).toBe(true);
+		expect(setup.list().some((model) => model.provider === "anthropic")).toBe(true);
+		// The files of before are kept aside.
+		expect(existsSync(join(dir, "providers.v1.json"))).toBe(true);
+		expect(existsSync(join(dir, "endpoints.v1.json"))).toBe(true);
+		expect(existsSync(join(dir, "endpoints.json"))).toBe(false);
+		expect(kept(dir).version).toBe(2);
+	});
+});
