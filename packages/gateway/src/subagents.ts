@@ -16,6 +16,7 @@ import type { SubagentRecord } from "@argonium/shared";
 import { DEFAULT_MAX_TURNS } from "./agents.ts";
 import type { DurableView } from "./project.ts";
 import { textOf } from "./project.ts";
+import type { Worktree } from "./worktrees.ts";
 
 /** Running at once per session, unless Settings say otherwise. More are refused: the model does the work itself, or waits for one to end. */
 export const MAX_RUNNING = 8;
@@ -45,6 +46,10 @@ export interface StoredSubagent extends SubagentRecord {
 	readOnly?: boolean;
 	systemPrompt?: string;
 	tools?: string[];
+	/** What the last round left in its worktree, for the model. */
+	worktreeLeft?: string;
+	/** Its own git worktree, when it was started with one and that could be made (worktrees.ts). */
+	worktree?: Worktree;
 	/** How many replies its conversation held when the round began: the round's turns are counted from there. */
 	turnBase?: number;
 	startKey?: string;
@@ -62,18 +67,31 @@ interface Conversation {
 export interface SubagentHost {
 	context: unknown;
 	/** A new conversation for a subagent of `sessionId`, with the model its parent runs on. */
-	/** With `forkAt`, it starts from the session's conversation as it was before the call of that id, if there is a before. */
+	/**
+	 * With `forkAt`, it starts from the session's conversation as it was before the call of that id, if there is a
+	 * before. With `worktree`, in a git worktree of that name, if one can be made; `note` says why not.
+	 */
 	create(
 		sessionId: string,
-		options: { model: unknown; thinking?: string; tools?: string[]; forkAt?: string },
-	): Promise<{ conversation: Conversation; forked: boolean }>;
+		options: { model: unknown; thinking?: string; tools?: string[]; forkAt?: string; worktree?: string },
+	): Promise<{ conversation: Conversation; forked: boolean; worktree?: Worktree; note?: string }>;
+	/** What it left in its worktree, in words for the model; a worktree with nothing in it is removed. */
+	settleWorktree(worktree: Worktree): string;
+	ensureWorktree(worktree: Worktree): void;
 	conversation(id: number | string): Promise<Conversation | undefined>;
 	stored(sessionId: string): StoredSubagent[];
 	/** Write the session's subagents; `child` also makes the conversation answer to the session's permissions. */
 	store(
 		sessionId: string,
 		subagents: StoredSubagent[],
-		child?: { conversationId: number | string; readOnly: boolean; tools?: string[]; id: string; name: string },
+		child?: {
+			conversationId: number | string;
+			readOnly: boolean;
+			tools?: string[];
+			cwd?: string;
+			id: string;
+			name: string;
+		},
 	): Promise<void>;
 	sessions(): string[];
 	/** How many of a session's may run at once. */
@@ -163,6 +181,7 @@ export function createSubagents(host: SubagentHost) {
 			if (started?.status !== "running") return;
 			const conversation = await host.conversation(started.conversationId);
 			if (!conversation) throw new Error("its conversation is gone");
+			if (started.worktree && started.round > 1) host.ensureWorktree(started.worktree);
 			const read = async () => {
 				const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
 				const value = watch.value as DurableView;
@@ -242,10 +261,12 @@ export function createSubagents(host: SubagentHost) {
 					: over === "told"
 						? `Told to wrap up at the turn limit (${limit} turns).`
 						: undefined;
+			const left = record.worktree ? host.settleWorktree(record.worktree) : undefined;
 			const closed: StoredSubagent = {
 				...record,
 				turns: repliesIn(view) - base,
 				...(limitNote ? { notes: [...(record.notes ?? []), limitNote] } : {}),
+				...(left ? { worktreeLeft: left } : {}),
 				status: stopped ? "stopped" : failed ? "failed" : "completed",
 				endedAt: Date.now(),
 				toolUses: view.entries.filter((entry) => entry.kind === "pi.tool-result").length,
@@ -300,6 +321,8 @@ export function createSubagents(host: SubagentHost) {
 			inheritContext?: boolean;
 			notes?: string[];
 			maxTurns?: number;
+			/** Work in a git worktree of its own. */
+			worktree?: boolean;
 			/** `mention`: the user started it from the composer. */
 			origin?: "tool" | "mention";
 			/** Starting twice with the same key starts one. */
@@ -324,7 +347,15 @@ export function createSubagents(host: SubagentHost) {
 					`${running} subagents are already running, which is the limit. Do this task yourself, or wait for one to finish.`,
 				);
 			const { agent } = options;
-			const { conversation, forked } = await host.create(sessionId, {
+			const id = randomBytes(4).toString("hex").slice(0, 6);
+			const handle = handleFor(sessionId, agent.name, options.name);
+			const {
+				conversation,
+				forked,
+				worktree,
+				note: worktreeNote,
+			} = await host.create(sessionId, {
+				...(options.worktree ? { worktree: `${handle}-${id}` } : {}),
 				model: options.model,
 				...(options.thinking ? { thinking: options.thinking } : {}),
 				...(agent.tools ? { tools: agent.tools } : {}),
@@ -335,11 +366,14 @@ export function createSubagents(host: SubagentHost) {
 				...(options.inheritContext && !forked
 					? ["There was nothing to inherit yet: it started from the task alone."]
 					: []),
+				...(worktree ? [`Works in its own worktree ${worktree.path}, on branch ${worktree.branch}.`] : []),
+				...(worktreeNote ? [worktreeNote] : []),
 			];
 			const now = Date.now();
 			const record: StoredSubagent = {
-				id: randomBytes(4).toString("hex").slice(0, 6),
-				handle: handleFor(sessionId, agent.name, options.name),
+				id,
+				handle,
+				...(worktree ? { worktree } : {}),
 				agent: agent.name,
 				...(agent.displayName ? { agentDisplayName: agent.displayName } : {}),
 				...(agent.color ? { agentColor: agent.color } : {}),
@@ -368,6 +402,7 @@ export function createSubagents(host: SubagentHost) {
 				conversationId: record.conversationId,
 				readOnly: agent.readOnly,
 				...(agent.tools ? { tools: agent.tools } : {}),
+				...(worktree ? { cwd: worktree.cwd } : {}),
 				id: record.id,
 				name: `${record.handle}: ${record.description}`,
 			});
@@ -498,6 +533,8 @@ const seconds = (record: SubagentRecord) =>
 /** What the session's model is told when a background subagent's round ends. The first line is the gateway's. */
 export function noticeOf(record: StoredSubagent): string {
 	const head = `[subagent ${record.handle} (id ${record.id}, ${record.agent}) ${record.status} after ${seconds(record)}s, ${record.toolUses ?? 0} tool calls]`;
+	if (record.worktreeLeft)
+		return noticeOf({ ...record, worktreeLeft: undefined }).replace("]\n", `]\n${record.worktreeLeft}\n`);
 	if (!record.result) return `${head}\n${record.error ?? "It left no report."}`;
 	const cut = record.result.length > NOTICE_REPORT_CHARS;
 	return [
@@ -512,7 +549,7 @@ export function noticeOf(record: StoredSubagent): string {
 export function describe(record: StoredSubagent): string {
 	const head = `${record.handle} (id ${record.id}, ${record.agent}): ${record.status}${record.status === "running" ? `, ${seconds(record)}s so far` : ` after ${seconds(record)}s, ${record.toolUses ?? 0} tool calls`}`;
 	if (record.status === "running") return `${head}\nIt has not reported yet. You will be told when it does.`;
-	return `${head}\n\n${record.result ?? record.error ?? "It left no report."}`;
+	return `${head}${record.worktreeLeft ? `\n${record.worktreeLeft}` : ""}\n\n${record.result ?? record.error ?? "It left no report."}`;
 }
 
 export const agentToolDescription = () =>
@@ -529,7 +566,7 @@ export const agentToolDescription = () =>
 		"Running:",
 		"- `run_in_background` defaults to true: the call returns at once and you are told when the subagent finishes. Go on with other work meanwhile. Do not poll, sleep, or call get_subagent_result in a loop, and never guess or make up a result that has not arrived. When nothing is left but waiting, end your turn.",
 		"- Set `run_in_background` to false only when your very next step depends on the result; the call then waits for the subagent.",
-		"- Subagents that change files at the same time must not touch the same files. Say in each prompt which files are its own.",
+		'- Subagents that change files at the same time must not touch the same files. Say in each prompt which files are its own, or give each `isolation: "worktree"`: it then works in a git worktree of its own, from the commit that is checked out (changes not committed here are not in it), and you are told the branch its changes are on, to look at and merge. A worktree left without changes is removed.',
 		"- steer_subagent corrects a running subagent, or gives a finished one more to do in the same conversation (it remembers what it did). stop_subagent ends one whose work is no longer needed.",
 		"",
 		"Writing the prompt:",

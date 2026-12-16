@@ -27,7 +27,7 @@ import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { bool, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
@@ -62,6 +62,7 @@ import {
 	subagentPrompt,
 	subagentSessionId,
 } from "./subagents.ts";
+import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
@@ -102,7 +103,7 @@ export interface SessionRecord {
 	/** The name was made up from the first exchange; the user has not chosen one. */
 	autoNamed?: boolean;
 	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
-	children?: { conversationId: number | string; readOnly: boolean; tools?: string[] }[];
+	children?: { conversationId: number | string; readOnly: boolean; tools?: string[]; cwd?: string }[];
 	/** The session's subagents, oldest first (subagents.ts). */
 	subagents?: StoredSubagent[];
 	/** This entry is a subagent's conversation, of that session: it can be opened, and is in no list. */
@@ -241,12 +242,18 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		for (const [id, record] of Object.entries(index)) if (String(record.conversationId) === key) return id;
 		return sessionIdOf(key);
 	};
+	/** Where a conversation works: its session's folder, or for a subagent with a worktree of its own, that. */
+	const cwdOf = (conversationId: unknown) => {
+		const record = index[sessionOfConversation(conversationId)];
+		const child = record?.children?.find((candidate) => String(candidate.conversationId) === String(conversationId));
+		return child?.cwd ?? record?.cwd ?? config.defaultCwd;
+	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
-	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }) => {
+	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }, cwd?: string) => {
 		const record = index[sessionId];
 		const rules = [...settings.argon.permissions.rules, ...(record?.grants ?? [])];
-		return needsApproval(call, modeOf(sessionId), record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
+		return needsApproval(call, modeOf(sessionId), cwd ?? record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
 	};
 
 	const subagents: Subagents = createSubagents({
@@ -293,7 +300,19 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 							context,
 						)) as never,
 						forked: true,
+						...(options.worktree
+							? { note: "No worktree of its own: one that inherits the conversation works where that was held." }
+							: {}),
 					};
+			}
+			let worktree: Worktree | undefined;
+			let note: string | undefined;
+			if (options.worktree) {
+				try {
+					worktree = createWorktree(index[sessionId]!.cwd, options.worktree);
+				} catch (error) {
+					note = `No worktree of its own (${error instanceof Error ? error.message : String(error)}): it works in the project's folder.`;
+				}
 			}
 			const conversation = (await harness.createConversation(
 				{
@@ -301,14 +320,27 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					ownership: { kind: "ownerless" },
 					agent: {
 						...base,
+						...(worktree ? { cwd: worktree.cwd } : {}),
 						...(options.thinking ? { thinkingLevel: options.thinking as never } : {}),
 						modelTools: { remove: hidden as never },
 					},
 				},
 				context,
 			)) as never;
-			return { conversation, forked: false };
+			return { conversation, forked: false, ...(worktree ? { worktree } : {}), ...(note ? { note } : {}) };
 		},
+		settleWorktree: (worktree) => {
+			const left = settleWorktree(worktree);
+			if (!left.kept) return "It changed nothing in its worktree, which was removed.";
+			const parts = [
+				...(left.commits ? [`${left.commits} commit${left.commits === 1 ? "" : "s"}`] : []),
+				...(left.uncommitted
+					? [`${left.uncommitted} file${left.uncommitted === 1 ? "" : "s"} changed and not committed`]
+					: []),
+			];
+			return `Its changes are in the worktree ${worktree.path}, on branch ${worktree.branch}${parts.length ? ` (${parts.join(", ")})` : ""}. They are not in the project's folder until merged.`;
+		},
+		ensureWorktree,
 		conversation: async (id) => (await harness.conversation(id as never, context)) as never,
 		stored: (sessionId) => index[sessionId]?.subagents ?? [],
 		store: async (sessionId, list, child) => {
@@ -327,6 +359,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 									conversationId: child.conversationId,
 									readOnly: child.readOnly,
 									...(child.tools ? { tools: child.tools } : {}),
+									...(child.cwd ? { cwd: child.cwd } : {}),
 								},
 							],
 						}
@@ -337,7 +370,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				const now = Date.now();
 				await writeRecord(subagentSessionId(sessionId, child.id), {
 					conversationId: child.conversationId,
-					cwd: current.cwd,
+					cwd: child.cwd ?? current.cwd,
 					name: child.name,
 					firstMessage: child.name,
 					messageCount: 1,
@@ -392,6 +425,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			description?: string;
 			name?: string;
 			maxTurns?: number;
+			worktree?: boolean;
 		},
 	) => {
 		const types = agentTypes(index[sessionId]!.cwd);
@@ -430,6 +464,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			...(wanted.startKey ? { startKey: wanted.startKey } : {}),
 			...(wanted.origin ? { origin: wanted.origin } : {}),
 			...(wanted.maxTurns ? { maxTurns: wanted.maxTurns } : {}),
+			// Only one that may change files has use for a worktree.
+			...((wanted.worktree || type.isolation === "worktree") && !type.readOnly ? { worktree: true } : {}),
 			background: wanted.background,
 			model,
 		});
@@ -452,6 +488,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
 			run_in_background: opt(bool({ description: "Default true." })),
 			inherit_context: opt(bool({ description: "Start it from a copy of this conversation. Default false." })),
+			isolation: opt(oneOf(["worktree"], { description: "worktree: it works in a git worktree of its own." })),
 			max_turns: opt(num({ minimum: 1, description: "Model turns it gets before it is told to wrap up. Default 60." })),
 		}),
 		async execute(args, api, ctx) {
@@ -470,13 +507,16 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					...(args.description ? { description: args.description } : {}),
 					...(args.name ? { name: args.name } : {}),
 					...(args.max_turns ? { maxTurns: args.max_turns } : {}),
+					...(args.isolation === "worktree" ? { worktree: true } : {}),
 				});
 			} catch (error) {
 				return textResult(error instanceof Error ? error.message : String(error), true);
 			}
+			// What the model should know at once: above all a worktree that was asked for and could not be made.
+			const said = (record.notes ?? []).map((note) => `\n${note}`).join("");
 			const started = (now: StoredSubagent) =>
 				textResult(
-					`Started ${now.handle} (id ${now.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.`,
+					`Started ${now.handle} (id ${now.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.${said}`,
 				);
 			// The record, not the argument: the user may have moved it to the background before a restart.
 			if (record.mode === "background") return started(record);
@@ -558,7 +598,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const key = call.id;
 					const taskId = String(api.taskId);
 					const sessionId = sessionOfConversation(api.conversationId);
-					const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
+					const cwd = cwdOf(api.conversationId);
 					const state = await api.readSignal(Approval, key, ctx);
 					const child = index[sessionId]?.children?.find(
 						(candidate) => String(candidate.conversationId) === String(api.conversationId),
@@ -645,7 +685,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					// Taken before the call runs, whether or not it has to wait: afterwards the old content is gone.
 					const diffs = previews.take(key, call, cwd);
 					if (state === undefined) {
-						if (!mustAsk(sessionId, call)) {
+						if (!mustAsk(sessionId, call, cwd)) {
 							settle();
 							return undefined;
 						}
@@ -704,7 +744,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				jobs,
 				session: (conversationId) => {
 					const sessionId = sessionOfConversation(conversationId);
-					const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
+					const cwd = cwdOf(conversationId);
 					return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
 				},
 				// Read per command, so a change in Settings applies to the next one.

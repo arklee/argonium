@@ -35,6 +35,8 @@ export interface AgentDefinition {
 	thinking?: string;
 	/** It reads and reports, and changes nothing. */
 	readOnly: boolean;
+	/** `worktree`: each one of this type works in a git worktree of its own. */
+	isolation?: "worktree";
 	/** Model turns it gets for one round before it is told to wrap up; absent: the default. */
 	maxTurns?: number;
 	/** What it is told besides the rules every subagent gets. */
@@ -138,6 +140,7 @@ function readDefinition(path: string, source: "user" | "project"): AgentDefiniti
 		...(model ? { model } : {}),
 		...(thinking ? { thinking } : {}),
 		...(maxTurns ? { maxTurns } : {}),
+		...(textOf(fields.isolation) === "worktree" ? { isolation: "worktree" as const } : {}),
 		readOnly: mode === "read-only",
 		systemPrompt: body,
 		...(warnings.length ? { warnings } : {}),
@@ -179,6 +182,7 @@ const fileOf = (agent: {
 	model?: string;
 	thinking?: string;
 	maxTurns?: number;
+	isolation?: "worktree";
 	readOnly: boolean;
 	systemPrompt: string;
 }) => {
@@ -192,6 +196,7 @@ const fileOf = (agent: {
 		...(agent.thinking ? [`thinking: ${agent.thinking}`] : []),
 		...(agent.maxTurns ? [`maxTurns: ${agent.maxTurns}`] : []),
 		...(agent.readOnly ? ["permissionMode: read-only"] : []),
+		...(agent.isolation ? [`isolation: ${agent.isolation}`] : []),
 	];
 	return `---\n${front.join("\n")}\n---\n\n${agent.systemPrompt.trim()}\n`;
 };

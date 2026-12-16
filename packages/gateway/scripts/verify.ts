@@ -5,8 +5,8 @@
  *
  *   npm run verify
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -977,6 +977,66 @@ async function main() {
 			/runaway .*stopped/.test(noticesOf("runaway")[0]!.title),
 		short(JSON.stringify([recordOf("runaway")?.status, recordOf("runaway")?.turns, recordOf("runaway")?.notes])),
 	);
+	// Asked for where there is no repository: it works in the project's folder, and the model is told so.
+	await h.prompt(call("Agent", { prompt: "!echo plain", name: "plain", isolation: "worktree" }), "h-26");
+	await h.until("plain's notice", () => noticesOf("plain").length === 1 && h.idle(), 30_000);
+	const plainStart = Object.values(h.state.tools).findLast((tool) => /Started plain/.test(tool.output ?? ""));
+	check(
+		"子代理：不是 git 仓库时 isolation worktree 退回项目目录，并告诉模型",
+		(plainStart?.output ?? "").includes("No worktree of its own (this folder is not in a git repository") &&
+			(recordOf("plain")?.notes ?? []).some((note) => note.startsWith("No worktree of its own")) &&
+			recordOf("plain")?.status === "completed",
+		short(plainStart?.output ?? ""),
+	);
+
+	// A worktree of its own: what it changes is on a branch, not in the project's folder; one left unchanged is removed.
+	const repo = realpathSync(mkdtempSync(join(tmpdir(), "argonium-verify-repo-")));
+	const inRepo = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+	inRepo("init", "--quiet");
+	inRepo("config", "user.email", "verify@example.com");
+	inRepo("config", "user.name", "verify");
+	writeFileSync(join(repo, "base.txt"), "base\n");
+	inRepo("add", ".");
+	inRepo("commit", "--quiet", "-m", "base");
+	const w = new Mirror("w");
+	await w.create(repo);
+	await w.client.request("sessions.setPermissionMode", { sessionId: w.state.sessionId, mode: "full-access" });
+	const lastOf = () => Object.values(w.state.tools).at(-1);
+	await w.prompt(
+		call("Agent", {
+			prompt: "!echo isolated > made.txt; pwd",
+			name: "maker",
+			isolation: "worktree",
+			run_in_background: false,
+		}),
+		"w-1",
+	);
+	await w.until("maker done", () => /maker .*completed/.test(lastOf()?.output ?? "") && w.idle(), 30_000);
+	const makerOut = lastOf()?.output ?? "";
+	const maker = w.state.subagents?.find((record) => record.handle === "maker");
+	const makerTree = join(repo, ".argonium", "worktrees", `maker-${maker?.id}`);
+	await w.prompt(
+		call("Agent", { prompt: "!cat base.txt", name: "looker", isolation: "worktree", run_in_background: false }),
+		"w-2",
+	);
+	await w.until("looker done", () => /looker .*completed/.test(lastOf()?.output ?? "") && w.idle(), 30_000);
+	const lookerOut = lastOf()?.output ?? "";
+	const looker = w.state.subagents?.find((record) => record.handle === "looker");
+	check(
+		"子代理：isolation worktree 在自己的工作树里改文件，改动留在分支上；没有改动的工作树会被清掉",
+		makerOut.includes(`Its changes are in the worktree ${makerTree}, on branch argonium/maker-${maker?.id}`) &&
+			makerOut.includes("1 file changed and not committed") &&
+			(maker?.notes ?? []).some((note) => note.startsWith("Works in its own worktree")) &&
+			existsSync(join(makerTree, "made.txt")) &&
+			!existsSync(join(repo, "made.txt")) &&
+			inRepo("status", "--porcelain") === "" &&
+			lookerOut.includes("It changed nothing in its worktree, which was removed.") &&
+			lookerOut.includes("base") &&
+			!existsSync(join(repo, ".argonium", "worktrees", `looker-${looker?.id}`)) &&
+			inRepo("branch", "--list", "argonium/*").split("\n").length === 1,
+		short(makerOut.replace(/\n/g, " | ")),
+	);
+	w.client.close();
 	done = answersBefore();
 
 	// ---- background jobs ----
