@@ -117,6 +117,11 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 		events.push(target.retry ? { type: "retry_started", ...target.retry } : { type: "retry_ended" });
 	}
 
+	for (const subagent of target.subagents ?? []) {
+		const before = previous.subagents?.find((other) => other.id === subagent.id);
+		if (canonical(before) !== canonical(subagent)) events.push({ type: "subagent_changed", subagent });
+	}
+
 	// Background processes: one event carries the state on the call and, with `command`, lists a running one.
 	const commands = new Map(target.processes?.map((process) => [process.id, process.command]));
 	const told = new Set<number>();

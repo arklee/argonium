@@ -51,6 +51,17 @@ import { needsApproval, readOnlyCommand, suggestRule, wantsOut } from "./permiss
 import { type DurableView, JOB_ENTRY, type PendingApproval, textOf } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
+import {
+	AGENT_TYPES,
+	type AgentType,
+	agentToolDescription,
+	createSubagents,
+	describe as describeSubagent,
+	type StoredSubagent,
+	type Subagents,
+	subagentRules as subagentRulesText,
+	subagentSessionId,
+} from "./subagents.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
@@ -61,7 +72,11 @@ const Approval = defineSignal({
 	schema: obj({ allow: bool(), response: opt(unknown()) }),
 });
 const DAY = 24 * 60 * 60 * 1000;
-const SUBAGENT = "subagent";
+const SUBAGENT = "Agent";
+const SUBAGENT_RESULT = "get_subagent_result";
+const STOP_SUBAGENT = "stop_subagent";
+/** A subagent does its task and reports: these are for the agent the user talks to. */
+const SUBAGENT_TOOLS = new Set([SUBAGENT, SUBAGENT_RESULT, STOP_SUBAGENT]);
 
 export interface SessionRecord {
 	conversationId: number | string;
@@ -87,6 +102,10 @@ export interface SessionRecord {
 	autoNamed?: boolean;
 	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
 	children?: { conversationId: number | string; readOnly: boolean }[];
+	/** The session's subagents, oldest first (subagents.ts). */
+	subagents?: StoredSubagent[];
+	/** This entry is a subagent's conversation, of that session: it can be opened, and is in no list. */
+	parent?: string;
 	/** Bookmarks in the session tree, by step id (`<conversation>:<entry>`). */
 	labels?: Record<string, string>;
 	/** Plan Mode is on: the session only reads, and writes its plan file, until the plan is approved. */
@@ -172,6 +191,8 @@ export interface Engine {
 	/** The processes sessions started (exec/jobs.ts). */
 	jobs: JobManager;
 	sandbox: Sandbox;
+	subagents: Subagents;
+	onSubagentsChanged(listener: (sessionId: string) => void): void;
 }
 
 const FILE_TOOL_NAMES = new Set(["read", "edit", "write"]);
@@ -187,6 +208,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	};
 	const pending = new Map<string, PendingApproval & { rawTaskId: unknown; sessionId: string }>();
 	const approvalListeners = new Set<(sessionId: string) => void>();
+	const subagentListeners = new Set<(sessionId: string) => void>();
 	const approvalsChanged = (sessionId: string) =>
 		queueMicrotask(() => {
 			for (const listener of approvalListeners) listener(sessionId);
@@ -201,9 +223,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
 		const key = String(conversationId);
-		for (const [id, record] of Object.entries(index)) if (String(record.conversationId) === key) return id;
+		// A subagent's conversation answers to the session that started it, though it has an entry of its own.
 		for (const [id, record] of Object.entries(index))
 			if (record.children?.some((child) => String(child.conversationId) === key)) return id;
+		for (const [id, record] of Object.entries(index)) if (String(record.conversationId) === key) return id;
 		return sessionIdOf(key);
 	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
@@ -214,83 +237,150 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		return needsApproval(call, modeOf(sessionId), record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
 	};
 
-	const subagentTool = defineTool({
+	const subagents: Subagents = createSubagents({
+		context,
+		create: async (sessionId, model, readOnly) =>
+			(await harness.createConversation(
+				{
+					// Its own conversation: stopping the session's reply does not stop it, and it keeps nothing waiting.
+					ownership: { kind: "ownerless" },
+					agent: {
+						...startingAgent((model as ModelChoice | undefined) ?? models.model, index[sessionId]!.cwd),
+						extensions: { add: [subagentRules[String(readOnly)]!] },
+						// It does its task and reports: no questions to the user, no plans, no subagents of its own.
+						modelTools: { remove: [askTool, exitPlanModeTool, agentTool, subagentResultTool, stopSubagentTool] },
+					},
+				},
+				context,
+			)) as never,
+		conversation: async (id) => (await harness.conversation(id as never, context)) as never,
+		stored: (sessionId) => index[sessionId]?.subagents ?? [],
+		store: async (sessionId, list, child) => {
+			const current = index[sessionId];
+			if (!current) return;
+			const children = current.children ?? [];
+			const fresh = child && !children.some((other) => String(other.conversationId) === String(child.conversationId));
+			await writeRecord(sessionId, {
+				...current,
+				subagents: list,
+				...(child && fresh
+					? { children: [...children, { conversationId: child.conversationId, readOnly: child.readOnly }] }
+					: {}),
+			});
+			// Its conversation can be opened like a session's, to read what it did; it is in no list.
+			if (child && fresh) {
+				const now = Date.now();
+				await writeRecord(subagentSessionId(sessionId, child.id), {
+					conversationId: child.conversationId,
+					cwd: current.cwd,
+					name: child.name,
+					firstMessage: child.name,
+					messageCount: 1,
+					createdAt: now,
+					modifiedAt: now,
+					parent: sessionId,
+					...(current.createdBy ? { createdBy: current.createdBy } : {}),
+				});
+			}
+		},
+		sessions: () => Object.keys(index).filter((id) => !index[id]!.deleted && !index[id]!.parent),
+		tell: (sessionId, text, wake, requestId, subagentId) =>
+			tellSession(sessionId, text, wake, requestId, { subagent: subagentId, held: !wake }),
+		quiet: (sessionId) => index[sessionId]?.jobsQuiet === true,
+		dropApprovals: (sessionId, conversationId) => {
+			let dropped = false;
+			for (const [taskId, item] of pending)
+				if (item.subagent === String(conversationId) && pending.delete(taskId)) dropped = true;
+			if (dropped) approvalsChanged(sessionId);
+		},
+		waitingApproval: (conversationId) => [...pending.values()].some((item) => item.subagent === String(conversationId)),
+		changed: (sessionId) => {
+			for (const listener of subagentListeners) listener(sessionId);
+		},
+		log,
+	});
+
+	const textResult = (text: string, isError = false) => ({
+		...(isError ? { isError: true } : {}),
+		output: [{ type: "text" as const, text }],
+	});
+	const agentTool = defineTool({
 		name: SUBAGENT,
 		callers: ["model"],
-		description: [
-			"Hand a self-contained task to a subagent and wait for its report. The subagent starts with no knowledge of this conversation: put everything it needs in `task` (goal, paths, what to report back).",
-			'`agent`: "explore" only reads (searching and reading code, answering questions about it); "general" can also change files and run commands, under the same permissions as you.',
-			"Use it for broad searches and independent side tasks whose details you do not need in your own context. Several calls in one message run in parallel. Do not use it for a single file read or a simple command.",
-		].join("\n"),
+		// Run again after a restart, the call finds the subagent it started.
+		replay: "safe",
+		description: agentToolDescription(),
 		parameters: obj({
-			task: str({ minLength: 1, description: "The complete task, with everything the subagent needs to know." }),
-			agent: opt(oneOf(["explore", "general"], { description: 'Default "general".' })),
+			prompt: str({ minLength: 1, description: "The complete task, with everything the subagent needs to know." }),
+			description: opt(str({ description: "Three to five words on the task, for the user to see." })),
+			subagent_type: opt(oneOf(Object.keys(AGENT_TYPES) as [AgentType, ...AgentType[]])),
+			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
+			run_in_background: opt(bool({ description: "Default true." })),
 		}),
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
-			const record = index[sessionId];
-			if (!record) throw new Error("This conversation belongs to no session.");
-			const readOnly = args.agent === "explore";
-			// Remembered in the call's task: a rerun after a restart waits for the same subagent instead of starting another.
-			let childId = await api.memo<string | number>("argonium.subagent.conversation", ctx);
-			let submissionId = await api.memo<string | number>("argonium.subagent.submission", ctx);
-			if (childId === undefined) {
-				const parent = (await api.agent(ctx)) as { model?: ModelChoice };
-				const conversation = await harness.createConversation(
-					{
-						ownership: { kind: "task", taskId: api.taskId },
-						agent: startingAgent(parent.model ?? models.model, record.cwd),
-					},
-					ctx,
-				);
-				childId = await api.memo("argonium.subagent.conversation", conversation.id as never as string | number, ctx);
-			}
-			const current = index[sessionId] ?? record;
-			if (!current.children?.some((child) => String(child.conversationId) === String(childId))) {
-				await writeRecord(sessionId, {
-					...current,
-					children: [...(current.children ?? []), { conversationId: childId, readOnly }],
-				});
-			}
-			const conversation = await harness.conversation(childId as never, ctx);
-			if (!conversation) throw new Error("The subagent's conversation is gone.");
+			if (!index[sessionId]) throw new Error("This conversation belongs to no session.");
+			const background = args.run_in_background !== false;
+			const parent = (await api.agent(ctx)) as { model?: ModelChoice };
+			let record: StoredSubagent;
 			try {
-				if (submissionId === undefined) {
-					const submission = await conversation.submit({ type: "input", content: args.task }, ctx);
-					submissionId = await api.memo("argonium.subagent.submission", submission.id as never as string | number, ctx);
-				}
-				const submission = await harness.submission(submissionId as never, ctx);
-				await submission?.wait(ctx);
-				const watch = await conversation.watch(ctx, { min: 5000, max: 10000 });
-				const view = watch.value as unknown as DurableView;
-				await watch.stop();
-				const answers = view.entries.filter((entry) => entry.kind === "pi.assistant");
-				const last = answers.at(-1)?.model?.at(-1);
-				const report = textOf(last?.content).trim();
-				const toolCalls = view.entries.filter((entry) => entry.kind === "pi.tool-result").length;
-				if (last?.stopReason === "error" || last?.stopReason === "aborted" || !report) {
-					return {
-						isError: true,
-						output: [
-							{
-								type: "text",
-								text: `The subagent ended without a report${last?.errorMessage ? `: ${last.errorMessage}` : "."}`,
-							},
-						],
-					};
-				}
-				return {
-					output: [{ type: "text", text: report }],
-					details: { agent: args.agent ?? "general", toolCalls, llmCalls: answers.length },
-				};
-			} finally {
-				// Whatever its calls were still waiting for is moot now.
-				let dropped = false;
-				for (const [taskId, item] of pending) {
-					if (item.subagent === String(childId) && pending.delete(taskId)) dropped = true;
-				}
-				if (dropped) approvalsChanged(sessionId);
+				record = await subagents.start({
+					sessionId,
+					prompt: args.prompt,
+					agent: args.subagent_type ?? "general-purpose",
+					...(args.description ? { description: args.description } : {}),
+					...(args.name ? { name: args.name } : {}),
+					toolCallId: api.callId,
+					background,
+					model: parent.model,
+				});
+			} catch (error) {
+				return textResult(error instanceof Error ? error.message : String(error), true);
 			}
+			if (background)
+				return textResult(
+					`Started ${record.handle} (id ${record.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.`,
+				);
+			await subagents.settled(sessionId, record.id, ctx.abortSignal);
+			if (ctx.abortSignal?.aborted) {
+				// The user stopped the reply that was waiting on it: it goes too.
+				await subagents.stop(sessionId, record.id, "model");
+				await subagents.settled(sessionId, record.id);
+			}
+			const ended = subagents.find(sessionId, record.id) ?? record;
+			return textResult(describeSubagent(ended), ended.status !== "completed");
+		},
+	});
+	const subagentResultTool = defineTool({
+		name: SUBAGENT_RESULT,
+		callers: ["model"],
+		description:
+			"Read a subagent's status and its whole report (the notice of its end cuts a long one short). With `wait`, wait until it has finished: only when you cannot go on without the result, never in a loop.",
+		parameters: obj({ agent_id: str({ minLength: 1, description: "Its id or name." }), wait: opt(bool()) }),
+		async execute(args, api, ctx) {
+			const sessionId = sessionOfConversation(api.conversationId);
+			const record = subagents.find(sessionId, args.agent_id);
+			if (!record) return textResult(`No subagent ${args.agent_id} in this session.`, true);
+			if (args.wait && record.status === "running") {
+				subagents.expect(sessionId, record.id);
+				await subagents.settled(sessionId, record.id, ctx.abortSignal);
+			}
+			return textResult(describeSubagent(subagents.find(sessionId, record.id) ?? record));
+		},
+	});
+	const stopSubagentTool = defineTool({
+		name: STOP_SUBAGENT,
+		callers: ["model"],
+		description: "Stop a running subagent. What it already changed stays as it is.",
+		parameters: obj({ agent_id: str({ minLength: 1, description: "Its id or name." }) }),
+		async execute(args, api) {
+			const sessionId = sessionOfConversation(api.conversationId);
+			const record = subagents.find(sessionId, args.agent_id);
+			if (!record) return textResult(`No subagent ${args.agent_id} in this session.`, true);
+			if ((await subagents.stop(sessionId, record.id, "model")) === 0)
+				return textResult(`${record.handle} had already ended (${record.status}).`);
+			await subagents.settled(sessionId, record.id);
+			return textResult(`Stopped ${record.handle}.`);
 		},
 	});
 
@@ -311,7 +401,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					);
 					if (child) {
 						// A subagent does its task and reports: it neither asks the user nor starts subagents of its own.
-						if (call.name === ASK || call.name === EXIT_PLAN_MODE || call.name === SUBAGENT)
+						if (call.name === ASK || call.name === EXIT_PLAN_MODE || SUBAGENT_TOOLS.has(call.name))
 							return { block: `Subagents cannot call ${call.name}.` };
 						if (child.readOnly && planModeVerdict(call, cwd, "") !== undefined)
 							return {
@@ -362,7 +452,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 					// Starting a subagent changes nothing by itself; what it does is asked about call by call. A script likewise:
 					// each call it makes comes through here on its own.
-					if (call.name === SUBAGENT || call.name === CODEMODE_TOOL_NAME) return undefined;
+					if (SUBAGENT_TOOLS.has(call.name) || call.name === CODEMODE_TOOL_NAME) return undefined;
 
 					if (index[sessionId]?.planMode && state === undefined) {
 						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
@@ -430,35 +520,46 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;
 			}),
 		],
-		tools: [askTool, exitPlanModeTool, subagentTool],
+		tools: [askTool, exitPlanModeTool, agentTool, subagentResultTool, stopSubagentTool],
 	});
 
 	const registry = createRegistry();
-	registry.install(createPromptExtension(config.home));
-	registry.install(
-		defineExtension({
-			name: "coding-tools",
-			tools: [
-				createReadTool(),
-				createWriteTool(),
-				createEditTool(),
-				// Every command is a job (exec/): one that outlives its wait goes on in the background.
-				...createShellTools({
-					jobs,
-					session: (conversationId) => {
-						const sessionId = sessionOfConversation(conversationId);
-						const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
-						return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
-					},
-					// Read per command, so a change in Settings applies to the next one.
-					sandboxed: () => sandbox.enforces,
-					shellPath: () => settings.pi.shellPath?.trim() || undefined,
-					commandPrefix: () => settings.pi.shellCommandPrefix,
-				}),
-			],
+	const promptExtension = createPromptExtension(config.home);
+	registry.install(promptExtension);
+	const codingTools = defineExtension({
+		name: "coding-tools",
+		tools: [
+			createReadTool(),
+			createWriteTool(),
+			createEditTool(),
+			// Every command is a job (exec/): one that outlives its wait goes on in the background.
+			...createShellTools({
+				jobs,
+				session: (conversationId) => {
+					const sessionId = sessionOfConversation(conversationId);
+					const cwd = index[sessionId]?.cwd ?? config.defaultCwd;
+					return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
+				},
+				// Read per command, so a change in Settings applies to the next one.
+				sandboxed: () => sandbox.enforces,
+				shellPath: () => settings.pi.shellPath?.trim() || undefined,
+				commandPrefix: () => settings.pi.shellCommandPrefix,
+			}),
+		],
+	});
+	registry.install(codingTools);
+	registry.install(Approvals);
+	// What a subagent is told about being one. Installed, and selected only by a subagent's conversation.
+	const subagentRules = Object.fromEntries(
+		([false, true] as const).map((readOnly) => {
+			const extension = defineExtension({
+				name: readOnly ? "subagent-rules-read-only" : "subagent-rules",
+				sections: [section("subagent", () => subagentRulesText(readOnly))],
+			});
+			registry.install(extension);
+			return [String(readOnly), extension];
 		}),
 	);
-	registry.install(Approvals);
 
 	// Scripts that call the tools above (docs/harness-execution-design.md). They have no authority of their own: a
 	// script is JavaScript in a QuickJS VM with no files, network or processes, and every tool call it makes is a call
@@ -489,6 +590,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				new NodeExecutionEnv({ cwd: cwd ?? config.defaultCwd, shellPath: settings.pi.shellPath?.trim() || undefined }),
 			// Read at every use: a setting changed in a client applies from the next request.
 			settings: () => ({
+				// Every conversation's extensions; a subagent's adds its rules to these.
+				extensions: [promptExtension, codingTools, Approvals, ...(installed ? [codemode] : [])],
 				steeringMode: settings.pi.steeringMode,
 				followUpMode: settings.pi.followUpMode,
 				compaction: { enabled: settings.pi.compaction },
@@ -511,18 +614,25 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	 * message. With `wake` it is input the model answers; without, it is only written down, for the model to read when
 	 * the user next speaks.
 	 */
-	const tellSession = async (sessionId: string, text: string, wake: boolean) => {
+	const tellSession = async (sessionId: string, text: string, wake: boolean, requestId?: string, data?: JsonObject) => {
 		const record = index[sessionId];
 		if (!record || record.deleted) return;
 		try {
 			const conversation = await harness.conversation(record.conversationId as never, context);
-			if (wake) await conversation?.submit({ type: "input", content: text, entry: { kind: JOB_ENTRY } }, context);
+			const once = requestId ? { requestId } : {};
+			if (wake)
+				await conversation?.submit(
+					{ type: "input", content: text, entry: { kind: JOB_ENTRY, ...(data ? { data } : {}) }, ...once },
+					context,
+				);
 			else
 				await conversation?.submit(
 					{
+						...once,
 						type: "write",
 						entry: {
 							kind: JOB_ENTRY,
+							...(data ? { data } : {}),
 							model: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
 						},
 					},
@@ -595,8 +705,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		settings,
 		jobs,
 		sandbox,
+		subagents,
+		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
 		start: () => {
 			harness.resume();
+			subagents.resume();
 			for (const lost of lostJobs)
 				void tellSession(
 					lost.sessionId,

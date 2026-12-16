@@ -1,0 +1,363 @@
+/**
+ * Subagents: a task handed to another conversation, which works on it alone and reports back.
+ *
+ * A subagent is background work of its session, like a job (exec/jobs.ts), and lives by the same rules: it belongs
+ * to the session, not to the call or the reply that started it; when it ends the session is told, unless the user
+ * stopped the reply, in which case the note waits for their next message; it goes when its session goes. Unlike a
+ * process it survives a restart: its conversation is durable and picks up where it was, and `resume()` waits for it
+ * again.
+ *
+ * What is kept: one record per subagent in the session's index entry, written when it starts and when a round ends.
+ * The record is what clients see (`SessionState.subagents`); its conversation holds the transcript.
+ */
+
+import { randomBytes } from "node:crypto";
+import type { SubagentRecord } from "@argonium/shared";
+import type { DurableView } from "./project.ts";
+import { textOf } from "./project.ts";
+
+/** Running at once per session. More are refused: the model does the work itself, or waits for one to end. */
+export const MAX_RUNNING = 8;
+/** What a notice carries of a report; the whole of it is read with get_subagent_result. */
+const NOTICE_REPORT_CHARS = 8000;
+const PREVIEW_CHARS = 300;
+
+export const AGENT_TYPES = {
+	"general-purpose": {
+		readOnly: false,
+		description: "Researches and makes changes: reads, edits files and runs commands, under your permissions.",
+	},
+	explore: {
+		readOnly: true,
+		description: "Only reads: searches the code, reads files, answers questions about them. Changes nothing.",
+	},
+} as const;
+export type AgentType = keyof typeof AGENT_TYPES;
+
+/** What the index keeps of a subagent: the record clients see, and what finds its conversation and report again. */
+export interface StoredSubagent extends SubagentRecord {
+	conversationId: number | string;
+	/** The last round's whole report. */
+	result?: string;
+}
+
+interface Conversation {
+	id: unknown;
+	submit(draft: object, context: unknown): Promise<{ wait(context: unknown): Promise<{ status: string }> }>;
+	abort(context: unknown): Promise<unknown>;
+	watch(context: unknown, options: object): Promise<{ value: unknown; stop(): Promise<void> }>;
+}
+
+export interface SubagentHost {
+	context: unknown;
+	/** A new conversation for a subagent of `sessionId`, with the model its parent runs on. */
+	create(sessionId: string, model: unknown, readOnly: boolean): Promise<Conversation>;
+	conversation(id: number | string): Promise<Conversation | undefined>;
+	stored(sessionId: string): StoredSubagent[];
+	/** Write the session's subagents; `child` also makes the conversation answer to the session's permissions. */
+	store(
+		sessionId: string,
+		subagents: StoredSubagent[],
+		child?: { conversationId: number | string; readOnly: boolean; id: string; name: string },
+	): Promise<void>;
+	sessions(): string[];
+	/** Tell the session's model something, once per `requestId`. Without `wake` it is only written down. */
+	tell(sessionId: string, text: string, wake: boolean, requestId: string, subagentId: string): Promise<void>;
+	/** The user stopped the reply: nothing starts one until they speak again. */
+	quiet(sessionId: string): boolean;
+	/** Calls of this conversation waiting for the user are moot. */
+	dropApprovals(sessionId: string, conversationId: number | string): void;
+	waitingApproval(conversationId: number | string): boolean;
+	changed(sessionId: string): void;
+	log(...parts: unknown[]): void;
+}
+
+/** What a subagent is told about being one, in its system prompt. */
+export const subagentRules = (readOnly: boolean) =>
+	[
+		"You are a subagent. Another agent handed you one task and will see only your final report, not this conversation.",
+		"",
+		"- Nobody answers questions while you work. Where the task is unclear, take the most reasonable reading, go on, and say which you took.",
+		"- Do the task yourself; you cannot start subagents.",
+		readOnly
+			? "- Only read: gather what is asked for and report what you found. Change no files and nothing in the repository."
+			: "- Others may be changing this repository at the same time. Touch only what the task gives you, and prefer looking at git over committing or switching branches unless told to.",
+		"- Your permissions are fixed. When a call is refused, do not try it again in other words: say in your report what was blocked.",
+		"",
+		"End with a short report, in the language of the task, that is not a question:",
+		"1. Status: done, partly done, or blocked.",
+		"2. What you found or changed: paths, one line each.",
+		"3. What you checked: the commands you ran and how they went.",
+		"4. What is left, or needs the other agent's decision.",
+		"Keep it under about 15 lines. Give paths and conclusions, not logs or whole files.",
+	].join("\n");
+
+const publicOf = (
+	{ conversationId: _c, result: _r, ...record }: StoredSubagent,
+	waitingApproval: boolean,
+): SubagentRecord => ({
+	...record,
+	...(waitingApproval && record.status === "running" ? { waitingApproval: true } : {}),
+});
+
+export function createSubagents(host: SubagentHost) {
+	const waiters = new Map<string, Set<() => void>>();
+	/** Rounds this process is waiting on. */
+	const attached = new Set<string>();
+	const stopping = new Set<string>();
+	/** Someone is waiting for the result with a tool: it gets the report there, not in a notice as well. */
+	const awaited = new Set<string>();
+
+	const find = (sessionId: string, target: string) => {
+		const wanted = target.trim().toLowerCase();
+		const all = host.stored(sessionId);
+		return (
+			all.find((record) => record.id === wanted) ?? all.findLast((record) => record.handle.toLowerCase() === wanted)
+		);
+	};
+	const write = async (sessionId: string, record: StoredSubagent, child?: Parameters<SubagentHost["store"]>[2]) => {
+		const all = host.stored(sessionId);
+		const at = all.findIndex((other) => other.id === record.id);
+		await host.store(sessionId, at === -1 ? [...all, record] : all.with(at, record), child);
+		host.changed(sessionId);
+	};
+	const handleFor = (sessionId: string, agent: string, name?: string) => {
+		const taken = new Set(host.stored(sessionId).map((record) => record.handle.toLowerCase()));
+		const base =
+			(name?.trim() || agent)
+				.toLowerCase()
+				.replace(/[^a-z0-9-]+/g, "-")
+				.replace(/^-+|-+$/g, "") || agent;
+		if (!taken.has(base)) return base;
+		for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+	};
+
+	/** Wait for the round to end, then record how it went and tell whoever is owed the report. */
+	const follow = async (sessionId: string, id: string) => {
+		const key = `${sessionId}:${id}`;
+		if (attached.has(key)) return;
+		attached.add(key);
+		try {
+			const started = find(sessionId, id);
+			if (started?.status !== "running") return;
+			const conversation = await host.conversation(started.conversationId);
+			if (!conversation) throw new Error("its conversation is gone");
+			// The same request id finds the same submission again: after a restart this waits, and sends nothing twice.
+			const submission = await conversation.submit(
+				{
+					type: "input",
+					content: started.prompt,
+					requestId: `subagent:${id}:${started.round}`,
+				},
+				host.context,
+			);
+			await submission.wait(host.context);
+			const watch = await conversation.watch(host.context, { min: 5000, max: 10000 });
+			const view = watch.value as DurableView;
+			await watch.stop();
+			const last = view.entries.findLast((entry) => entry.kind === "pi.assistant")?.model?.at(-1);
+			const report = textOf(last?.content).trim();
+			const stopped = stopping.delete(key) || last?.stopReason === "aborted";
+			const failed = !stopped && (last?.stopReason === "error" || !report);
+			const record = find(sessionId, id) ?? started;
+			const background = record.mode === "background";
+			const read = awaited.delete(key);
+			const ended: StoredSubagent = {
+				...record,
+				status: stopped ? "stopped" : failed ? "failed" : "completed",
+				endedAt: Date.now(),
+				toolUses: view.entries.filter((entry) => entry.kind === "pi.tool-result").length,
+				...(report ? { result: report, resultPreview: report.slice(0, PREVIEW_CHARS) } : {}),
+				...(failed ? { error: last?.errorMessage ?? "It ended without a report." } : {}),
+				delivery: !background ? "inline" : read ? "read" : host.quiet(sessionId) ? "held" : "delivered",
+			};
+			host.dropApprovals(sessionId, record.conversationId);
+			await write(sessionId, ended);
+			// One the model stopped itself needs no telling; one the user stopped is noted, like a stopped job.
+			if (background && !read && !(stopped && stoppedBy.get(key) === "model"))
+				await host.tell(
+					sessionId,
+					noticeOf(ended),
+					ended.delivery === "delivered" && !stopped,
+					`subagent:${id}:${ended.round}:done`,
+					id,
+				);
+			stoppedBy.delete(key);
+		} catch (error) {
+			host.log(`subagent ${id} of ${sessionId}:`, error);
+			const record = find(sessionId, id);
+			if (record?.status === "running")
+				await write(sessionId, {
+					...record,
+					status: "failed",
+					endedAt: Date.now(),
+					error: error instanceof Error ? error.message : String(error),
+				}).catch(() => undefined);
+		} finally {
+			attached.delete(key);
+			for (const waiter of waiters.get(key) ?? []) waiter();
+			waiters.delete(key);
+		}
+	};
+	const stoppedBy = new Map<string, "model" | "user">();
+
+	return {
+		/** Start one. The same tool call starts the same subagent: a call run again after a restart finds it. */
+		async start(options: {
+			sessionId: string;
+			prompt: string;
+			description?: string;
+			agent: AgentType;
+			name?: string;
+			toolCallId?: string;
+			background: boolean;
+			model: unknown;
+		}): Promise<StoredSubagent> {
+			const { sessionId } = options;
+			const existing = options.toolCallId
+				? host.stored(sessionId).find((record) => record.toolCallId === options.toolCallId)
+				: undefined;
+			if (existing) {
+				void follow(sessionId, existing.id);
+				return existing;
+			}
+			const running = host.stored(sessionId).filter((record) => record.status === "running").length;
+			if (running >= MAX_RUNNING)
+				throw new Error(
+					`${running} subagents are already running, which is the limit. Do this task yourself, or wait for one to finish.`,
+				);
+			const conversation = await host.create(sessionId, options.model, AGENT_TYPES[options.agent].readOnly);
+			const now = Date.now();
+			const record: StoredSubagent = {
+				id: randomBytes(4).toString("hex").slice(0, 6),
+				handle: handleFor(sessionId, options.agent, options.name),
+				agent: options.agent,
+				description: options.description?.trim() || options.prompt.trim().split(/\s+/).slice(0, 5).join(" "),
+				prompt: options.prompt,
+				origin: "tool",
+				...(options.toolCallId ? { toolCallId: options.toolCallId } : {}),
+				mode: options.background ? "background" : "foreground",
+				status: "running",
+				round: 1,
+				inheritContext: false,
+				createdAt: now,
+				startedAt: now,
+				conversationId: conversation.id as number | string,
+			};
+			await write(sessionId, record, {
+				conversationId: record.conversationId,
+				readOnly: AGENT_TYPES[options.agent].readOnly,
+				id: record.id,
+				name: `${record.handle}: ${record.description}`,
+			});
+			void follow(sessionId, record.id);
+			return record;
+		},
+
+		/** Resolves when the subagent's round has ended, or `signal` fired. */
+		settled(sessionId: string, id: string, signal?: AbortSignal): Promise<void> {
+			const record = find(sessionId, id);
+			if (record?.status !== "running" || signal?.aborted) return Promise.resolve();
+			const key = `${sessionId}:${record.id}`;
+			void follow(sessionId, record.id);
+			return new Promise((resolve) => {
+				const done = () => {
+					signal?.removeEventListener("abort", done);
+					waiters.get(key)?.delete(done);
+					resolve();
+				};
+				if (!waiters.has(key)) waiters.set(key, new Set());
+				waiters.get(key)!.add(done);
+				signal?.addEventListener("abort", done, { once: true });
+			});
+		},
+
+		/** The model is waiting for this one's result with a tool call. */
+		expect(sessionId: string, id: string) {
+			awaited.add(`${sessionId}:${id}`);
+		},
+
+		find,
+
+		/** Stop a running one, or with no target every running one. Returns how many were stopped. */
+		async stop(sessionId: string, target: string | undefined, by: "model" | "user"): Promise<number> {
+			const targets = target === undefined ? host.stored(sessionId) : [find(sessionId, target)];
+			let stopped = 0;
+			for (const record of targets) {
+				if (record?.status !== "running") continue;
+				const key = `${sessionId}:${record.id}`;
+				stopping.add(key);
+				stoppedBy.set(key, by);
+				const conversation = await host.conversation(record.conversationId);
+				await conversation?.abort(host.context);
+				stopped++;
+			}
+			return stopped;
+		},
+
+		list(sessionId: string): SubagentRecord[] {
+			return host.stored(sessionId).map((record) => publicOf(record, host.waitingApproval(record.conversationId)));
+		},
+
+		/** After a start: wait again for what was running when the gateway went down. Its conversation went on by itself. */
+		resume() {
+			for (const sessionId of host.sessions())
+				for (const record of host.stored(sessionId)) if (record.status === "running") void follow(sessionId, record.id);
+		},
+	};
+}
+
+export type Subagents = ReturnType<typeof createSubagents>;
+
+/** The id a subagent's conversation is opened by, as a session of its own. */
+export const subagentSessionId = (sessionId: string, id: string) => `${sessionId}~${id}`;
+
+const seconds = (record: SubagentRecord) =>
+	Math.max(1, Math.round(((record.endedAt ?? Date.now()) - (record.startedAt ?? record.createdAt)) / 1000));
+
+/** What the session's model is told when a background subagent's round ends. The first line is the gateway's. */
+export function noticeOf(record: StoredSubagent): string {
+	const head = `[subagent ${record.handle} (id ${record.id}, ${record.agent}) ${record.status} after ${seconds(record)}s, ${record.toolUses ?? 0} tool calls]`;
+	if (!record.result) return `${head}\n${record.error ?? "It left no report."}`;
+	const cut = record.result.length > NOTICE_REPORT_CHARS;
+	return [
+		head,
+		"Its report, in its own words (the user does not see it):",
+		cut ? record.result.slice(0, NOTICE_REPORT_CHARS) : record.result,
+		...(cut ? [`[report cut short; get_subagent_result with agent_id ${record.id} has all of it]`] : []),
+	].join("\n");
+}
+
+/** What a tool call that asked about a subagent gets back. */
+export function describe(record: StoredSubagent): string {
+	const head = `${record.handle} (id ${record.id}, ${record.agent}): ${record.status}${record.status === "running" ? `, ${seconds(record)}s so far` : ` after ${seconds(record)}s, ${record.toolUses ?? 0} tool calls`}`;
+	if (record.status === "running") return `${head}\nIt has not reported yet. You will be told when it does.`;
+	return `${head}\n\n${record.result ?? record.error ?? "It left no report."}`;
+}
+
+export const agentToolDescription = () =>
+	[
+		"Start a subagent: another agent with its own context that works on one task and reports back.",
+		"",
+		"Agent types (`subagent_type`, default general-purpose):",
+		...Object.entries(AGENT_TYPES).map(([name, type]) => `- ${name}: ${type.description}`),
+		"",
+		"When to use it:",
+		"- Broad searches and investigations whose intermediate output you do not need in your own context.",
+		"- Independent pieces of work that can run side by side: start them in one message, with several Agent calls.",
+		"- Not for one known file or a quick lookup: use your own tools.",
+		"",
+		"Running:",
+		"- `run_in_background` defaults to true: the call returns at once and you are told when the subagent finishes. Go on with other work meanwhile. Do not poll, sleep, or call get_subagent_result in a loop, and never guess or make up a result that has not arrived. When nothing is left but waiting, end your turn.",
+		"- Set `run_in_background` to false only when your very next step depends on the result; the call then waits for the subagent.",
+		"- Subagents that change files at the same time must not touch the same files. Say in each prompt which files are its own.",
+		"- stop_subagent ends one whose work is no longer needed.",
+		"",
+		"Writing the prompt:",
+		"- The subagent sees nothing of this conversation. Give it everything: the goal, the paths that matter, the constraints, what done looks like, and what to report.",
+		"- Say whether it should change files or only look.",
+		"",
+		"After it reports:",
+		"- The report is written for you; the user does not see it. Tell them what matters in your own words.",
+		"- Take the report as a claim: check changes that matter (read the diff, run the tests) before telling the user they are done.",
+	].join("\n");

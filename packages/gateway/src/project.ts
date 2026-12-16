@@ -137,6 +137,8 @@ export interface SessionMeta {
 	previewOf(toolCallId: string): FileDiff[] | undefined;
 	/** The session's background jobs, oldest first: running ones and those that ended recently (exec/jobs.ts). */
 	jobs?(): readonly JobInfo[];
+	/** The session's subagents, oldest first (subagents.ts). */
+	subagents?(): SessionState["subagents"];
 }
 
 const RUN_FAILURES: Record<string, string> = {
@@ -256,11 +258,21 @@ export function projectSession(
 			}
 		} else if (entry.kind === JOB_ENTRY) {
 			const [title = "", ...rest] = textOf(message.content).split("\n");
+			const about = entry.data as { subagent?: unknown; held?: unknown } | undefined;
 			items.push({
 				kind: "notice",
 				id: unique(`n${entryId}`),
 				entryId,
-				variant: "info",
+				...(typeof about?.subagent === "string"
+					? {
+							variant: "subagent" as const,
+							subagent: {
+								event: "results" as const,
+								subagentIds: [about.subagent],
+								...(about.held === true ? { held: true } : {}),
+							},
+						}
+					: { variant: "info" as const }),
 				title,
 				...(rest.length ? { text: rest.join("\n") } : {}),
 				timestamp: message.timestamp ?? 0,
@@ -352,6 +364,8 @@ export function projectSession(
 			});
 	}
 	if (processes.length > 0) state.processes = processes;
+	const subagents = meta.subagents?.();
+	if (subagents?.length) state.subagents = subagents;
 
 	state.items = items;
 	state.tools = tools;
@@ -479,6 +493,16 @@ export function toolDisplay(name: string, args: unknown): ToolDisplay | undefine
 			title: "bash",
 			command: input.command,
 			...(input.run_in_background === true ? { background: true } : {}),
+		};
+	if (name === "Agent" && typeof input.prompt === "string")
+		return {
+			kind: "agent",
+			title: "Agent",
+			agent: typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose",
+			description:
+				typeof input.description === "string" && input.description.trim()
+					? input.description
+					: input.prompt.trim().split(/\s+/).slice(0, 5).join(" "),
 		};
 	if (name === "codemode" && typeof input.code === "string")
 		return { kind: "script", title: "script", language: "javascript", source: input.code };

@@ -31,6 +31,8 @@ export const CAPABILITIES: string[] = [
 	"devices",
 	"users",
 	"codex.process",
+	"subagents",
+	"subagents.async",
 	"onboarding",
 	"sessions.continue",
 	"system.notifications",
@@ -164,6 +166,7 @@ export function createHandler(options: {
 			await registry.abort(sessionId);
 			return empty;
 		},
+		"subagents.stop": async ({ sessionId, target }) => ({ stopped: await registry.stopSubagents(sessionId, target) }),
 		"sessions.stopProcess": async ({ sessionId, processId }) => {
 			await registry.stopProcess(sessionId, processId);
 			return empty;

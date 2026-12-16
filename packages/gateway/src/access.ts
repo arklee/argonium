@@ -112,7 +112,10 @@ export function accessTo(
 	}
 	if (BY_TERMINAL.has(method)) return inFolder(lookup.terminalFolder(String(params.terminalId)));
 	// Every other session or interaction method acts on one session.
-	if ((method.startsWith("sessions.") || method.startsWith("interactions.")) && typeof params.sessionId === "string")
+	if (
+		(method.startsWith("sessions.") || method.startsWith("interactions.") || method.startsWith("subagents.")) &&
+		typeof params.sessionId === "string"
+	)
 		return inFolder(lookup.sessionFolder(params.sessionId));
 
 	// One's own name and devices are one's own business.

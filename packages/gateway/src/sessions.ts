@@ -32,6 +32,7 @@ import {
 	USER_ENTRY,
 } from "./project.ts";
 import { RequestError } from "./server.ts";
+import { subagentSessionId } from "./subagents.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
 
 const REPLAY_BUFFER = 2000;
@@ -109,10 +110,30 @@ export class LoadedSession {
 				modelInfo: (model) => this.engine.models.info(model),
 				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
 				jobs: () => this.engine.jobs.list(this.id),
+				subagents: () =>
+					this.engine.subagents
+						.list(this.id)
+						.map((record) => ({ ...record, sessionPath: sessionPathOf(subagentSessionId(this.id, record.id)) })),
 				branchPoints: (userMessages) => branchPoints(this.record.branches, this.record.conversationId, userMessages),
 			},
 			approvals,
 		);
+		// A subagent's conversation, opened to read what it did.
+		const parent = this.record.parent;
+		if (parent) {
+			const subagent = this.engine.subagents
+				.list(parent)
+				.find((record) => subagentSessionId(parent, record.id) === this.id);
+			target.readOnly = true;
+			target.parentSessionId = parent;
+			if (subagent)
+				target.subagent = {
+					agent: subagent.agent,
+					task: subagent.prompt,
+					id: subagent.id,
+					handle: subagent.handle,
+				};
+		}
 		if (!this.state) {
 			this.state = target;
 			this.checkStats();
@@ -180,6 +201,10 @@ export class SessionRegistry {
 		engine.jobs.onChanged((sessionId) => {
 			void this.loaded.get(sessionId)?.then((session) => session.refresh());
 		});
+		engine.onSubagentsChanged((sessionId) => {
+			void this.loaded.get(sessionId)?.then((session) => session.refresh());
+			this.sessionsChanged();
+		});
 		engine.onApprovalsChanged((sessionId) => {
 			void this.loaded.get(sessionId)?.then((session) => session.refresh());
 			// Nobody may be watching a session whose call just parked: load it so its approval reaches clients.
@@ -236,7 +261,7 @@ export class SessionRegistry {
 	async list(includeEmptyId?: string): Promise<SessionSummary[]> {
 		const summaries: SessionSummary[] = [];
 		for (const [id, record] of Object.entries(this.engine.sessions())) {
-			if (record.deleted) continue;
+			if (record.deleted || record.parent) continue;
 			if (record.messageCount === 0 && id !== includeEmptyId) continue;
 			const session = await this.loaded.get(id)?.catch(() => undefined);
 			summaries.push({
@@ -278,6 +303,7 @@ export class SessionRegistry {
 		images: readonly ImageData[] = [],
 		author?: string,
 	) {
+		if (this.engine.sessions()[id]?.parent) throw new Error("A subagent's conversation is read here, not written in.");
 		const session = await this.open(id);
 		const busy = session.running;
 		// The user is back: what ends in the background may start replies again.
@@ -431,7 +457,15 @@ export class SessionRegistry {
 	private async nameAfterFirstAnswer(session: LoadedSession) {
 		const record = this.engine.sessions()[session.id];
 		const model = session.state.model;
-		if (!record || record.name !== undefined || record.autoNamed || !model || model.provider === "faux") return;
+		if (
+			!record ||
+			record.parent ||
+			record.name !== undefined ||
+			record.autoNamed ||
+			!model ||
+			model.provider === "faux"
+		)
+			return;
 		const question = session.userMessages().first;
 		if (!question) return;
 		// Marked first, so a failed or slow request is not repeated after every later run.
@@ -470,6 +504,12 @@ export class SessionRegistry {
 			record.jobsQuiet = true;
 		});
 		await session.conversation.abort(context);
+	}
+
+	/** Stop a subagent from a client, or all of the session's. The model is told with the next message, not woken. */
+	async stopSubagents(id: string, target?: string) {
+		await this.open(id);
+		return this.engine.subagents.stop(id, target, "user");
 	}
 
 	/** Stop a background process from a client. The model is told with the next message, not woken. */
@@ -578,6 +618,7 @@ export class SessionRegistry {
 			record.deleted = true;
 		});
 		this.engine.jobs.killSession(id);
+		await this.engine.subagents.stop(id, undefined, "user");
 		this.sessionsChanged();
 	}
 }

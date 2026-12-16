@@ -684,19 +684,19 @@ async function main() {
 	);
 
 	// ---- subagents ----
-	await h.prompt(call("subagent", { task: "!echo sub-ok" }), "h-13");
+	const agent = (prompt: string, more: object = {}) => call("Agent", { prompt, run_in_background: false, ...more });
+	await h.prompt(agent("!echo sub-ok"), "h-13");
 	await nextAnswer();
 	const general = lastTool();
-	await h.prompt(
-		call("subagent", { agent: "explore", task: call("write", { path: "sub.txt", content: "x" }) }),
-		"h-14",
-	);
+	await h.prompt(agent(call("write", { path: "sub.txt", content: "x" }), { subagent_type: "explore" }), "h-14");
 	await nextAnswer();
 	const explore = lastTool();
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
-	await h.prompt(call("subagent", { task: "!touch sub2.txt" }), "h-15");
+	await h.prompt(agent("!touch sub2.txt"), "h-15");
 	await h.until("subagent approval", () => h.state.pendingInteractions.length === 1);
 	const subApproval = h.state.pendingInteractions[0]!;
+	await h.until("waiting shown", () => h.state.subagents?.at(-1)?.waitingApproval === true);
+	const waitingShown = true;
 	await h.client.request("interactions.respond", {
 		sessionId: hid,
 		interactionId: subApproval.id,
@@ -705,16 +705,97 @@ async function main() {
 	await nextAnswer();
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
 	check(
-		"子代理：独立完成任务并回报，只读子代理不能改文件，它的审批出现在父会话",
+		"子代理（前台）：独立完成任务并回报，只读子代理不能改文件，它的审批出现在父会话",
 		general?.status === "done" &&
 			(general.output ?? "").includes("sub-ok") &&
 			(explore?.output ?? "").includes("only reads") &&
 			!existsSync(join(home, "sub.txt")) &&
 			subApproval.kind === "tool_approval" &&
+			waitingShown &&
 			existsSync(join(home, "sub2.txt")) &&
-			h.state.pendingInteractions.length === 0,
+			h.state.pendingInteractions.length === 0 &&
+			h.state.subagents?.length === 3 &&
+			h.state.subagents.every((record) => record.mode === "foreground" && record.delivery === "inline"),
 		short(`${general?.output} | ${explore?.output}`),
 	);
+
+	await h.prompt("??prompt", "h-15a");
+	done += 1;
+	await settled(h, done);
+	const lastAnswer = h.state.items.findLast((item) => item.kind === "assistant");
+	const own =
+		lastAnswer?.kind === "assistant"
+			? lastAnswer.blocks.map((block) => ("text" in block ? block.text : "")).join("")
+			: "";
+	await h.prompt(agent("??prompt", { subagent_type: "explore" }), "h-15b");
+	await nextAnswer();
+	const childs = lastTool()?.output ?? "";
+	const toolsOf = (text: string) => (/tools:(\S*)/.exec(text)?.[1] ?? "").split(",");
+	check(
+		"子代理：规则写在它自己的系统提示里，它看不到提问、计划和子代理工具；主代理不受影响",
+		own.includes("subagent-rules:false") &&
+			toolsOf(own).includes("Agent") &&
+			childs.includes("subagent-rules:true read-only:true") &&
+			toolsOf(childs).includes("bash") &&
+			!toolsOf(childs).some((name) =>
+				["Agent", "get_subagent_result", "stop_subagent", "ask", "exit_plan_mode"].includes(name),
+			),
+		short(`${own} | ${childs.split("\n").at(-1)}`),
+	);
+
+	// In the background: the call returns at once, the session is told when it ends, and the model goes on.
+	const subagentNotices = () =>
+		h.state.items.flatMap((item) => (item.kind === "notice" && /^\[subagent /.test(item.title) ? [item] : []));
+	await h.prompt(
+		call("Agent", { prompt: "!sleep 1; echo bg-report", description: "background check", name: "checker" }),
+		"h-16",
+	);
+	await h.until("started", () => /Started checker/.test(lastTool()?.output ?? "") && h.idle());
+	const whileRunning = h.state.subagents?.find((record) => record.handle === "checker");
+	await h.until("subagent notice", () => subagentNotices().length === 1 && h.idle(), 30_000);
+	const told = subagentNotices()[0]!;
+	const afterTold = h.state.items.slice(h.state.items.indexOf(told) + 1);
+	const finished = h.state.subagents?.find((record) => record.handle === "checker");
+	check(
+		"子代理（后台）：立即返回，结束时把报告通知父会话并让模型继续",
+		whileRunning?.status === "running" &&
+			whileRunning.mode === "background" &&
+			whileRunning.description === "background check" &&
+			finished?.status === "completed" &&
+			finished.delivery === "delivered" &&
+			/checker .*completed/.test(told.title) &&
+			(told.text ?? "").includes("bg-report") &&
+			afterTold.some((item) => item.kind === "assistant"),
+		short(`${told.title} | ${told.text}`),
+	);
+
+	// Stopped by the user from a client: noted, and the model is not set off.
+	await h.prompt(call("Agent", { prompt: "!sleep 60", name: "sleeper" }), "h-17");
+	await h.until("sleeper started", () => /Started sleeper/.test(lastTool()?.output ?? "") && h.idle());
+	const answersBeforeStop = answersBefore();
+	const { stopped: stoppedCount } = await h.client.request("subagents.stop", { sessionId: hid, target: "sleeper" });
+	await h.until(
+		"stopped",
+		() => h.state.subagents?.find((record) => record.handle === "sleeper")?.status === "stopped",
+	);
+	await h.until("stop note", () => subagentNotices().length === 2);
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	// The model reads a result with a tool instead of waiting for the notice: no notice on top.
+	await h.prompt(call("Agent", { prompt: "!sleep 1; echo read-directly", name: "reader" }), "h-18");
+	await h.until("reader started", () => /Started reader/.test(lastTool()?.output ?? "") && h.idle());
+	const quietBefore = answersBefore();
+	await h.prompt(call("get_subagent_result", { agent_id: "reader", wait: true }), "h-19");
+	await h.until("result read", () => (lastTool()?.output ?? "").includes("read-directly") && h.idle(), 30_000);
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	check(
+		"子代理：用户可以停止（只记提示、不唤醒模型）；模型用工具等结果时不再重复通知",
+		stoppedCount === 1 &&
+			quietBefore === answersBeforeStop + 2 &&
+			subagentNotices().length === 2 &&
+			h.state.subagents?.find((record) => record.handle === "reader")?.delivery === "read",
+		short(`${subagentNotices().at(-1)?.title}`),
+	);
+	done = answersBefore();
 
 	// ---- background jobs ----
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
@@ -919,6 +1000,35 @@ async function main() {
 	f.client.close();
 	g.client.close();
 	a.client.close();
+	await killGateway();
+
+	// ---- a subagent outlives the gateway ----
+	await startGateway();
+	let r = new Mirror("r");
+	await r.create(home);
+	const rPath = r.state.sessionPath;
+	await r.client.request("sessions.setPermissionMode", { sessionId: r.state.sessionId, mode: "full-access" });
+	await r.prompt(call("Agent", { prompt: "!sleep 2; echo survived", name: "survivor" }), "r-1");
+	await r.until("survivor running", () => r.state.subagents?.[0]?.status === "running" && r.idle());
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	await killGateway();
+	r.client.close();
+	await startGateway();
+	r = new Mirror("r");
+	await r.open(rPath!);
+	await r.until("survivor ended", () => r.state.subagents?.[0]?.status !== "running", 40_000);
+	await r.until(
+		"survivor's notice",
+		() => r.state.items.some((item) => item.kind === "notice" && /^\[subagent survivor/.test(item.title)) && r.idle(),
+		40_000,
+	);
+	check(
+		"子代理：网关被杀后重启，后台子代理接着跑完并照常回报",
+		r.state.subagents?.[0]?.status === "completed" &&
+			r.state.items.filter((item) => item.kind === "notice" && /^\[subagent survivor/.test(item.title)).length === 1,
+		short(JSON.stringify(r.state.subagents?.[0]).slice(0, 200)),
+	);
+	r.client.close();
 	await killGateway();
 
 	// ---- sandbox (where this machine has one) ----

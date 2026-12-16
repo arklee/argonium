@@ -437,6 +437,7 @@ async function listEndpointModels(baseUrl: string, apiKey: string, strict = fals
 /**
  * A scripted model for tests and for running without credentials:
  *   "!<command>"  -> calls bash with <command>, then reports the tool result
+ *   "??prompt" -> reports whether the system prompt has the subagent rules, and the tools offered
  *   "!!<tool> {…}" -> calls <tool> with the JSON arguments, then reports the tool result
  *   anything else -> streams an echo
  */
@@ -451,6 +452,21 @@ function scriptedModel(tokensPerSecond: number) {
 		const last = context.messages.findLast((message) => message.role !== "system");
 		const text = textOf(last?.content);
 		if (last?.role === "toolResult") return fauxAssistantMessage(`工具执行完毕，输出：\n${text.slice(0, 400)}`);
+		// "??prompt" reports what this conversation's model is given: for checks on prompts and tool lists.
+		if (text.trim() === "??prompt") {
+			const leading = context.messages.filter((message) => message.role === "system") as {
+				content: unknown;
+				sections?: Record<string, string | null>;
+				toolsAdded?: readonly { name: string }[];
+			}[];
+			const system = leading
+				.flatMap((message) => [textOf(message.content), ...Object.values(message.sections ?? {})])
+				.join("\n");
+			const tools = leading.flatMap((message) => message.toolsAdded ?? []).map((tool) => tool.name);
+			return fauxAssistantMessage(
+				`subagent-rules:${system.includes("You are a subagent")} read-only:${system.includes("Only read:")} tools:${tools.join(",")}`,
+			);
+		}
 		// "!!<tool> <json arguments>" calls any tool.
 		const call = /^!!(\w+)\s+(\{.*\})$/s.exec(text);
 		if (call) return fauxAssistantMessage([fauxToolCall(call[1]!, JSON.parse(call[2]!))], { stopReason: "toolUse" });
