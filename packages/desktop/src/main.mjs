@@ -7,13 +7,16 @@
  *   - another machine: the connect screen takes the gateway's address and a pairing code (`argonium pair`).
  * The choice is remembered. The page is served from `argonium://app`, which gateways accept as an origin.
  *
+ * The gateway this app starts can also serve other devices ("Allow Other Devices to Connect"), keep running after
+ * the window closes, or run with no window at all (`--gateway`), which is what a server or a login item wants.
+ *
  * Deliberately plain JavaScript with no build step of its own: it only needs the built web client.
  */
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, extname, join, normalize } from "node:path";
+import { homedir, networkInterfaces } from "node:os";
+import { dirname, extname, isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, net, protocol, shell } from "electron";
 
@@ -29,6 +32,8 @@ const GATEWAY_HOME = process.env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
 const PORT = Number(process.env.ARGONIUM_PORT ?? 7979);
 const LOCAL_URL = `ws://127.0.0.1:${PORT}`;
 const SMOKE = process.argv.includes("--smoke");
+// No window: only the gateway, until the app is opened again or quit.
+const HEADLESS = process.argv.includes("--gateway");
 
 protocol.registerSchemesAsPrivileged([
 	// Not marked secure on purpose: a gateway on the local network is plain ws://, which a secure page may not open.
@@ -67,7 +72,15 @@ async function localGatewayUp() {
 /** Make sure a gateway answers on this computer; start one (it stops with the app) when none does. */
 async function ensureLocalGateway() {
 	if (await localGatewayUp()) return;
-	const env = { ...process.env, ARGONIUM_HOME: GATEWAY_HOME, ARGONIUM_PORT: String(PORT) };
+	const env = {
+		...process.env,
+		ARGONIUM_HOME: GATEWAY_HOME,
+		ARGONIUM_PORT: String(PORT),
+		// The same web client this window shows, for a browser on another device.
+		ARGONIUM_WEB_ROOT: WEB_ROOT,
+		// Reachable from other devices only when asked for; pairing is still needed to use it.
+		...(readSettings().shareOnNetwork ? { ARGONIUM_HOST: "0.0.0.0" } : {}),
+	};
 	ownGateway = PACKAGED
 		? // Electron's own Node runs the bundle, so nothing else has to be installed.
 			spawn(process.execPath, [BUNDLED_GATEWAY, "serve"], {
@@ -94,6 +107,49 @@ async function ensureLocalGateway() {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
 	throw new Error("The gateway did not start in time.");
+}
+
+/** Stop the gateway this app started and wait until it has let go of the port. */
+async function stopOwnGateway() {
+	const child = ownGateway;
+	if (!child) return;
+	await new Promise((resolve) => {
+		child.once("exit", resolve);
+		child.kill("SIGTERM");
+	});
+}
+
+/** Addresses another device on the same network can reach this computer's gateway at. */
+function networkAddresses() {
+	return Object.values(networkInterfaces())
+		.flat()
+		.filter((address) => address && address.family === "IPv4" && !address.internal)
+		.map((address) => `ws://${address.address}:${PORT}`);
+}
+
+async function setShareOnNetwork(share) {
+	if (!ownGateway && (await localGatewayUp())) {
+		await dialog.showMessageBox({
+			type: "info",
+			message: "The gateway was not started by this app",
+			detail: `Start it with ARGONIUM_HOST=${share ? "0.0.0.0" : "127.0.0.1"} to change who can reach it.`,
+		});
+		buildMenu();
+		return;
+	}
+	writeSettings({ ...readSettings(), shareOnNetwork: share });
+	await stopOwnGateway();
+	await ensureLocalGateway();
+	buildMenu();
+	if (share)
+		await dialog.showMessageBox({
+			message: "Other devices can now connect",
+			detail: [
+				"On the other device, enter one of these addresses and a pairing code from Settings → Devices:",
+				"",
+				...(networkAddresses().length > 0 ? networkAddresses() : ["(no network address found)"]),
+			].join("\n"),
+		});
 }
 
 const localToken = () => readFileSync(join(GATEWAY_HOME, "token"), "utf8").trim();
@@ -146,6 +202,30 @@ function servePage() {
 		if (mode === "local") void connectHere().catch(showError);
 		else if (mode === "remote") writeSettings({ ...readSettings(), mode });
 	});
+	// This computer's files, for a page that is on this computer's gateway (preload.cjs offers them only then).
+	const onLocalGateway = (event) => fromWindow(event) && readSettings().mode === "local";
+	ipcMain.on("gateway:is-local", (event) => {
+		event.returnValue = onLocalGateway(event);
+	});
+	ipcMain.handle("files:pick-directory", async (event, defaultPath) => {
+		if (!onLocalGateway(event) || !window) return null;
+		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+			properties: ["openDirectory", "createDirectory"],
+			...(typeof defaultPath === "string" && existsSync(defaultPath) ? { defaultPath } : {}),
+		});
+		return canceled || !filePaths[0] ? null : filePaths[0];
+	});
+	const localPath = (event, path) => {
+		if (!onLocalGateway(event) || typeof path !== "string" || !isAbsolute(path) || !existsSync(path))
+			throw new Error("That path is not on this computer.");
+		return path;
+	};
+	ipcMain.handle("files:open", async (event, path) => {
+		const error = await shell.openPath(localPath(event, path));
+		if (error) throw new Error(error);
+	});
+	ipcMain.handle("files:reveal", (event, path) => shell.showItemInFolder(localPath(event, path)));
+	ipcMain.handle("files:trash", (event, path) => shell.trashItem(localPath(event, path)));
 	ipcMain.handle("notification:supported", () => Notification.isSupported());
 	ipcMain.handle("notification:show", (event, input) => {
 		if (!fromWindow(event) || !Notification.isSupported() || typeof input?.id !== "string") return false;
@@ -236,6 +316,19 @@ function buildMenu() {
 			submenu: [
 				{ label: "Use This Computer", click: () => void connectHere().catch(showError) },
 				{ label: "Connect to Another Gateway…", click: () => void connectElsewhere().catch(showError) },
+				{ type: "separator" },
+				{
+					label: "Allow Other Devices to Connect",
+					type: "checkbox",
+					checked: readSettings().shareOnNetwork === true,
+					click: (item) => void setShareOnNetwork(item.checked).catch(showError),
+				},
+				{
+					label: "Keep Gateway Running After Closing the Window",
+					type: "checkbox",
+					checked: readSettings().keepRunning === true,
+					click: (item) => writeSettings({ ...readSettings(), keepRunning: item.checked }),
+				},
 			],
 		},
 		{
@@ -262,6 +355,25 @@ async function start() {
 	serveWebClient();
 	servePage();
 	buildMenu();
+	if (HEADLESS) {
+		app.dock?.hide();
+		await ensureLocalGateway();
+		console.log(
+			`Argonium gateway running on ${LOCAL_URL}${readSettings().shareOnNetwork ? ` (${networkAddresses().join(", ")})` : ""}`,
+		);
+		return;
+	}
+	await openWindow();
+}
+
+async function openWindow() {
+	if (window) {
+		if (window.isMinimized()) window.restore();
+		window.show();
+		window.focus();
+		return;
+	}
+	await app.dock?.show();
 	window = new BrowserWindow({
 		width: 1280,
 		height: 820,
@@ -284,6 +396,9 @@ async function start() {
 	});
 	window.webContents.on("will-navigate", (event, url) => {
 		if (!url.startsWith("argonium://app/")) event.preventDefault();
+	});
+	window.on("closed", () => {
+		window = undefined;
 	});
 
 	const { mode } = readSettings();
@@ -310,7 +425,7 @@ async function start() {
 		// Self-check for scripts: give the page time to connect, save what it shows, report, quit.
 		await new Promise((resolve) => setTimeout(resolve, Number(process.env.ARGONIUM_SMOKE_WAIT ?? 6000)));
 		const text = await window.webContents.executeJavaScript(
-			"(window.argonDesktop?.notifications ? '[bridge] ' : '[no bridge] ') + document.body.innerText.slice(0, 400)",
+			"(window.argonDesktop?.notifications ? '[bridge] ' : '[no bridge] ') + (window.argonDesktop?.pickDirectory ? '[local files] ' : '[no local files] ') + document.body.innerText.slice(0, 400)",
 		);
 		let notification;
 		if (process.env.ARGONIUM_SMOKE_NOTIFY) {
@@ -355,12 +470,22 @@ async function start() {
 	}
 }
 
-app
-	.whenReady()
-	.then(start)
-	.catch((error) => {
-		showError(error);
-		app.quit();
-	});
-app.on("window-all-closed", () => app.quit());
+// One app per user: opening it again brings the window back (also when only the gateway was running).
+if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
+else {
+	app.on("second-instance", () => void openWindow().catch(showError));
+	app.on("activate", () => void openWindow().catch(showError));
+	app
+		.whenReady()
+		.then(start)
+		.catch((error) => {
+			showError(error);
+			app.quit();
+		});
+}
+app.on("window-all-closed", () => {
+	// The gateway this app started keeps serving other devices when asked to; opening the app again shows the window.
+	if (ownGateway && (HEADLESS || readSettings().keepRunning)) return;
+	app.quit();
+});
 app.on("quit", () => ownGateway?.kill("SIGTERM"));

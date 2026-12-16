@@ -40,16 +40,22 @@ export const en = {
 		unavailable: "This session is no longer available in the current environment.",
 	},
 	addProject: {
+		add: "Add “{{name}}”",
+		addThis: "Add",
+		added: "Added",
 		description: "Choose a folder. It is added to the sidebar and a new session starts in it.",
 		descriptionOn: "Choose a folder on {{environment}}. It is added to the sidebar and a new session starts in it.",
+		disks: "Disks",
 		empty: "No subfolders",
+		filterPlaceholder: "Filter folders, or type a path",
 		hideDotfiles: "Hide hidden folders",
-		hint: "Type to filter or jump to a path · Tab / Enter to open folder · ⌘/Ctrl+Enter to add",
 		home: "Home folder",
-		inputPlaceholder: "Type a path or filter folders…",
+		keys: "↑↓ move · Enter opens · Backspace goes up · ⌘/Ctrl+Enter adds",
 		noMatch: "No folders match “{{query}}”",
-		openFolder: "Browse {{name}}",
 		parentFolder: "Parent folder",
+		places: "Places",
+		recent: "Recent",
+		repo: "Git repository",
 		showDotfiles: "Show hidden folders",
 	},
 	ask: {
@@ -925,7 +931,8 @@ export const en = {
 			},
 			minimal: {
 				bestFor: "Bare pi / custom extensions",
-				description: "No Argonium presets or built-in extensions. Leaves tools and prompts to pi and your own extensions.",
+				description:
+					"No Argonium presets or built-in extensions. Leaves tools and prompts to pi and your own extensions.",
 				label: "Minimal",
 			},
 			standard: {
@@ -1078,7 +1085,8 @@ export const en = {
 			update_app: "Updating this app",
 		},
 		explain: {
-			notInstalled: "Argonium {{version}} will be installed in ~/.argon on {{name}}. Nothing else on the host is changed.",
+			notInstalled:
+				"Argonium {{version}} will be installed in ~/.argon on {{name}}. Nothing else on the host is changed.",
 			notInstalledDownload:
 				"Argonium {{version}} ({{size}}) will be downloaded to this computer, then installed in ~/.argon on {{name}}. The host itself does not need internet access.",
 			incompatible:
@@ -1337,7 +1345,8 @@ export const en = {
 			pairHint: "Make a code, then enter it in Argonium on the new device together with this gateway's address.",
 			codeHint: "Works once, for 10 minutes. On the new device, enter this gateway's address and the code.",
 			linkHint: "Or open this link on the new device:",
-			relayLinkHint: "Or open this link on the new device. It goes through the relay, end-to-end encrypted, and works from any network:",
+			relayLinkHint:
+				"Or open this link on the new device. It goes through the relay, end-to-end encrypted, and works from any network:",
 			listTitle: "Paired devices",
 			empty: "No devices paired yet",
 			thisDevice: "this device",
@@ -2329,7 +2338,8 @@ export const en = {
 				"subagent-authoring":
 					"Guide the assistant in creating and editing subagent presets. Existing subagents work without it.",
 				"pet-authoring": "Create desktop pet skins from descriptions or images and package them as .argonpet files.",
-				"extension-adapting": "Give the assistant a guide to adapting existing pi extensions to the Argonium interface.",
+				"extension-adapting":
+					"Give the assistant a guide to adapting existing pi extensions to the Argonium interface.",
 				"apply-patch":
 					"Edit files with the Codex patch tool instead of edit and write. Takes effect from the next turn.",
 				"bash-interceptor":

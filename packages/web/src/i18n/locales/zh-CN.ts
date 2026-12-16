@@ -44,16 +44,22 @@ export const zhCN = {
 		unavailable: "当前环境中无法打开该会话。",
 	},
 	addProject: {
+		add: "添加“{{name}}”",
+		addThis: "添加",
+		added: "已添加",
 		description: "选择文件夹后，它会添加到侧边栏，并在其中新建会话。",
 		descriptionOn: "在 {{environment}} 上选择文件夹。它会添加到侧边栏，并在其中新建会话。",
+		disks: "磁盘",
 		empty: "没有子文件夹",
+		filterPlaceholder: "筛选文件夹，或输入路径",
 		hideDotfiles: "隐藏以 . 开头的文件夹",
-		hint: "输入路径或筛选子目录 · Tab / 回车进入目录 · ⌘/Ctrl+回车直接添加",
 		home: "主目录",
-		inputPlaceholder: "输入路径或筛选文件夹…",
+		keys: "↑↓ 移动 · 回车进入 · 退格返回上级 · ⌘/Ctrl+回车添加",
 		noMatch: "没有匹配“{{query}}”的文件夹",
-		openFolder: "浏览 {{name}}",
 		parentFolder: "上级目录",
+		places: "位置",
+		recent: "最近",
+		repo: "Git 仓库",
 		showDotfiles: "显示以 . 开头的文件夹",
 	},
 	ask: {
@@ -256,7 +262,8 @@ export const zhCN = {
 		open: "打开",
 		forget: "移除这个网关",
 		add: "与另一个网关配对",
-		addHint: "在那台机器上用 <command>argonium</command> 启动网关，再运行 <command>argonium pair</command>，把它打印的配对码填到这里。",
+		addHint:
+			"在那台机器上用 <command>argonium</command> 启动网关，再运行 <command>argonium pair</command>，把它打印的配对码填到这里。",
 		addressPlaceholder: "地址，例如 192.168.1.20:7979",
 		codePlaceholder: "配对码",
 		pair: "配对",
@@ -305,7 +312,8 @@ export const zhCN = {
 			host_key_changed:
 				"{{alias}} 返回的主机指纹与 ~/.ssh/known_hosts 记录不一致！可能是服务器重装，也可能存在中间人攻击。请与管理员核实并在终端更新 ~/.ssh/known_hosts 后再重试。",
 			network: "暂时连不上 {{alias}}，Argonium 会继续重试。",
-			runtime_missing: "{{alias}} 上还没有安装 Argonium。开发阶段可以用 `npm run remote:dev-deploy -- {{alias}}` 部署。",
+			runtime_missing:
+				"{{alias}} 上还没有安装 Argonium。开发阶段可以用 `npm run remote:dev-deploy -- {{alias}}` 部署。",
 			unreachable: "{{alias}} 上的 Argonium 服务持有锁但没有响应。Argonium 不会再起第二份，请到主机上检查该服务。",
 			unreachableLocal:
 				"这台电脑上的 Argonium 常驻服务持有数据目录的锁，但没有响应。Argonium 不会再起第二个后端；请结束该服务或等它恢复后重试。",
@@ -335,7 +343,8 @@ export const zhCN = {
 			"{{name}} 上的 Argonium 后端版本较旧（协议 {{backend}}），本应用需要协议 {{min}} 或更新。升级远端后即可连接。",
 		upgradeClient:
 			"{{name}} 需要更新版本的 Argonium 应用（协议 {{min}} 或更新，本应用为 {{client}}）。更新本应用后即可连接。",
-		instructions: "在运行 gateway 的机器上执行 <command>argonium pair</command>，然后在这里输入它显示的配对码。在那台机器本机上也可以直接粘贴令牌。",
+		instructions:
+			"在运行 gateway 的机器上执行 <command>argonium pair</command>，然后在这里输入它显示的配对码。在那台机器本机上也可以直接粘贴令牌。",
 		offline: "与后端的连接已断开，正在重新连接…",
 		offlineCountdown: "与后端的连接已断开，正在重新连接…（{{seconds, number}} 秒）",
 		status: {

@@ -1,6 +1,7 @@
 /** Minimal file-system browsing for picking project folders. Runs on the gateway machine. */
 
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
 	chmod,
 	cp,
@@ -31,6 +32,7 @@ export async function listDir(
 	limit = 5000,
 	includeHidden = false,
 	includeIgnored = false,
+	markRepos = false,
 ): Promise<{ path: string; parent?: string; entries: DirEntry[]; truncated?: boolean }> {
 	const target = resolve(path && path.length > 0 ? path.replace(/^~(?=$|[/\\])/, homedir()) : homedir());
 	const info = await stat(target);
@@ -52,7 +54,14 @@ export async function listDir(
 				: !includeHidden && dirent.name.startsWith(".")
 		)
 			continue;
-		const isDir = dirent.isDirectory();
+		// A link to a folder is a folder to pick or open.
+		const isDir =
+			dirent.isDirectory() ||
+			(dirent.isSymbolicLink() &&
+				(await stat(join(target, dirent.name)).then(
+					(linked) => linked.isDirectory(),
+					() => false,
+				)));
 		if (dirsOnly && !isDir) continue;
 		entries.push({
 			name: dirent.name,
@@ -63,6 +72,13 @@ export async function listDir(
 		});
 	}
 	entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+	if (markRepos) {
+		await Promise.all(
+			entries.slice(0, 2000).map(async (entry) => {
+				if (entry.isDir && (await lstat(join(entry.path, ".git")).catch(() => undefined))) entry.isRepo = true;
+			}),
+		);
+	}
 	const parent = dirname(target);
 	return {
 		path: target,
@@ -532,4 +548,37 @@ export async function pruneUploads(home: string, now = Date.now()): Promise<stri
 		removed.push(name);
 	}
 	return removed;
+}
+
+/** Where browsing for a folder can start on this machine: the home folder, and every disk or mounted volume. */
+export async function listPlaces(): Promise<{
+	home: string;
+	separator: string;
+	roots: { name: string; path: string }[];
+}> {
+	const roots: { name: string; path: string }[] = [];
+	if (process.platform === "win32") {
+		for (let code = 65; code <= 90; code++) {
+			const drive = `${String.fromCharCode(code)}:\\`;
+			if (existsSync(drive)) roots.push({ name: drive.slice(0, 2), path: drive });
+		}
+	} else {
+		roots.push({ name: "/", path: "/" });
+		// Other disks and network shares show up under these on macOS and Linux.
+		const mounts =
+			process.platform === "darwin" ? ["/Volumes"] : ["/mnt", "/media", join("/media", basename(homedir()))];
+		for (const mount of mounts) {
+			const names = await readdir(mount, { withFileTypes: true }).catch(() => []);
+			for (const entry of names) {
+				if (entry.name.startsWith(".")) continue;
+				const path = join(mount, entry.name);
+				const real = await realpath(path).catch(() => undefined);
+				// macOS lists the startup disk in /Volumes as a link to "/".
+				if (!real || real === "/" || roots.some((root) => root.path === real)) continue;
+				const info = await stat(path).catch(() => undefined);
+				if (info?.isDirectory()) roots.push({ name: entry.name, path });
+			}
+		}
+	}
+	return { home: homedir(), separator: sep, roots };
 }

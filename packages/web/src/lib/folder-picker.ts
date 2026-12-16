@@ -89,3 +89,54 @@ export function filterAndRankDirs(entries: readonly DirEntry[], query: string): 
 	);
 	return matches.map(({ entry, indices }) => ({ entry, indices }));
 }
+
+export interface PathCrumb {
+	/** What the crumb shows: a folder name, a drive ("C:"), "/" or "~" for the home folder. */
+	label: string;
+	/** The folder the crumb opens. */
+	path: string;
+}
+
+/**
+ * A folder's path as a trail of folders to jump to, starting at the home folder when the path is inside it and at
+ * the disk's root otherwise. Understands POSIX and Windows paths, whichever the gateway machine uses.
+ */
+export function pathCrumbs(path: string, home?: string): PathCrumb[] {
+	const windows = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+	const sep = windows ? "\\" : "/";
+	const trim = (value: string) =>
+		value.length > 1 && !/^[A-Za-z]:[\\/]$/.test(value) ? value.replace(/[\\/]+$/, "") : value;
+	const full = trim(path);
+	const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+	const base = home ? trim(home) : undefined;
+	let crumbs: PathCrumb[];
+	let rest: string;
+	if (
+		base &&
+		(same(full, base) ||
+			(full.length > base.length && same(full.slice(0, base.length), base) && /[\\/]/.test(full[base.length] ?? "")))
+	) {
+		crumbs = [{ label: "~", path: base }];
+		rest = full.slice(base.length);
+	} else if (windows) {
+		// A drive ("C:\") or a network share ("\\server\share").
+		const root = /^[A-Za-z]:[\\/]/.exec(full)?.[0] ?? /^\\\\[^\\/]+[\\/][^\\/]+/.exec(full)?.[0] ?? full;
+		crumbs = [{ label: /^[A-Za-z]:/.test(root) ? root.slice(0, 2) : root, path: root }];
+		rest = full.slice(root.length);
+	} else {
+		crumbs = [{ label: "/", path: "/" }];
+		rest = full.slice(1);
+	}
+	let current = crumbs[0]!.path;
+	for (const name of rest.split(/[\\/]+/).filter(Boolean)) {
+		current = current.endsWith(sep) ? `${current}${name}` : `${current}${sep}${name}`;
+		crumbs.push({ label: name, path: current });
+	}
+	return crumbs;
+}
+
+/** The last part of a path, for naming the folder it points at. */
+export function folderName(path: string): string {
+	const parts = path.split(/[\\/]+/).filter(Boolean);
+	return parts.at(-1) ?? path;
+}

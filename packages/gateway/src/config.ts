@@ -29,7 +29,11 @@ export interface GatewayConfig {
 }
 
 /** The web client built by `npm run build`, served from the gateway's own origin when it exists. */
-const BUNDLED_WEB = join(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+// Next to the source tree (packages/web/dist), or next to a packaged gateway's folder (scripts/package-gateway.mjs).
+const BUNDLED_WEB =
+	["../../web/dist", "../web/dist"]
+		.map((path) => join(dirname(fileURLToPath(import.meta.url)), path))
+		.find((path) => existsSync(join(path, "index.html"))) ?? "";
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
 	const home = env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
@@ -62,7 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
 			.split(",")
 			.map((origin) => origin.trim())
 			.filter(Boolean),
-		webRoot: env.ARGONIUM_WEB_ROOT ?? (existsSync(join(BUNDLED_WEB, "index.html")) ? BUNDLED_WEB : undefined),
+		webRoot: env.ARGONIUM_WEB_ROOT ?? (BUNDLED_WEB || undefined),
 	};
 }
 

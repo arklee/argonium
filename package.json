@@ -23,6 +23,8 @@
 		"format": "biome check --write .",
 		"argonium": "npm run cli -w @argonium/gateway --",
 		"desktop": "npm run build -w @argonium/web && npm run start -w @argonium/desktop",
+		"package:desktop": "npm run package -w @argonium/desktop",
+		"package:gateway": "node scripts/package-gateway.mjs",
 		"relay": "npm run start -w @argonium/relay"
 	},
 	"devDependencies": {

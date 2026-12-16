@@ -118,6 +118,11 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	const file = home ? join(home, "providers.json") : undefined;
 	let saved: Record<string, CustomProviderConfig> =
 		file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+	// A built-in provider pointed at another endpoint (a reverse proxy, a company gateway): its sign-in and model
+	// list stay, only where requests go changes.
+	const overridesFile = home ? join(home, "endpoints.json") : undefined;
+	let overrides: Record<string, EndpointOverride> =
+		overridesFile && existsSync(overridesFile) ? JSON.parse(readFileSync(overridesFile, "utf8")) : {};
 	const fromEnv = await environmentProvider(env);
 	// pi-ai's catalog knows context windows, reasoning support and prices for well-known models; borrow what matches.
 	const catalog = new Map(
@@ -177,7 +182,11 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	 */
 	async function refresh() {
 		const wanted = configs();
-		for (const provider of builtin) if (!(provider.id in wanted)) models.setProvider(provider);
+		for (const provider of builtin) {
+			if (provider.id in wanted) continue;
+			const override = overrides[provider.id];
+			models.setProvider(override ? atEndpoint(provider, override) : provider);
+		}
 		for (const provider of models.getProviders()) {
 			if (provider.id !== FAUX && !builtinIds.has(provider.id) && !(provider.id in wanted))
 				models.deleteProvider(provider.id);
@@ -207,6 +216,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 
 	const persist = () => {
 		if (file) writeFileSync(file, JSON.stringify(saved, null, "\t"), { mode: 0o600 });
+	};
+	const persistOverrides = () => {
+		if (overridesFile) writeFileSync(overridesFile, JSON.stringify(overrides, null, "\t"), { mode: 0o600 });
 	};
 	const describe = (model: Model<string>): ModelInfo => ({
 		provider: model.provider,
@@ -241,6 +253,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 					.filter((provider) => provider.id !== FAUX)
 					.map(async (provider): Promise<ProviderInfo> => {
 						const config = custom[provider.id];
+						const override = config ? undefined : overrides[provider.id];
 						const environment = config !== undefined && !(provider.id in saved);
 						const methods: ProviderInfo["methods"] = [];
 						if (config === undefined) {
@@ -263,7 +276,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 							id: provider.id,
 							name: provider.name,
 							origin: config && !environment ? "custom" : "builtin",
-							...(config ? { config: visible } : {}),
+							...(config ? { config: visible } : override ? { config: override } : {}),
 							auth: config
 								? {
 										configured: Boolean(resolveKey(key)),
@@ -294,8 +307,20 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		async save(id, config, create) {
 			if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id) || id === FAUX) throw new Error(`Not a usable provider id: ${id}`);
 			if (create && (id in configs() || builtinIds.has(id))) throw new Error(`A provider named ${id} already exists.`);
-			if (builtinIds.has(id) && !(id in configs()))
-				throw new Error(`${id} is a built-in provider: sign in to it instead of editing it.`);
+			if (builtinIds.has(id) && !(id in configs())) {
+				const baseUrl = config.baseUrl?.trim().replace(/\/+$/, "");
+				if (baseUrl && !/^https?:\/\//.test(baseUrl))
+					throw new Error("The base URL must start with http:// or https://.");
+				const headers = config.headers && Object.keys(config.headers).length > 0 ? config.headers : undefined;
+				const { [id]: _previous, ...rest } = overrides;
+				overrides =
+					baseUrl || headers
+						? { ...rest, [id]: { ...(baseUrl ? { baseUrl } : {}), ...(headers ? { headers } : {}) } }
+						: rest;
+				persistOverrides();
+				await refresh();
+				return;
+			}
 			if (!config.baseUrl || !/^https?:\/\//.test(config.baseUrl))
 				throw new Error("A provider needs a base URL (http:// or https://).");
 			const previous = saved[id] ?? (id === "openai" ? fromEnv : undefined);
@@ -304,6 +329,13 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			await refresh();
 		},
 		async remove(id) {
+			if (id in overrides && !(id in saved)) {
+				const { [id]: _removed, ...rest } = overrides;
+				overrides = rest;
+				persistOverrides();
+				await refresh();
+				return;
+			}
 			if (!(id in saved))
 				throw new Error(
 					id in configs()
@@ -324,6 +356,30 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		onChanged: (listener) => void changeListeners.add(listener),
 	};
 	return setup;
+}
+
+interface EndpointOverride {
+	baseUrl?: string;
+	headers?: Record<string, string>;
+}
+
+/** The same provider (sign-in, model list, request format) sending its requests somewhere else. */
+function atEndpoint<P extends object>(provider: P, { baseUrl, headers }: EndpointOverride): P {
+	const moved = <M extends { baseUrl?: string; headers?: Record<string, string> }>(model: M): M => ({
+		...model,
+		...(baseUrl ? { baseUrl } : {}),
+		...(headers ? { headers: { ...model.headers, ...headers } } : {}),
+	});
+	return new Proxy(provider, {
+		get(target, key) {
+			const value = Reflect.get(target, key, target);
+			if (key === "baseUrl") return baseUrl ?? value;
+			if (key === "headers" && headers) return { ...(value as Record<string, string> | undefined), ...headers };
+			if ((key === "getModels" || key === "getAllModels") && typeof value === "function")
+				return () => (value.call(target) as { baseUrl?: string }[]).map(moved);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
 }
 
 /** The provider described by OPENAI_* variables, in the same shape as a saved one. */

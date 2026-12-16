@@ -1,6 +1,13 @@
 import type { DirEntry } from "@argonium/shared";
 import { describe, expect, it } from "vitest";
-import { filterAndRankDirs, scoreFolderMatch, splitFolderInput, withTrailingSeparator } from "./folder-picker";
+import {
+	filterAndRankDirs,
+	folderName,
+	pathCrumbs,
+	scoreFolderMatch,
+	splitFolderInput,
+	withTrailingSeparator,
+} from "./folder-picker";
 
 describe("splitFolderInput", () => {
 	it("splits POSIX, home, Windows and filter-only inputs", () => {
@@ -37,5 +44,39 @@ describe("filterAndRankDirs", () => {
 		expect(scoreFolderMatch("my-argon", "arg")).toEqual({ score: 2, indices: [3, 4, 5] });
 		expect(scoreFolderMatch("argon-desktop", "ad")).toEqual({ score: 3, indices: [0, 6] });
 		expect(scoreFolderMatch("other", "zzz")).toBeNull();
+	});
+});
+
+describe("pathCrumbs", () => {
+	const labels = (path: string, home?: string) => pathCrumbs(path, home).map((crumb) => crumb.label);
+	const paths = (path: string, home?: string) => pathCrumbs(path, home).map((crumb) => crumb.path);
+
+	it("starts at the home folder for paths inside it", () => {
+		expect(labels("/Users/ark/Code/app", "/Users/ark")).toEqual(["~", "Code", "app"]);
+		expect(paths("/Users/ark/Code/app", "/Users/ark")).toEqual([
+			"/Users/ark",
+			"/Users/ark/Code",
+			"/Users/ark/Code/app",
+		]);
+		expect(labels("/Users/ark", "/Users/ark")).toEqual(["~"]);
+	});
+	it("starts at the root elsewhere, and does not mistake a sibling for the home folder", () => {
+		expect(labels("/", "/Users/ark")).toEqual(["/"]);
+		expect(paths("/var/log", "/Users/ark")).toEqual(["/", "/var", "/var/log"]);
+		expect(labels("/Users/arkady/x", "/Users/ark")).toEqual(["/", "Users", "arkady", "x"]);
+	});
+	it("handles Windows drives and shares", () => {
+		expect(labels("C:\\", "C:\\Users\\ark")).toEqual(["C:"]);
+		expect(paths("D:\\work\\app", "C:\\Users\\ark")).toEqual(["D:\\", "D:\\work", "D:\\work\\app"]);
+		expect(labels("c:\\users\\ark\\Code", "C:\\Users\\ark")).toEqual(["~", "Code"]);
+		expect(paths("\\\\nas\\share\\repo")).toEqual(["\\\\nas\\share", "\\\\nas\\share\\repo"]);
+	});
+});
+
+describe("folderName", () => {
+	it("names the folder a path points at", () => {
+		expect(folderName("/Users/ark/Code/app")).toBe("app");
+		expect(folderName("C:\\work\\app\\")).toBe("app");
+		expect(folderName("/")).toBe("/");
 	});
 });

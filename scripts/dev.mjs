@@ -23,7 +23,8 @@ const stop = () => {
 };
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
-for (const child of children) child.on("exit", () => {
-	stop();
-	process.exitCode ||= 0;
-});
+for (const child of children)
+	child.on("exit", () => {
+		stop();
+		process.exitCode ||= 0;
+	});

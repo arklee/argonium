@@ -39,6 +39,8 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   backend presents asks as editor interactions with a JSON answer template.
  * - "fs.tree": fs.listDir understands `tree` (decisions D26). Without it, the side panel's file tree
  *   falls back to plain listings (no dotfiles, no gitignore filtering).
+ * - "fs.places": `fs.places` (home folder, disks and mounted volumes to start browsing from) and
+ *   `fs.listDir`'s `markRepos` (`DirEntry.isRepo`).
  * - "fs.listDir.includeHidden": fs.listDir can include dot-prefixed entries in plain listings.
  * - "fs.findFiles": fs.findFiles, fuzzy file search for Quick Open (decisions D43). Without it the client
  *   hides Quick Open.
@@ -139,6 +141,7 @@ export type Capability =
 	| "fs.tree"
 	| "fs.tree.includeIgnored"
 	| "fs.listDir.includeHidden"
+	| "fs.places"
 	| "fs.manage"
 	| "fs.write"
 	| "fs.findFiles"
@@ -2298,6 +2301,8 @@ export interface DirEntry {
 	ignored?: boolean;
 	/** The entry itself is a symbolic link (`isDir` follows the link). Absent from older backends. */
 	isSymlink?: boolean;
+	/** A folder holding a git repository; set when the listing asked for `markRepos`. */
+	isRepo?: boolean;
 }
 
 /**
@@ -2541,8 +2546,21 @@ export interface Methods {
 	 */
 	"webSearch.setKey": { params: { service: string; key: string | null }; result: Record<string, never> };
 	"fs.listDir": {
-		params: { path?: string; dirsOnly?: boolean; tree?: boolean; includeHidden?: boolean; includeIgnored?: boolean };
+		params: {
+			path?: string;
+			dirsOnly?: boolean;
+			tree?: boolean;
+			includeHidden?: boolean;
+			includeIgnored?: boolean;
+			/** Mark folders that are git repositories (`DirEntry.isRepo`); capability "fs.places". */
+			markRepos?: boolean;
+		};
 		result: { path: string; parent?: string; entries: DirEntry[]; truncated?: boolean };
+	};
+	/** Where a folder picker can start on the gateway machine (capability "fs.places"). */
+	"fs.places": {
+		params: Record<string, never>;
+		result: { home: string; separator: string; roots: { name: string; path: string }[] };
 	};
 	/**
 	 * With `cwd`, also the models in that project's `enabledModels` scope (pi's model cycling set), in
