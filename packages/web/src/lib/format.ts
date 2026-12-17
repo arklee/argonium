@@ -29,9 +29,14 @@ export function displayPath(path: string, homeDir?: string): string {
 	return path;
 }
 
+/** Keep Markdown targets out of compact titles. The rename editor still receives the original name. */
+export function titleText(title: string): string {
+	return title.replace(/!?\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1");
+}
+
 export function sessionTitle(session: Pick<SessionSummary, "name" | "firstMessage">): string {
-	if (session.name) return session.name;
-	const first = session.firstMessage.trim().split("\n")[0] ?? "";
+	if (session.name) return titleText(session.name);
+	const first = titleText(session.firstMessage.trim().split("\n")[0] ?? "");
 	return first ? first.slice(0, 80) : t("common.untitledSession");
 }
 

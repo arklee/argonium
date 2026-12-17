@@ -1,6 +1,7 @@
-import { Loader2, RotateCw, Sparkles } from "lucide-react";
+import { Loader2, RotateCw } from "lucide-react";
 import { useEffect, useReducer } from "react";
 import { useTranslation } from "react-i18next";
+import { Mark } from "@/components/conversation/Mark";
 import { humanizeError } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
 import { useSteady } from "@/lib/steady";
@@ -34,7 +35,7 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 			.join(" · ");
 		return (
 			<div className="flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[0.9em] text-muted-foreground">
-				<RotateCw className="size-3.5 shrink-0 animate-spin text-amber-600 [animation-duration:2s] dark:text-amber-400" />
+				<RotateCw className="size-3.5 shrink-0 motion-safe:animate-spin text-amber-600 [animation-duration:2s] dark:text-amber-400" />
 				<span role="status" className="shrink-0">
 					{t("chat.retrying", { attempt: status.attempt, max: status.maxAttempts })}
 				</span>
@@ -48,8 +49,7 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 	const timed = elapsed !== undefined && elapsed >= 1000;
 	// What the turn is doing is said by its group's title; here only the time, unless something outside any
 	// group needs words (compacting, an extension's message, or the first second before there is a time).
-	const text =
-		status.type === "compacting" ? t("chat.compacting") : (message ?? (timed ? undefined : t("chat.working")));
+	const text = status.type === "compacting" ? t("chat.compacting") : (message ?? t("chat.working"));
 	return (
 		<div
 			role="status"
@@ -57,9 +57,9 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 			className="flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[0.9em] text-muted-foreground"
 		>
 			{status.type === "compacting" ? (
-				<Loader2 className="size-3.5 shrink-0 animate-spin" />
+				<Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" />
 			) : (
-				<Sparkles className="size-3.5 shrink-0 animate-pulse text-muted-foreground/80" />
+				<Mark className="size-3.5 shrink-0 text-primary motion-safe:animate-pulse" />
 			)}
 			{text && <span className="argon-shimmer min-w-0 truncate">{text}</span>}
 			{timed && (

@@ -21,7 +21,7 @@ function Ring({ percent, className }: { percent: number; className?: string }) {
 	const clamped = Math.max(0, Math.min(100, percent));
 	return (
 		<svg viewBox="0 0 16 16" className={cn("size-4 -rotate-90", className)} aria-hidden="true">
-			<circle cx="8" cy="8" r={r} fill="none" strokeWidth="2.5" className="stroke-muted" />
+			<circle cx="8" cy="8" r={r} fill="none" strokeWidth="2" className="stroke-muted-foreground/70" />
 			<circle
 				cx="8"
 				cy="8"
@@ -29,7 +29,7 @@ function Ring({ percent, className }: { percent: number; className?: string }) {
 				fill="none"
 				strokeWidth="2.5"
 				strokeLinecap="round"
-				stroke="currentColor"
+				stroke={clamped ? "currentColor" : "none"}
 				strokeDasharray={`${(clamped / 100) * c} ${c}`}
 			/>
 		</svg>
@@ -54,7 +54,8 @@ function UsageTotalText({ usage }: { usage: Pick<UsageInfo, "totalTokens" | "cos
 /** Only scan the transcript while the dropdown is mounted. */
 function UsageSection({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
-	const total = sessionUsage(session.items);
+	const items = useApp((s) => s.sessionStates[session.sessionId]?.items ?? session.items);
+	const total = sessionUsage(items);
 	const last = session.lastUsage;
 	const hasSession = total.totalTokens > 0 || total.costTotal > 0;
 	const hasLast = Boolean(last && (last.totalTokens > 0 || last.costTotal > 0));
@@ -141,6 +142,7 @@ export function ContextMeter({ session }: { session: SessionState }) {
 						"h-7 rounded-lg px-1.5 text-xs font-normal tabular-nums transition-colors hover:bg-muted/70",
 						tone,
 					)}
+					aria-label={t("context.usage")}
 					title={`${t("context.usage")}: ${percent === null ? "—" : formatPercent(percent)}`}
 				>
 					{session.compacting ? <Loader2 className="animate-spin" /> : <Ring percent={percent ?? 0} />}

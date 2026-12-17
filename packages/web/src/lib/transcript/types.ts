@@ -2,9 +2,9 @@
  * The transcript's reading model (decisions D45). A pure view of SessionState in two steps:
  *
  *   build.ts  SessionState items + tools → Turn[]   (scripts flattened, groups cut, summaries counted)
- *   rows.ts   Turn[] + the user's open choices → Row[]   (what the virtual list shows)
+ *   rows.ts   Turn[] → stable virtual rows   (what the virtual list shows)
  *
- * Components only draw rows; every rule about grouping, folding and live status lives in these two
+ * Components only draw rows; every rule about grouping and live status lives in these two
  * files and their tests.
  */
 
@@ -100,13 +100,6 @@ export interface Turn {
 	endedAt?: number;
 	/** Output tokens per second over the messages that report both. */
 	tokensPerSecond?: number;
-	/**
-	 * Entries before this index belong to stretches of the turn that already ended normally (decisions D55):
-	 * only they fold. All entries for a turn that ended normally, none for a single stretch still running.
-	 */
-	settled: number;
-	/** Working time of the settled stretches, without the waits between them. */
-	settledMs?: number;
 	/** Working time of every stretch that is not running. */
 	workMs?: number;
 	/** When the last stretch started: the user message, else the notice that continued the turn. */
@@ -123,12 +116,6 @@ export interface BuildOptions {
 	isPinned: (call: CallRef, tools: Tools) => boolean;
 }
 
-/** The user's open/closed choices, by turn id and by group key. Missing = the default. */
-export interface OpenChoices {
-	turns: ReadonlyMap<string, boolean>;
-	groups: ReadonlyMap<string, boolean>;
-}
-
 /** The one live line at the bottom of a running transcript. */
 export type LiveStatus =
 	| { type: "retry"; attempt: number; maxAttempts: number; errorMessage: string }
@@ -139,17 +126,11 @@ export type LiveStatus =
 export type Row =
 	| { kind: "user"; key: string; item: UserItem }
 	| { kind: "notice"; key: string; item: NoticeItem }
-	/** "Worked for 1m 12s": only for a finished ("done") turn that has something to fold. */
-	| { kind: "turnHeader"; key: string; turn: Turn; open: boolean }
-	/**
-	 * `folded`: present on rows a finished turn's fold controls; true while the turn is folded (the row stays
-	 * in the list, drawn shut, so folding animates).
-	 */
-	| { kind: "group"; key: string; turn: Turn; group: Group; open: boolean; folded?: boolean }
-	| { kind: "reply"; key: string; turn: Turn; reply: Extract<TurnEntry, { type: "reply" }>; folded?: boolean }
+	| { kind: "group"; key: string; turn: Turn; group: Group }
+	| { kind: "reply"; key: string; turn: Turn; reply: Extract<TurnEntry, { type: "reply" }> }
 	| { kind: "pinned"; key: string; turn: Turn; call: CallRef }
 	/** A notice inside a turn (decisions D55): one process-style line. */
-	| { kind: "turnNotice"; key: string; turn: Turn; item: NoticeItem; folded?: boolean }
+	| { kind: "turnNotice"; key: string; turn: Turn; item: NoticeItem }
 	/** After a turn that is not running: failure / stopped notice, actions, time and changes. */
 	| { kind: "footer"; key: string; turn: Turn; last: boolean }
 	/** While the session works: timer and what it waits on. Always the last row. */

@@ -74,6 +74,7 @@ interface AppState {
 	newSession(target?: string): Promise<void>;
 	connection: ConnectionState | undefined;
 	environment: EnvironmentInfo | undefined;
+	gatewayUrl?: string;
 	sessions: SessionSummary[];
 	sessionStates: Record<string, SessionState>;
 	activeSessionId: string | undefined;
@@ -143,8 +144,7 @@ interface AppState {
 	compact(customInstructions?: string): Promise<void>;
 	/** Clears the queue and returns the removed messages, oldest first. */
 	clearQueue(): Promise<string[]>;
-	/** Promotes all queued messages to steering messages. */
-	steerQueue(): Promise<void>;
+	sendPending(sessionId: string, submissionId: string, runId: string | null): Promise<void>;
 	editMessage(itemId: string, text: string): Promise<void>;
 	/** Resume the last turn after a failed or stopped model request, keeping its tool calls (`sessions.continue`). */
 	continueTurn(): Promise<void>;
@@ -179,6 +179,8 @@ interface AppState {
 
 let client: AgentClient | undefined;
 let mirror: SessionMirror | undefined;
+// A later explicit navigation always wins, even A → B → A on the same connection.
+let navigationEpoch = 0;
 let listRefresh: ReturnType<typeof sessionListRefresh> | undefined;
 let retention: SessionRetention | undefined;
 let disposers: Array<() => void> = [];
@@ -264,8 +266,15 @@ async function loadedId(summary: SessionSummary) {
 async function activatePath(path: string, draft?: string, fromSessionId?: string) {
 	const m = mirror;
 	if (!m) throw new Error(t("notifications.notConnected"));
+	const epoch = ++navigationEpoch;
+	useApp.setState({ openingSession: false });
 	const state = await m.open(path);
-	if (m !== mirror || (fromSessionId && useApp.getState().activeSessionId !== fromSessionId)) return;
+	if (
+		epoch !== navigationEpoch ||
+		m !== mirror ||
+		(fromSessionId && useApp.getState().activeSessionId !== fromSessionId)
+	)
+		return;
 	useApp.setState((s) => ({
 		activeSessionId: state.sessionId,
 		composerDrafts: draft === undefined ? s.composerDrafts : { ...s.composerDrafts, [state.sessionId]: draft },
@@ -320,6 +329,7 @@ export const useApp = create<AppState>((set, get) => ({
 	async newSession(requested) {
 		const s = get();
 		if (s.openingSession) return;
+		const epoch = ++navigationEpoch;
 		// No folder asked for: the folder with an unsent new-session draft wins, so "New session" brings it back.
 		const target =
 			requested ??
@@ -342,6 +352,7 @@ export const useApp = create<AppState>((set, get) => ({
 		);
 		if (target && blank && mirror) {
 			const state = await mirror.attach(blank.sessionId).catch(() => undefined);
+			if (epoch !== navigationEpoch) return;
 			if (state) {
 				set({ activeSessionId: state.sessionId });
 				return;
@@ -542,9 +553,17 @@ export const useApp = create<AppState>((set, get) => ({
 				if (event.type === "projects_changed") void get().refreshProjects();
 				if (event.type === "users_changed") void useUsers.getState().refresh(c);
 				if (event.type === "session_requested" && get().activeSessionId === event.fromSessionId)
-					void activatePath(event.sessionPath, undefined, event.fromSessionId).catch((e) =>
-						toast.error(errorMessage(e)),
-					);
+					toast(t("notifications.sessionReady"), {
+						action: {
+							label: t("gateways.open"),
+							onClick: () => {
+								if (client !== c || get().activeSessionId !== event.fromSessionId) return;
+								void activatePath(event.sessionPath, undefined, event.fromSessionId).catch((e) =>
+									toast.error(errorMessage(e)),
+								);
+							},
+						},
+					});
 				if (event.type === "sessions_changed" || event.type === "session_unloaded") listRefresh?.notify();
 			}),
 			c.onConnectionChange((connection) => {
@@ -560,7 +579,7 @@ export const useApp = create<AppState>((set, get) => ({
 					if (lastInstanceId !== undefined && connection.instanceId !== lastInstanceId)
 						useSidePanel.getState().forgetViews();
 					lastInstanceId = connection.instanceId;
-					set({ environment: connection.environment });
+					set({ environment: connection.environment, gatewayUrl: config.url });
 					if (typeof document !== "undefined")
 						notifications = notificationService(c, connection, get, () =>
 							toast.error(t("systemNotifications.unavailable")),
@@ -584,12 +603,14 @@ export const useApp = create<AppState>((set, get) => ({
 		set({ connection: c.connection });
 
 		const restoreLastSession = async (envId: string) => {
-			if (get().activeSessionId) return;
+			if (get().activeSessionId || get().openingSession) return;
+			const epoch = navigationEpoch;
 			const sessionPath = localStorage.getItem(LAST_SESSION_KEY(envId));
 			if (!sessionPath) return;
 			try {
 				const state = await m.open(sessionPath);
-				if (m === mirror && !get().activeSessionId) set({ activeSessionId: state.sessionId });
+				if (epoch === navigationEpoch && m === mirror && !get().activeSessionId)
+					set({ activeSessionId: state.sessionId });
 			} catch (error) {
 				if (
 					m === mirror &&
@@ -607,6 +628,7 @@ export const useApp = create<AppState>((set, get) => ({
 	},
 
 	disconnect() {
+		navigationEpoch++;
 		retention?.dispose();
 		retention = undefined;
 		useSidePanel.getState().forgetViews();
@@ -622,7 +644,9 @@ export const useApp = create<AppState>((set, get) => ({
 		mirror = undefined;
 		set({
 			connection: undefined,
+			openingSession: false,
 			environment: undefined,
+			gatewayUrl: undefined,
 			addProjectOpen: false,
 			sessionStates: {},
 			activeSessionId: undefined,
@@ -786,6 +810,7 @@ export const useApp = create<AppState>((set, get) => ({
 
 	async openSession(summary) {
 		if (!mirror) return;
+		const epoch = ++navigationEpoch;
 		const current = mirror;
 		const connection = client?.connection;
 		set({ openingSession: true });
@@ -794,7 +819,7 @@ export const useApp = create<AppState>((set, get) => ({
 				mirror.isUnloaded(summary.sessionId) || summary.loaded || !summary.sessionPath
 					? await mirror.attach(summary.sessionId, summary.sessionPath)
 					: await mirror.open(summary.sessionPath);
-			if (current !== mirror || client?.connection !== connection) return;
+			if (epoch !== navigationEpoch || current !== mirror || client?.connection !== connection) return;
 			set((s) => ({
 				activeSessionId: state.sessionId,
 				unseenSessions: clearUnseenSession(clearUnseenSession(s.unseenSessions, summary.sessionId), state.sessionId),
@@ -804,12 +829,13 @@ export const useApp = create<AppState>((set, get) => ({
 		} catch (error) {
 			toast.error(t("notifications.openSession", { error: errorMessage(error) }));
 		} finally {
-			set({ openingSession: false });
+			if (epoch === navigationEpoch) set({ openingSession: false });
 		}
 	},
 
 	async createSession(target) {
 		if (!mirror) return;
+		const epoch = ++navigationEpoch;
 		set({ openingSession: true });
 		try {
 			// A new session in a project removed from the sidebar brings the project back, or it would vanish.
@@ -817,7 +843,9 @@ export const useApp = create<AppState>((set, get) => ({
 				await getClient().request("projects.update", { cwd: target, hidden: false });
 				void get().refreshProjects();
 			}
+			if (epoch !== navigationEpoch) return;
 			const state = await mirror.create(target === FOLDERLESS ? { folderless: true } : { cwd: target });
+			if (epoch !== navigationEpoch) return;
 			set({ activeSessionId: state.sessionId });
 			const envId = get().environment?.id;
 			if (envId && state.sessionPath) localStorage.setItem(LAST_SESSION_KEY(envId), state.sessionPath);
@@ -826,12 +854,13 @@ export const useApp = create<AppState>((set, get) => ({
 			toast.error(t("notifications.createSession", { error: errorMessage(error) }));
 			throw error;
 		} finally {
-			set({ openingSession: false });
+			if (epoch === navigationEpoch) set({ openingSession: false });
 		}
 	},
 
 	clearActiveSession() {
-		set({ activeSessionId: undefined });
+		navigationEpoch++;
+		set({ activeSessionId: undefined, openingSession: false });
 	},
 
 	async compact(customInstructions) {
@@ -854,20 +883,17 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 
-	async steerQueue() {
-		const sessionId = await activeLoadedSessionId();
-		if (!client || !sessionId) return;
+	async sendPending(sessionId, submissionId, runId) {
+		if (
+			get().activeSessionId !== sessionId ||
+			!client?.hasCapability("sessions.sendPending") ||
+			mirror?.isUnloaded(sessionId) ||
+			mirror?.isSyncing(sessionId)
+		)
+			return;
 		try {
-			const { steering, followUp } = await client.request("sessions.clearQueue", { sessionId });
-			const all = [...steering, ...followUp];
-			for (const text of all) {
-				await client.request("sessions.prompt", {
-					sessionId,
-					clientMessageId: crypto.randomUUID(),
-					text,
-					streamingBehavior: "steer",
-				});
-			}
+			const { status } = await client.request("sessions.sendPending", { sessionId, submissionId, runId });
+			if (status === "busy") toast(t("composer.pendingBusy"));
 		} catch (error) {
 			toast.error(errorMessage(error));
 		}
@@ -919,9 +945,10 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 	async duplicateSession(summary) {
+		const epoch = navigationEpoch;
 		try {
 			const { sessionPath } = await getClient().request("sessions.clone", { sessionId: await loadedId(summary) });
-			await activatePath(sessionPath);
+			if (epoch === navigationEpoch) await activatePath(sessionPath);
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}
@@ -953,6 +980,7 @@ export const useApp = create<AppState>((set, get) => ({
 		await get().updateProject({ cwd, addedAt: 0 });
 	},
 	async forkMessage(sessionId, itemId) {
+		const epoch = navigationEpoch;
 		try {
 			if (sessionId === get().activeSessionId) {
 				const loaded = await activeLoadedSessionId();
@@ -960,7 +988,7 @@ export const useApp = create<AppState>((set, get) => ({
 				sessionId = loaded;
 			}
 			const { sessionPath, text } = await getClient().request("sessions.fork", { sessionId, itemId });
-			await activatePath(sessionPath, text);
+			if (epoch === navigationEpoch) await activatePath(sessionPath, text);
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}
@@ -1052,6 +1080,7 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 	async cloneBranch(sessionId, leafId) {
+		const epoch = navigationEpoch;
 		try {
 			if (sessionId === get().activeSessionId) {
 				const loaded = await activeLoadedSessionId();
@@ -1059,7 +1088,7 @@ export const useApp = create<AppState>((set, get) => ({
 				sessionId = loaded;
 			}
 			const { sessionPath } = await getClient().request("sessions.clone", { sessionId, leafId });
-			await activatePath(sessionPath);
+			if (epoch === navigationEpoch) await activatePath(sessionPath);
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}
@@ -1075,7 +1104,13 @@ export const useApp = create<AppState>((set, get) => ({
 			const state = get().sessionStates[sessionId];
 			if (text.startsWith("@") && c.hasCapability("subagents.mention") && state) {
 				const connection = c.connection;
-				const routed = await routeMention(c, state, text, streamingBehavior, images?.length ?? 0);
+				const routed = await routeMention(
+					c,
+					state,
+					text,
+					state.status === "idle" && streamingBehavior === "steer" ? undefined : streamingBehavior,
+					images?.length ?? 0,
+				);
 				if (c !== client || c.connection !== connection) throw new Error(t("notifications.connectToSend"));
 				if (routed.kind === "mention") {
 					if (

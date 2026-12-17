@@ -25,9 +25,7 @@ const group: Group = {
 };
 
 function header(tools: Tools, pending = new Set<string>()) {
-	return renderToStaticMarkup(
-		<ProcessGroup group={group} tools={tools} pending={pending} open={false} onToggle={() => {}} />,
-	);
+	return renderToStaticMarkup(<ProcessGroup group={group} tools={tools} pending={pending} onToggle={() => {}} />);
 }
 
 it("shows the actual MCP wait on the collapsed live group, with approvals taking priority", () => {

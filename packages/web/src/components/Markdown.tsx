@@ -1,11 +1,13 @@
 import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
 import { createMathPlugin } from "@streamdown/math";
+import { stableTail, streamingBlocks } from "@/lib/transcript/stream-blocks";
 import "katex/dist/katex.min.css";
 import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+	type CodeHighlighterPlugin,
 	type Components,
 	defaultComponents,
 	defaultRehypePlugins,
@@ -16,36 +18,28 @@ import { MarkdownFileLink } from "@/components/FileLink";
 import { ImageContextMenu } from "@/components/Images";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { t } from "@/i18n";
-import { fileLinkTarget, rehypeFileLinks } from "@/lib/file-links";
+import { fileLinkTarget, isWrappedFileLink, rehypeFileLinks } from "@/lib/file-links";
 import { normalizeMath } from "@/lib/math-delimiters";
 import { useSmoothText } from "@/lib/smooth-text";
 import { useShikiThemes } from "@/lib/theme";
 import { useRemoteEnvironmentName } from "@/stores/desktop";
 
 // Single-dollar inline math is on; normalizeMath escapes dollars that do not pair (currency) before parsing.
-const plugins = { code, cjk, math: createMathPlugin({ singleDollarTextMath: true }) };
+// Render live code as plain lines using the same block geometry. Shiki runs when the fence closes.
+const baseCode: CodeHighlighterPlugin = code;
+const settledCode: CodeHighlighterPlugin = {
+	...code,
+	highlight(options, report) {
+		if (options.isIncomplete) return { tokens: options.code.split("\n").map((content) => [{ content }]) };
+		return baseCode.highlight(options, report);
+	},
+};
+const plugins = { code: settledCode, cjk, math: createMathPlugin({ singleDollarTextMath: true }) };
 // Code blocks are flat cards without line numbers; copying is enough (see .argon-markdown in index.css).
 const controls = { code: { copy: true, download: false } } as const;
 
 // File links are wrapped before Streamdown's sanitize/harden steps would drop them (see file-links.ts).
 const rehypePlugins = [rehypeFileLinks, ...Object.values(defaultRehypePlugins)];
-
-/**
- * Streamdown keeps the whole text in one block once it sees a footnote (`[^id]`) or a link reference definition
- * (`[id]: url`), since those must be parsed together with their references. While streaming that means
- * re-parsing the entire reply on every commit (quadratic; a 17k-char reply kept the renderer at 60-75% CPU).
- * So while streaming, split as if they were absent: mask their `[` with a same-length private-use char, split,
- * then unmask each block. They show as plain text until the reply finishes, when the default splitter renders
- * them properly.
- */
-const BRACKET_MASK = "\uE000";
-const LINK_DEFINITION = /^( {0,3})\[(?=[^\]\n]+\]:)/gm;
-const needsMasking = (markdown: string) => markdown.includes("[^") || /^ {0,3}\[[^\]\n]+\]:/m.test(markdown);
-function splitWhileStreaming(markdown: string): string[] {
-	if (markdown.includes(BRACKET_MASK)) return parseMarkdownIntoBlocks(markdown);
-	const masked = markdown.replaceAll("[^", `${BRACKET_MASK}^`).replace(LINK_DEFINITION, `$1${BRACKET_MASK}`);
-	return parseMarkdownIntoBlocks(masked).map((block) => block.replaceAll(BRACKET_MASK, "["));
-}
 
 /**
  * Streamdown's link, except file links (decisions D22): those open in the file panel, resolved
@@ -58,6 +52,7 @@ function markdownComponents(cwd: string | undefined, remoteName: string | undefi
 		a: (props) => {
 			const target = typeof props.href === "string" ? fileLinkTarget(props.href) : undefined;
 			if (target === undefined) {
+				if (typeof props.href === "string" && isWrappedFileLink(props.href)) return <span>{props.children}</span>;
 				// On a remote environment, localhost is the remote machine; opening it here would show this
 				// computer's server instead (docs/remote.md "执行环境与本机边界"). Say so before opening.
 				if (remoteName && typeof props.href === "string" && isLoopbackUrl(props.href)) {
@@ -135,7 +130,12 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
 function MarkdownContent({ text, streaming, cwd, allowFiles = true }: MarkdownProps) {
 	const { t } = useTranslation();
 	const smooth = useSmoothText(text, Boolean(streaming));
-	const source = useMemo(() => normalizeMath(smooth.text), [smooth.text]);
+	const animating = Boolean(streaming) || smooth.pending;
+	const split = useMemo(streamingBlocks, []);
+	const source = useMemo(
+		() => normalizeMath(animating ? stableTail(smooth.text) : smooth.text),
+		[smooth.text, animating],
+	);
 	const translations = useMemo(
 		() => ({
 			...t("markdown", { returnObjects: true }),
@@ -152,13 +152,13 @@ function MarkdownContent({ text, streaming, cwd, allowFiles = true }: MarkdownPr
 	const remoteName = useRemoteEnvironmentName();
 	const shikiTheme = useShikiThemes();
 	const components = useMemo(() => markdownComponents(cwd, remoteName, allowFiles), [cwd, remoteName, allowFiles]);
-	const animating = Boolean(streaming) || smooth.pending;
+
 	return (
 		<Streamdown
 			plugins={plugins}
 			// Keep the incomplete-markdown handling on while the paced text is still catching up.
 			isAnimating={animating}
-			parseMarkdownIntoBlocksFn={animating && needsMasking(source) ? splitWhileStreaming : parseMarkdownIntoBlocks}
+			parseMarkdownIntoBlocksFn={animating ? split : parseMarkdownIntoBlocks}
 			className="argon-markdown"
 			shikiTheme={shikiTheme}
 			translations={translations}

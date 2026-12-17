@@ -5,7 +5,7 @@ import { registerSlot, useSlots } from "@/slots/registry";
 import * as app from "@/stores/app";
 import { useGitWorkspace } from "@/stores/git-workspace";
 import { useSidePanel } from "@/stores/side-panel";
-import { useTerminalWorkspace } from "@/stores/terminal-workspace";
+
 import { gitHistory, gitHistoryCommand, openTerminal, openTerminalCommand } from "./panel-commands";
 import { watchWorkspaces } from "./workspaces";
 
@@ -37,7 +37,7 @@ afterEach(() => {
 	useSlots.setState(useSlots.getInitialState(), true);
 	app.useApp.setState(app.useApp.getInitialState(), true);
 	useGitWorkspace.setState(useGitWorkspace.getInitialState(), true);
-	useTerminalWorkspace.setState(useTerminalWorkspace.getInitialState(), true);
+
 	useSidePanel.setState(useSidePanel.getInitialState(), true);
 });
 
@@ -83,18 +83,18 @@ it("requires terminal.startDir and keeps the workspace distinct from the shell d
 	openTerminal.get()!.open("/repo/nested");
 	await finish();
 	expect(request).toHaveBeenCalledWith("terminal.create", { cwd, startDir: "/repo/nested", cols: 80, rows: 24 });
-	expect(useTerminalWorkspace.getState().byCwd[cwd]?.terminal).toBe("new");
+	expect(useSidePanel.getState().tabs.at(-1)?.terminal?.getState().terminalId).toBe("new");
 	expect(useSidePanel.getState()).toMatchObject({ open: true, tab: "terminal" });
 });
 
 it("still selects the requested terminal when the user opens the terminal tab while waiting", async () => {
 	registerSlot("sidePanel.tab", terminal);
-	useTerminalWorkspace.getState().setActiveTerminal(cwd, "old");
+
 	const { finish } = holdCreation();
 	openTerminal.get()!.open("/repo/nested");
 	useSidePanel.getState().show("terminal");
 	await finish();
-	expect(useTerminalWorkspace.getState().byCwd[cwd]?.terminal).toBe("new");
+	expect(useSidePanel.getState().tabs.at(-1)?.terminal?.getState().terminalId).toBe("new");
 });
 
 it.each(["session", "caller", "provider", "close", "other tab", "reconnect"])(
@@ -119,7 +119,36 @@ it.each(["session", "caller", "provider", "close", "other tab", "reconnect"])(
 		const before = useSidePanel.getState();
 		await finish();
 		expect(request).toHaveBeenCalledTimes(1);
-		expect(useTerminalWorkspace.getState().byCwd[cwd]).toBeUndefined();
+		expect(useSidePanel.getState().selected).toBe(before.selected);
 		expect(useSidePanel.getState()).toBe(before);
 	},
 );
+
+it("reserves each terminal in click order and routes late replies only to the original session and tab", async () => {
+	registerSlot("sidePanel.tab", terminal);
+	const pending: Array<(value: { terminalId: string }) => void> = [];
+	const request = vi.fn(() => new Promise<{ terminalId: string }>((resolve) => pending.push(resolve)));
+	vi.spyOn(app, "getClient").mockReturnValue({ request, connection } as unknown as AgentClient);
+	const command = openTerminal.get()!;
+	command.open(cwd);
+	command.open(cwd);
+	const [_, one, two] = useSidePanel.getState().tabs;
+	expect([one, two].map((t) => t?.terminal?.getState().index)).toEqual([1, 2]);
+	expect(useSidePanel.getState().selected).toBe(two!.key);
+	useSidePanel.getState().closeTab(one!.key);
+	app.useApp.setState({ activeSessionId: "b" });
+	useSidePanel.getState().show("git");
+	const before = useSidePanel.getState();
+	pending[1]!({ terminalId: "second" });
+	pending[0]!({ terminalId: "first" });
+	await Promise.resolve();
+	expect(useSidePanel.getState()).toBe(before);
+	app.useApp.setState({ activeSessionId: "a" });
+	const restored = useSidePanel.getState();
+	expect(restored.selected).toBe(two!.key);
+	expect(restored.tabs.at(-1)?.terminal?.getState().terminalId).toBe("second");
+	expect(restored.detached[0]?.terminal?.getState().terminalId).toBe("first");
+	restored.selectTab(one!);
+	expect(useSidePanel.getState().detached).toHaveLength(0);
+	expect(request).toHaveBeenCalledTimes(2);
+});

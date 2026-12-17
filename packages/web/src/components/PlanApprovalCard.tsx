@@ -85,7 +85,7 @@ export function PlanApprovalCard({
 							<Sparkles className="mr-1.5 size-3.5" />
 							{t("planMode.implementFresh")}
 						</Button>
-						<Button size="sm" autoFocus onClick={() => onRespond({ plan: "implement" })}>
+						<Button size="sm" onClick={() => onRespond({ plan: "implement" })}>
 							<Play className="mr-1.5 size-3.5" />
 							{t("planMode.implement")}
 						</Button>

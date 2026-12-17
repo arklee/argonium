@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getLanguagePreference, setLanguagePreference } from "@/i18n";
-import { formatTokens } from "./format";
+import { formatTokens, sessionTitle } from "./format";
+
+it("uses the link text in compact titles and leaves explicit names intact for editing", () => {
+	const session = { name: "在 [页面](src/a(1).css#L3) 中查看 [UI]", firstMessage: "阅读 [说明](README.md)\n第二段" };
+	expect(sessionTitle(session)).toBe("在 页面 中查看 [UI]");
+	expect(session.name).toContain("src/a(1).css");
+	expect(sessionTitle({ firstMessage: session.firstMessage })).toBe("阅读 说明");
+});
 
 describe("formatTokens", () => {
 	const initialPreference = getLanguagePreference();

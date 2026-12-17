@@ -42,10 +42,5 @@ export function resolvePosition(rows: readonly Row[], position: ReadingPosition)
 	}
 	const row = rows[index];
 	if (!row) return undefined;
-	if ("folded" in row && row.folded) {
-		// The turn may have settled while away. Don't reopen a closed process just to restore scroll.
-		const header = rows.findIndex((candidate) => candidate.kind === "turnHeader" && candidate.turn === row.turn);
-		return header < 0 ? undefined : { index: header, offset: 0 };
-	}
 	return { index, offset: position.offset };
 }

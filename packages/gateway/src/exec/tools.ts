@@ -6,7 +6,7 @@
  */
 
 import { defineTool } from "@earendil-works/pi-durable";
-import { bool, int, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
 import type { JobEnd, JobInfo, JobManager, JobRead } from "./jobs.ts";
 import type { ExecPolicy } from "./policy.ts";
 import { sandboxVerdict } from "./sandbox.ts";
@@ -99,8 +99,34 @@ export function createShellTools(host: ShellHost) {
 		output: [{ type: "text" as const, text: `No job ${id} in this session. job_list shows the ones there are.` }],
 	});
 
+	const bashParameters = obj({
+		command: str({ minLength: 1, description: "The command to run." }),
+		timeout: opt(
+			int({
+				minimum: 1,
+				maximum: MAX_WAIT_SECONDS,
+				description: `Seconds to wait before the command goes on in the background. Default ${DEFAULT_WAIT_SECONDS}.`,
+			}),
+		),
+		run_in_background: opt(bool({ description: "Start the command as a background job and return at once." })),
+		...(host.sandboxed()
+			? {
+					unsandboxed: opt(
+						bool({ description: "Run outside the sandbox. The user is asked first; give a justification." }),
+					),
+					justification: opt(str({ description: "One sentence for the user: why this must run outside the sandbox." })),
+				}
+			: {}),
+	});
 	const bash = defineTool({
 		name: "bash",
+		// Purpose is presentation metadata in the assistant message. Ignore even malformed values before validation.
+		prepareArguments(input) {
+			const args = input as Static<typeof bashParameters> & { description?: unknown };
+			if (!args || typeof args !== "object" || Array.isArray(args) || !("description" in args)) return args;
+			const { description: _, ...execution } = args;
+			return execution;
+		},
 		outputLimits: { retain: "tail" },
 		// What a script gets from `tools.bash()`: a value also for a failed command, so it can look at the exit code.
 		structuredOutputSchema: BASH_RESULT,
@@ -111,27 +137,7 @@ export function createShellTools(host: ShellHost) {
 			"Long output is cut to its end; the result says where the whole of it is.",
 			...(host.sandboxed() ? [SANDBOX_NOTE] : []),
 		].join("\n"),
-		parameters: obj({
-			command: str({ minLength: 1, description: "The command to run." }),
-			timeout: opt(
-				int({
-					minimum: 1,
-					maximum: MAX_WAIT_SECONDS,
-					description: `Seconds to wait before the command goes on in the background. Default ${DEFAULT_WAIT_SECONDS}.`,
-				}),
-			),
-			run_in_background: opt(bool({ description: "Start the command as a background job and return at once." })),
-			...(host.sandboxed()
-				? {
-						unsandboxed: opt(
-							bool({ description: "Run outside the sandbox. The user is asked first; give a justification." }),
-						),
-						justification: opt(
-							str({ description: "One sentence for the user: why this must run outside the sandbox." }),
-						),
-					}
-				: {}),
-		}),
+		parameters: bashParameters,
 		async execute(args, api, ctx) {
 			const session = host.session(api.conversationId);
 			const { sessionId, cwd } = session;

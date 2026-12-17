@@ -5,7 +5,6 @@ import {
 	ArrowLeft,
 	Copy,
 	FileText,
-	FolderTree,
 	Maximize2,
 	MessageSquarePlus,
 	Minimize2,
@@ -44,7 +43,7 @@ import { detectEol, normalizeEol } from "@/lib/editor-text";
 import { setDraggedPath } from "@/lib/file-drag";
 import { formatBytes, isMarkdownPath, resolveFileLinkPaths } from "@/lib/file-links";
 import { coalescer, watchFileTree } from "@/lib/file-tree-refresh";
-import { basename, displayPath } from "@/lib/format";
+import { basename, dirname, displayPath } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import type { MainPaneProps } from "@/slots/registry";
@@ -104,40 +103,26 @@ function stillOpen(cwd: string, key: string, nonce: number) {
 	return fileWorkspace(useFileWorkspace.getState(), cwd).files.some((tab) => tab.key === key && tab.nonce === nonce);
 }
 
-/**
- * The files tab of the side panel (decisions D22, D26): the cwd's file tree and the files opened from
- * it or from the conversation, switched with a second row of tabs. Text files open in an editor
- * (decisions D42) whose unsaved buffers outlive the tabs' views.
- */
+/** The workspace strip owns tab selection. The expanded editor keeps its own toolbar. */
 export function FilesTab({ cwd }: { cwd: string }) {
 	const id = useApp((s) => s.activeSessionId);
 	const editorExpanded = useSidePanel((s) => editorInMain(s, cwd, id));
-	if (editorExpanded) {
-		return <FileTree cwd={cwd} />;
-	}
-	return <FileWorkspace cwd={cwd} />;
+	const key = useSidePanel((s) => s.tabs.find((tab) => tab.key === s.selected)?.fileKey);
+	const file = useFileWorkspace((s) => fileWorkspace(s, cwd).files.find((x) => x.key === key));
+	if (editorExpanded || !file) return <FileTree cwd={cwd} />;
+	return <FilePanelContent key={file.nonce} file={file} sessionCwd={cwd} expanded={false} />;
 }
 
 export function FileEditorMainView(main: MainPaneProps) {
 	return <FileWorkspace cwd={main.session.cwd} main={main} />;
 }
 
-function FileWorkspace({ cwd, main }: { cwd: string; main?: MainPaneProps }) {
-	const session = main?.session;
-	const expanded = !!main;
+export function useFileTabActions(cwd: string) {
 	const { t } = useTranslation();
 	const connected = useApp((s) => s.connection?.status === "connected");
 	const files = useFileWorkspace((s) => fileWorkspace(s, cwd).files);
-	const active = useFileWorkspace((s) => fileWorkspace(s, cwd).active);
 	const setActiveFile = useFileWorkspace((s) => s.setActiveFile);
 	const closeFile = useFileWorkspace((s) => s.closeFile);
-	const reorderFile = useFileWorkspace((s) => s.reorderFile);
-	// The comment tray lives in the side panel; while the editor is in the main area with the panel hidden it
-	// is shown here instead, so comments can still be sent.
-	const panelOpen = useSidePanel((s) => s.open);
-	const hasSidePanel = useSlot("sidePanel.tab").length > 0;
-	const panelVisible = panelOpen && hasSidePanel;
-	const file = files.find((x) => x.key === active) ?? (expanded ? files[0] : undefined);
 	// Paths of this cwd's buffers with unsaved edits, as one string so the tab row re-renders only when it changes.
 	const prefix = draftPrefix(cwd);
 	const dirtyPaths = useEditorDrafts((s) => {
@@ -153,9 +138,6 @@ function FileWorkspace({ cwd, main }: { cwd: string; main?: MainPaneProps }) {
 	const nextClosing = () => setClosingQueue((queue) => queue.slice(1));
 	const cancelClosing = () => setClosingQueue([]);
 	const [closingBusy, setClosingBusy] = useState(false);
-	const [draggingKey, setDraggingKey] = useState<string>();
-	const [dragOverKey, setDragOverKey] = useState<string>();
-
 	const requestClose = (targets: OpenFile[]) => {
 		const closingKeys = new Set(targets.map((x) => x.key));
 		const remaining = files.filter((f) => !closingKeys.has(f.key));
@@ -206,6 +188,46 @@ function FileWorkspace({ cwd, main }: { cwd: string; main?: MainPaneProps }) {
 		}
 	};
 
+	const dialog = (
+		<Dialog open={!!closing} onOpenChange={(open) => !open && !closingBusy && cancelClosing()}>
+			<DialogContent showCloseButton={false}>
+				<DialogHeader>
+					<DialogTitle>{t("editor.closeDirtyTitle", { file: closing ? basename(closing.target) : "" })}</DialogTitle>
+					<DialogDescription>{t("editor.closeDirtyDesc")}</DialogDescription>
+				</DialogHeader>
+				<DialogFooter>
+					<Button variant="outline" onClick={cancelClosing} disabled={closingBusy}>
+						{t("common.cancel")}
+					</Button>
+					<Button variant="outline" onClick={() => void closeWith("discard")} disabled={closingBusy}>
+						{t("editor.dontSave")}
+					</Button>
+					<Button onClick={() => void closeWith("save")} disabled={closingBusy || !connected}>
+						{t("editor.save")}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+	return { files, connected, dirty, requestClose, saveAll, dialog, closeFile, setActiveFile };
+}
+
+function FileWorkspace({ cwd, main }: { cwd: string; main: MainPaneProps }) {
+	const session = main?.session;
+	const expanded = !!main;
+	const { t } = useTranslation();
+	const { files, connected, dirty, requestClose, saveAll, dialog, closeFile, setActiveFile } = useFileTabActions(cwd);
+	const active = useFileWorkspace((s) => fileWorkspace(s, cwd).active);
+	const reorderFile = useFileWorkspace((s) => s.reorderFile);
+	const [draggingKey, setDraggingKey] = useState<string>();
+	const [dragOverKey, setDragOverKey] = useState<string>();
+
+	// The comment tray lives in the side panel; while the editor is in the main area with the panel hidden it
+	// is shown here instead, so comments can still be sent.
+	const panelOpen = useSidePanel((s) => s.open);
+	const hasSidePanel = useSlot("sidePanel.tab").length > 0;
+	const panelVisible = panelOpen && hasSidePanel;
+	const file = files.find((x) => x.key === active) ?? (expanded ? files[0] : undefined);
 	const hasApproval = (session?.pendingInteractions.length ?? 0) > 0;
 	const isRunning = session?.status === "running";
 
@@ -213,37 +235,20 @@ function FileWorkspace({ cwd, main }: { cwd: string; main?: MainPaneProps }) {
 		<>
 			<div className="flex h-9 shrink-0 items-stretch border-b">
 				<div className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none]" role="tablist">
-					{expanded ? (
-						<button
-							type="button"
-							title={hasApproval ? t("editor.pendingApproval") : t("editor.backToChat")}
-							onClick={main.back}
-							className="flex shrink-0 items-center gap-1.5 border-r px-3 text-xs font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-						>
-							<ArrowLeft className="size-3.5" />
-							<span>{t("editor.backToChat")}</span>
-							{hasApproval ? (
-								<span className="size-2 rounded-full bg-amber-500" />
-							) : isRunning ? (
-								<span className="size-2 animate-pulse rounded-full bg-primary" />
-							) : null}
-						</button>
-					) : (
-						<button
-							type="button"
-							role="tab"
-							aria-selected={!file}
-							aria-label={t("files.tree")}
-							title={t("files.tree")}
-							onClick={() => setActiveFile(cwd, undefined)}
-							className={cn(
-								"flex shrink-0 items-center border-r px-3 text-muted-foreground hover:text-foreground",
-								!file && "bg-muted/60 text-foreground",
-							)}
-						>
-							<FolderTree className="size-4" />
-						</button>
-					)}
+					<button
+						type="button"
+						title={hasApproval ? t("editor.pendingApproval") : t("editor.backToChat")}
+						onClick={main.back}
+						className="flex shrink-0 items-center gap-1.5 border-r px-3 text-xs font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+					>
+						<ArrowLeft className="size-3.5" />
+						<span>{t("editor.backToChat")}</span>
+						{hasApproval ? (
+							<span className="size-2 rounded-full bg-amber-500" />
+						) : isRunning ? (
+							<span className="size-2 animate-pulse rounded-full bg-primary" />
+						) : null}
+					</button>
 					{files.map((x) => {
 						const selected = x.key === file?.key;
 						const name = basename(x.target);
@@ -385,32 +390,9 @@ function FileWorkspace({ cwd, main }: { cwd: string; main?: MainPaneProps }) {
 					</div>
 				)}
 			</div>
-			{!expanded && (
-				<div className={cn("flex min-h-0 flex-1 flex-col", file && "hidden")}>
-					<FileTree cwd={cwd} visible={!file} />
-				</div>
-			)}
-			{file && <FilePanelContent key={file.key} file={file} sessionCwd={cwd} expanded={expanded} />}
+			{file && <FilePanelContent key={file.nonce} file={file} sessionCwd={cwd} expanded={expanded} />}
 			{expanded && !panelVisible && <ReviewCommentsTray cwd={cwd} />}
-			<Dialog open={!!closing} onOpenChange={(open) => !open && !closingBusy && cancelClosing()}>
-				<DialogContent showCloseButton={false}>
-					<DialogHeader>
-						<DialogTitle>{t("editor.closeDirtyTitle", { file: closing ? basename(closing.target) : "" })}</DialogTitle>
-						<DialogDescription>{t("editor.closeDirtyDesc")}</DialogDescription>
-					</DialogHeader>
-					<DialogFooter>
-						<Button variant="outline" onClick={cancelClosing} disabled={closingBusy}>
-							{t("common.cancel")}
-						</Button>
-						<Button variant="outline" onClick={() => void closeWith("discard")} disabled={closingBusy}>
-							{t("editor.dontSave")}
-						</Button>
-						<Button onClick={() => void closeWith("save")} disabled={closingBusy || !connected}>
-							{t("editor.save")}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+			{dialog}
 		</>
 	);
 }
@@ -696,6 +678,7 @@ function FilePanelContent({
 		);
 	};
 
+	const folder = dirname(resolveFileLinkPaths(path, sessionCwd).relativePath);
 	const readOnlyReason =
 		draft?.readOnly && hasText
 			? content?.truncated
@@ -708,8 +691,12 @@ function FilePanelContent({
 			<div className="flex h-9 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
 				<FileText className="mr-1 size-4 shrink-0 text-muted-foreground" />
 				<div className="flex min-w-0 flex-1 items-baseline gap-2" title={path}>
-					<span className="shrink-0 truncate text-sm font-medium">{basename(path)}</span>
-					<span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{displayPath(path, homeDir)}</span>
+					<span className="min-w-0 truncate text-sm font-medium">{basename(path)}</span>
+					{folder !== "." && (
+						<span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+							{displayPath(folder, homeDir)}
+						</span>
+					)}
 				</div>
 				{hasText && writable && draft.dirty && !draft.deleted && (
 					<Button

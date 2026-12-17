@@ -1,29 +1,33 @@
 import type { SessionState } from "@argonium/shared";
-import { Eye } from "lucide-react";
-import { Fragment, useState } from "react";
+import { ChevronRight, Eye, Folder } from "lucide-react";
+import { Fragment, memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnsiBlock } from "@/components/AnsiBlock";
 import { Composer } from "@/components/Composer";
+import { Mark } from "@/components/conversation/Mark";
+import { SessionContent } from "@/components/conversation/SessionContent";
+import { ToolDisplayMenu } from "@/components/conversation/ToolDisplayMenu";
 import { PendingInteractions } from "@/components/PendingInteractions";
 import { ProjectPicker } from "@/components/ProjectPicker";
 import { ProjectTrustBanner, ProjectTrustIndicator } from "@/components/ProjectTrust";
 import { QuickOpen, QuickOpenButton } from "@/components/QuickOpen";
-import { PermissionPicker } from "@/components/SessionControls";
 import { SessionMenu, SessionNameInput } from "@/components/SessionMenu";
 import { SidePanel, SidePanelToggle } from "@/components/SidePanel";
 import { SkillPicker } from "@/components/SkillPicker";
 import { Transcript } from "@/components/Transcript";
 import { HeaderActions } from "@/gui/adapters/header";
 import { useMainPane } from "@/gui/adapters/main-pane";
-import { displayPath, sessionTitle } from "@/lib/format";
+import { targetOf } from "@/lib/folderless";
+import { displayPath, projectTitle, sessionTitle, titleText } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
 import { useCanWorkIn } from "@/stores/users";
 
-export function ChatView({ session }: { session: SessionState }) {
+function Frame({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
+	const projects = useApp((s) => s.projects);
 	const panelOpen = useSidePanel((s) => s.open);
 	const tabs = useSlot("sidePanel.tab");
 	const panelVisible = panelOpen && tabs.length > 0;
@@ -42,8 +46,8 @@ export function ChatView({ session }: { session: SessionState }) {
 	const [renaming, setRenaming] = useState<string>();
 	const firstUser = session.items.find((i) => i.kind === "user");
 	const headerTitle =
-		session.name ??
-		(firstUser?.kind === "user" ? firstUser.text.split("\n")[0]?.slice(0, 80) : undefined) ??
+		(session.name ? titleText(session.name) : undefined) ??
+		(firstUser?.kind === "user" ? titleText(firstUser.text.split("\n")[0] ?? "").slice(0, 80) : undefined) ??
 		(summary ? sessionTitle(summary) : t("common.untitledSession"));
 
 	return (
@@ -52,12 +56,22 @@ export function ChatView({ session }: { session: SessionState }) {
 			className="@container/panels relative flex min-h-0 flex-1"
 		>
 			<div className={cn("flex min-w-0 flex-1 flex-col", panelVisible && "@max-[42.5rem]/panels:invisible")}>
-				<header className="window-chat-header @container/header flex h-12 shrink-0 items-center gap-1 px-4">
+				<header className="window-chat-header @container/header flex h-12 shrink-0 items-center gap-2 px-5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3">
+					{!empty && (
+						<div
+							className="hidden max-w-[30%] items-center gap-2 text-[13px] text-muted-foreground @md/header:flex"
+							title={displayPath(session.cwd, environment?.homeDir)}
+						>
+							<Folder className="size-3.5 shrink-0" />
+							<span className="truncate">{projectTitle(targetOf(session), projects)}</span>
+							<ChevronRight className="size-3.5 shrink-0 opacity-60" />
+						</div>
+					)}
 					<div className="min-w-0 flex-1">
 						{!session.readOnly && renaming === session.sessionId ? (
 							<SessionNameInput
 								session={summary}
-								initialName={headerTitle}
+								initialName={session.name ?? headerTitle}
 								className="max-w-sm"
 								close={() => setRenaming(undefined)}
 							/>
@@ -68,7 +82,7 @@ export function ChatView({ session }: { session: SessionState }) {
 								title={[t("sessionMenu.clickToRename"), displayPath(session.cwd, environment?.homeDir)]
 									.filter(Boolean)
 									.join("\n")}
-								className="-ml-1.5 inline-flex max-w-full items-center rounded-md px-1.5 py-1 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/70"
+								className="-ml-1.5 inline-flex max-w-full items-center rounded-md px-1.5 py-1 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/70"
 							>
 								<span className="truncate">{headerTitle || t("common.untitledSession")}</span>
 							</button>
@@ -83,7 +97,6 @@ export function ChatView({ session }: { session: SessionState }) {
 						<ProjectTrustIndicator session={session} />
 						{!session.readOnly && mayWork && (
 							<>
-								<PermissionPicker session={session} />
 								<HeaderActions sessionId={session.sessionId} position="controls" />
 								{hasSkills && session.skills && (
 									<SkillPicker key={session.sessionId} skills={session.skills} disabled={!writable} />
@@ -93,6 +106,7 @@ export function ChatView({ session }: { session: SessionState }) {
 						{!session.readOnly && summary && (
 							<SessionMenu header session={summary} onRename={() => setRenaming(session.sessionId)} />
 						)}
+						<ToolDisplayMenu />
 						<QuickOpenButton />
 						<SidePanelToggle />
 					</div>
@@ -111,15 +125,20 @@ export function ChatView({ session }: { session: SessionState }) {
 					<>
 						{empty ? (
 							// A blank session: greeting, folder and composer sit together in the middle, like a draft.
-							<div className="flex min-h-0 flex-[1] flex-col items-center justify-end gap-2 px-6 pb-4 text-center">
+							<div className="flex min-h-0 flex-[1] flex-col items-center justify-end gap-4 px-6 pb-7 text-center">
 								{session.extensionChrome?.header?.length ? (
 									// pi's setHeader: shown at the start of a session, above the chat.
 									<AnsiBlock lines={session.extensionChrome.header} className="mb-4 max-w-full text-left" />
 								) : null}
-								<h1 className="text-2xl font-medium tracking-tight">{t("chat.welcome")}</h1>
+								<Mark className="size-11 text-primary" />
+								<h1 className="text-[clamp(22px,4cqi,30px)] font-semibold tracking-tight">{t("chat.welcome")}</h1>
 							</div>
 						) : (
-							<Transcript key={`transcript:${session.sessionId}`} session={session} />
+							<SessionContent
+								key={`transcript:${session.sessionId}`}
+								sessionId={session.sessionId}
+								component={Transcript}
+							/>
 						)}
 
 						<PendingInteractions session={session} />
@@ -145,10 +164,36 @@ export function ChatView({ session }: { session: SessionState }) {
 					</>
 				)}
 			</div>
-			<Fragment key={environment?.id}>
+			<Fragment key={JSON.stringify([environment?.id, session.sessionId, session.cwd])}>
 				<SidePanel cwd={session.cwd} />
 				<QuickOpen cwd={session.cwd} />
 			</Fragment>
 		</div>
 	);
 }
+
+/** Only the growing assistant tail and tool payloads can bypass the frame. Other session changes
+ * (approval, branch, title, usage, queue, permission, completion...) always reach the controls. */
+export const ChatView = memo(Frame, ({ session: a }, { session: b }) => {
+	if (a === b) return true;
+	if (a.status !== "running" || b.status !== "running") return false;
+	if (a.items !== b.items) {
+		const before = a.items.at(-1),
+			after = b.items.at(-1);
+		if (
+			a.items.length !== b.items.length ||
+			before?.kind !== "assistant" ||
+			after?.kind !== "assistant" ||
+			!before.streaming ||
+			!after.streaming ||
+			before.id !== after.id ||
+			a.items.find((i) => i.kind === "user") !== b.items.find((i) => i.kind === "user")
+		)
+			return false;
+	}
+	const keys = Object.keys(a) as (keyof SessionState)[];
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every((key) => key === "items" || key === "tools" || a[key] === b[key])
+	);
+});

@@ -150,6 +150,12 @@ const RUN_FAILURES: Record<string, string> = {
 	turn_limit: "The run reached its limit of tool rounds.",
 };
 
+// Durable publishes immutable committed entries. A new entry object (even with the same id),
+// different collision suffix or branch never inherits an unrelated row. Never cache pi.live,
+// approvals, job state, or results that depend on live previews.
+type MessageRow = Extract<TranscriptItem, { kind: "assistant" | "user" }>;
+const committedRows = new WeakMap<DurableEntry, { message: DurableMessage; row: MessageRow }>();
+
 export function projectSession(
 	view: DurableView,
 	meta: SessionMeta,
@@ -172,18 +178,32 @@ export function projectSession(
 		seen.add(candidate);
 		return candidate;
 	};
-	const addAssistant = (message: DurableMessage, streaming: boolean, entryId?: string) => {
-		const blocks = assistantBlocks(message.content);
+	const addAssistant = (message: DurableMessage, streaming: boolean, entryId?: string, entry?: DurableEntry) => {
+		const id = unique(`a${message.timestamp ?? entryId ?? items.length}`);
+		const saved = entry && committedRows.get(entry);
+		const cached =
+			saved?.message === message &&
+			saved.row.kind === "assistant" &&
+			saved.row.id === id &&
+			saved.row.entryId === entryId
+				? saved.row
+				: undefined;
+		const blocks = cached?.blocks ?? assistantBlocks(message.content);
 		for (const block of blocks) {
 			if (block.type !== "toolCall" || tools[block.toolCallId]) continue;
 			tools[block.toolCallId] = { toolCallId: block.toolCallId, name: block.name, args: block.args, status: "pending" };
 		}
+		if (cached) {
+			items.push(cached);
+			if (cached.usage) state.lastUsage = cached.usage;
+			return;
+		}
 		const usage = usageOf(message);
-		items.push({
+		const row: MessageRow = {
 			kind: "assistant",
 			// A streamed answer and its committed entry carry the same message timestamp, so the item keeps its id
 			// when the entry replaces the live message.
-			id: unique(`a${message.timestamp ?? entryId ?? items.length}`),
+			id,
 			...(entryId === undefined ? {} : { entryId }),
 			blocks,
 			...(message.provider === undefined ? {} : { provider: message.provider }),
@@ -196,7 +216,9 @@ export function projectSession(
 			...(streaming || message.timestamp === undefined || message.durationMs === undefined
 				? {}
 				: { completedAt: message.timestamp + message.durationMs }),
-		});
+		};
+		items.push(row);
+		if (entry) committedRows.set(entry, { message, row });
 		if (usage && !streaming) state.lastUsage = usage;
 	};
 
@@ -206,17 +228,31 @@ export function projectSession(
 		const entryId = String(entry.id);
 		if (isUserEntry(entry)) {
 			const author = authorOf(entry);
-			items.push({
+			const id = unique(`u${entryId}`);
+			const saved = committedRows.get(entry);
+			if (
+				saved?.message === message &&
+				saved.row.kind === "user" &&
+				saved.row.id === id &&
+				saved.row.author === author &&
+				saved.row.entryId === entryId
+			) {
+				items.push(saved.row);
+				continue;
+			}
+			const row: MessageRow = {
 				kind: "user",
-				id: unique(`u${entryId}`),
+				id,
 				entryId,
 				text: textOf(message.content),
 				imageCount: countImages(message.content),
 				timestamp: message.timestamp ?? 0,
 				...(author ? { author } : {}),
-			});
+			};
+			items.push(row);
+			committedRows.set(entry, { message, row });
 		} else if (entry.kind === "pi.assistant") {
-			addAssistant(message, false, entryId);
+			addAssistant(message, false, entryId, entry);
 		} else if (entry.kind === "pi.tool-result" && message.toolCallId) {
 			const previous = tools[message.toolCallId];
 			const path = (previous?.args as { path?: unknown } | undefined)?.path;
@@ -426,10 +462,20 @@ export function projectSession(
 	state.compacting = (live.compactions?.length ?? 0) > 0;
 	const retry = live.generation?.retry;
 	if (retry) state.retry = { attempt: retry.from, maxAttempts: retry.from, errorMessage: retry.error };
+	const steering = inbox.items?.filter((item) => item.mode === "steer") ?? [];
+	const followUp = inbox.items?.filter((item) => item.mode === "followUp") ?? [];
+	const queued = [...steering, ...followUp];
 	state.queue = {
-		steering: (inbox.items ?? []).filter((item) => item.mode === "steer").map((item) => textOf(item.content)),
-		followUp: (inbox.items ?? []).filter((item) => item.mode === "followUp").map((item) => textOf(item.content)),
+		steering: steering.map((item) => textOf(item.content)),
+		followUp: followUp.map((item) => textOf(item.content)),
 	};
+	if (queued.length) {
+		state.queue.pending = {
+			runId: live.run ? String(live.run.taskId) : null,
+			ids: queued.map((item) => String(item.id)),
+			hasImages: queued.some((item) => countImages(item.content) > 0),
+		};
+	}
 	state.pendingInteractions = approvals.map(approvalInteraction);
 	return state;
 }
@@ -506,7 +552,14 @@ export function toolDisplay(name: string, args: unknown): ToolDisplay | undefine
 		};
 	if (name === "codemode" && typeof input.code === "string")
 		return { kind: "script", title: "script", language: "javascript", source: input.code };
-	if (name === "read" && path) return { kind: "file_read", title: "read", path };
+	if (name === "read" && path)
+		return {
+			kind: "file_read",
+			title: "read",
+			path,
+			...(typeof input.offset === "number" ? { offset: input.offset } : {}),
+			...(typeof input.limit === "number" ? { limit: input.limit } : {}),
+		};
 	if (name === "write" && path) return { kind: "file_change", title: "write", files: [{ path, op: "add" }] };
 	if (name === "edit" && path) return { kind: "file_change", title: "edit", files: [{ path, op: "update" }] };
 	return undefined;

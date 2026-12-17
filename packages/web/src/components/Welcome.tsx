@@ -1,6 +1,7 @@
 import { FolderPlus, SquarePen } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { Mark } from "@/components/conversation/Mark";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/stores/app";
 
@@ -28,6 +29,7 @@ export function Welcome() {
 	return (
 		<div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
 			<div className="space-y-2">
+				<Mark className="mx-auto size-12 text-primary" />
 				<h1 className="text-3xl font-semibold tracking-tight">Argonium</h1>
 				<p className="text-muted-foreground">
 					{environment ? t("welcome.connected", { environment: environment.name }) : t("welcome.connecting")}

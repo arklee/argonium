@@ -179,6 +179,7 @@ export type Capability =
 	| "providers.multiAccount"
 	| "providers.accountPool"
 	| "sessions.continue"
+	| "sessions.sendPending"
 	| "sessions.tree"
 	| "sessions.treeSummary"
 	| "sessions.contextBreakdown"
@@ -370,6 +371,9 @@ export interface SessionSummary {
 	lastRunOutcome?: SessionRunOutcome;
 	/** The loaded session has pending interactions (asks, approvals, extension dialogs) waiting for the user. */
 	awaitingInput?: boolean;
+	/** Work waiting to resume, without a question for the user. */
+	waiting?: boolean;
+	stopped?: boolean;
 	/** Archived sessions are listed apart (Argon preference, per environment). */
 	archived?: boolean;
 	/** When the session was pinned (epoch ms); pinned sessions are listed apart, newest pin first (D16). */
@@ -1702,6 +1706,8 @@ export interface WebSearchServiceInfo {
 
 /** Argon's own settings, per backend environment ($ARGON_HOME/settings.json). */
 export interface ArgonSettings {
+	/** Request a short purpose on command/script calls. Missing entries follow the gateway default. */
+	toolDescriptions?: { enabled: boolean; overrides: { provider: string; id: string; enabled: boolean }[] };
 	/**
 	 * @deprecated Use the `builtin:apply-patch` extension switch. Still honored for old clients; a backend
 	 * moves `false` to that switch at start (decisions D17). Default true.
@@ -2064,7 +2070,12 @@ export interface SessionState {
 	/** Net file changes per turn, by TurnDiff.id. Undefined from backends that do not track them. */
 	turnDiffs?: Record<string, TurnDiff>;
 	pendingInteractions: Interaction[];
-	queue: { steering: string[]; followUp: string[] };
+	queue: {
+		steering: string[];
+		followUp: string[];
+		/** Parallel to steering then followUp. Null runId means still queued after a stop/failure. */
+		pending?: { runId: string | null; ids: string[]; hasImages: boolean };
+	};
 	statusEntries: StatusEntry[];
 	/** Extension widgets, in the order they were first set. */
 	widgets: ExtensionWidget[];
@@ -2163,6 +2174,8 @@ export type SessionEvent =
 			display?: ToolDisplay;
 			source?: string;
 	  }
+	/** Append to a running tool (or its process). UTF-16 offset, full replacement on truncation or completion. */
+	| { type: "tool_output_delta"; toolCallId: string; processId?: number; offset: number; delta: string }
 	| {
 			type: "tool_updated";
 			toolCallId: string;
@@ -2199,7 +2212,7 @@ export type SessionEvent =
 	/** The tool's own renderers drew something new. Replaces the whole view; may precede tool_started. */
 	| { type: "tool_view"; toolCallId: string; view: ExtensionToolView }
 	| { type: "tool_blocked"; toolCallId: string; reason: string }
-	| { type: "queue_updated"; steering: string[]; followUp: string[] }
+	| ({ type: "queue_updated" } & SessionState["queue"])
 	| { type: "compaction_started" }
 	| { type: "compaction_ended"; errorMessage?: string }
 	| { type: "retry_started"; attempt: number; maxAttempts: number; errorMessage: string }
@@ -2968,6 +2981,11 @@ export interface Methods {
 	};
 	/** Remove every queued steering/follow-up message (pi has no per-message removal) and return them. */
 	"sessions.clearQueue": { params: { sessionId: string }; result: { steering: string[]; followUp: string[] } };
+	/** Act on an existing durable input, only while it is pending behind this particular run. */
+	"sessions.sendPending": {
+		params: { sessionId: string; submissionId: string; runId: string | null };
+		result: { status: "sent" | "stale" | "busy" };
+	};
 	"sessions.abort": { params: { sessionId: string }; result: Record<string, never> };
 	"sessions.stopProcess": { params: { sessionId: string; processId: number }; result: Record<string, never> };
 	/**

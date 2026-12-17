@@ -4,10 +4,11 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ArrowDown, ArrowUp, MessageSquarePlus, Plus, RotateCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, MessageSquarePlus, Pencil, RotateCw, Search, Square, X } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { useStore } from "zustand";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
+import { newTerminal } from "@/gui/adapters/panel-commands";
 import { useComposer } from "@/lib/composer-insert";
 import { mac } from "@/lib/shortcuts";
 import { terminalFileLinks } from "@/lib/terminal-links";
@@ -25,40 +27,43 @@ import { followTerminal, type TerminalSession, watchTerminals } from "@/lib/term
 import { getActiveScheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
-import { useTerminalWorkspace } from "@/stores/terminal-workspace";
+import { useSidePanel } from "@/stores/side-panel";
+import type { TerminalLaunch } from "@/stores/terminal-workspace";
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * The terminal tab of the side panel (decisions D26): shells on the backend machine owned by the
- * session cwd, shared by every session and client with that cwd. Several per cwd, switched with a
- * second row of tabs; after a backend restart only their output is left.
- */
+/** Only attach the terminal the user opened. List updates supply status, never navigation. */
 export function TerminalTab({ cwd }: { cwd: string }) {
+	const tab = useSidePanel((s) => s.tabs.find((page) => page.key === s.selected));
+	return tab?.terminal ? <TerminalContent key={tab.key} cwd={cwd} launch={tab.terminal} tabKey={tab.key} /> : null;
+}
+
+function TerminalContent({ cwd, launch, tabKey }: { cwd: string; launch: TerminalLaunch; tabKey: string }) {
 	const { t } = useTranslation();
-	const active = useTerminalWorkspace((s) => s.byCwd[cwd]?.terminal);
+	const { terminalId: active, error: launchError, index, initialTitle } = useStore(launch);
+	const owner = useApp((s) => s.activeSessionId);
 	const [session, setSession] = useState<TerminalSession>();
 	const [terminals, setTerminals] = useState<TerminalInfo[]>();
 	const [error, setError] = useState<string>();
 	const [editingId, setEditingId] = useState<string>();
 	const [editingTitle, setEditingTitle] = useState("");
-	const [oscTitles, setOscTitles] = useState<Record<string, string>>({});
+	const [oscTitle, setOscTitle] = useState("");
 	const [searchOpenFor, setSearchOpenFor] = useState<string>();
-	const notify = useEffectEvent((error: unknown, creating?: boolean) => {
-		const message = errorText(error);
-		toast.error(creating ? t("terminal.createFailed", { error: message }) : message);
+	const notify = useEffectEvent((error: unknown) => {
+		toast.error(errorText(error));
 	});
 
 	useLayoutEffect(() => {
 		let bound: TerminalSession | undefined;
-		// Observe A → B → A synchronously, even when React batches it into one render. Sessions
-		// sharing this cwd keep the same binding and screen.
+		// Revoke this screen synchronously, including A → B → A in one render.
 		function sync() {
 			const { activeSessionId, sessionStates, connection, environment } = useApp.getState();
 			const activeCwd = activeSessionId ? sessionStates[activeSessionId]?.cwd : undefined;
 			const next =
+				activeSessionId === owner &&
+				active &&
 				activeCwd === cwd &&
 				connection?.status === "connected" &&
 				connection.environment.id === environment?.id &&
@@ -70,6 +75,7 @@ export function TerminalTab({ cwd }: { cwd: string }) {
 			bound = next
 				? watchTerminals(getClient(), cwd, {
 						update(list) {
+							launch.setState({ missing: !list.some((info) => info.terminalId === active) });
 							setTerminals(list);
 							setError(undefined);
 						},
@@ -81,7 +87,7 @@ export function TerminalTab({ cwd }: { cwd: string }) {
 			setTerminals(undefined);
 			setError(undefined);
 			setEditingId(undefined);
-			setOscTitles({});
+			setOscTitle("");
 			setSearchOpenFor(undefined);
 		}
 		const stop = useApp.subscribe(sync);
@@ -90,150 +96,102 @@ export function TerminalTab({ cwd }: { cwd: string }) {
 			stop();
 			bound?.dispose();
 		};
-	}, [cwd]);
+	}, [cwd, owner, active, launch]);
 
-	if (!session || session.cwd !== cwd) return null;
-	const { create, close, select, connection } = session;
-	const canRename = connection.status === "connected" && connection.capabilities.includes("terminal.rename");
-	const commitRename = (terminalId: string) => {
-		const next = editingTitle.trim();
+	const shown = terminals?.find((item) => item.terminalId === active);
+	useEffect(() => {
+		if (!shown) return;
+		const title = shown.title === initialTitle ? undefined : shown.title;
+		if (launch.getState().title !== title) launch.setState({ title });
+	}, [shown, launch, initialTitle]);
+	if (launchError || error) return <p className="p-4 text-sm text-destructive">{launchError || error}</p>;
+	if (!session || !terminals || !active)
+		return <p className="p-4 text-sm text-muted-foreground">{t("common.loading")}</p>;
+	if (!shown) return <p className="p-4 text-sm text-muted-foreground">{t("terminal.none")}</p>;
+	const title = (shown.title !== initialTitle && shown.title) || t("terminal.untitled", { index });
+	const commitRename = () => {
 		setEditingId(undefined);
-		const current = terminals?.find((x) => x.terminalId === terminalId);
-		if (current && next !== current.title) session.rename(terminalId, next);
+		if (editingTitle.trim() !== shown.title) session.rename(active, editingTitle.trim());
 	};
-
-	const shown = terminals?.find((x) => x.terminalId === active) ?? terminals?.at(-1);
-
+	const terminate = async () => {
+		if (!session.current() || !window.confirm(t("sidePanel.confirmTerminate", { title }))) return;
+		try {
+			await session.client.request("terminal.close", { terminalId: active });
+			launch.forget();
+			if (session.current()) useSidePanel.getState().closeTab(tabKey, true);
+		} catch (e) {
+			toast.error(errorText(e));
+		}
+	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="flex h-9 shrink-0 items-stretch border-b">
-				<div className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none]" role="tablist">
-					{terminals?.map((x, i) => {
-						const selected = x.terminalId === shown?.terminalId;
-						const osc = oscTitles[x.terminalId];
-						const title = x.title || osc || t("terminal.untitled", { index: i + 1 });
-						const isEditing = editingId === x.terminalId;
-						return (
-							<div
-								key={x.terminalId}
-								className={cn(
-									"group flex max-w-48 shrink-0 items-center border-r text-sm text-muted-foreground hover:text-foreground",
-									selected && "bg-muted/60 text-foreground",
-									x.status === "exited" && "italic",
-								)}
-							>
-								{isEditing ? (
-									<Input
-										autoFocus
-										value={editingTitle}
-										onChange={(e) => setEditingTitle(e.target.value)}
-										onBlur={() => void commitRename(x.terminalId)}
-										onKeyDown={(e) => {
-											if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-												e.preventDefault();
-												void commitRename(x.terminalId);
-											} else if (e.key === "Escape") {
-												e.preventDefault();
-												setEditingId(undefined);
-											}
-										}}
-										className="mx-1.5 h-6 w-28 px-1.5 text-xs"
-									/>
-								) : (
-									<button
-										type="button"
-										role="tab"
-										aria-selected={selected}
-										title={
-											x.status === "exited"
-												? `${title} (${t("terminal.exited")})`
-												: canRename
-													? `${title} (${t("terminal.renameHint")})`
-													: title
-										}
-										onClick={() => select(x.terminalId)}
-										onDoubleClick={() => {
-											if (!canRename) return;
-											setEditingId(x.terminalId);
-											setEditingTitle(x.title || osc || "");
-										}}
-										onAuxClick={(e) => {
-											if (e.button === 1) void close(x.terminalId);
-										}}
-										className="flex h-full min-w-0 items-center gap-1.5 pr-1 pl-2.5"
-									>
-										<span
-											className={cn(
-												"size-1.5 shrink-0 rounded-full",
-												x.status === "running" ? "bg-emerald-500" : "bg-muted-foreground/40",
-											)}
-										/>
-										<span className="truncate">{title}</span>
-									</button>
-								)}
-								<button
-									type="button"
-									aria-label={t("terminal.close", { title })}
-									title={t("terminal.close", { title })}
-									onClick={() => void close(x.terminalId)}
-									className={cn(
-										"mr-1 rounded p-0.5 opacity-0 group-hover:opacity-100 hover:bg-muted focus-visible:opacity-100",
-										selected && "opacity-100",
-									)}
-								>
-									<X className="size-3.5" />
-								</button>
-							</div>
-						);
-					})}
-				</div>
-				{shown && (
+			<div className="flex h-8 items-center gap-1 border-b px-2 text-xs text-muted-foreground">
+				<span
+					className={cn(
+						"size-1.5 shrink-0 rounded-full",
+						shown.status === "running" ? "bg-emerald-500" : "bg-muted-foreground/40",
+					)}
+				/>
+				{editingId ? (
+					<Input
+						autoFocus
+						className="h-6 flex-1"
+						value={editingTitle}
+						onChange={(e) => setEditingTitle(e.target.value)}
+						onBlur={commitRename}
+						onKeyDown={(e) => {
+							if (e.nativeEvent.isComposing) return;
+							if (e.key === "Escape") {
+								e.preventDefault();
+								setEditingId(undefined);
+							}
+							if (e.key === "Enter") {
+								e.preventDefault();
+								commitRename();
+							}
+						}}
+					/>
+				) : (
+					<span className="flex-1 truncate font-mono" title={cwd}>
+						{oscTitle || cwd}
+					</span>
+				)}
+				{session.connection.status === "connected" && session.connection.capabilities.includes("terminal.rename") && (
 					<Button
-						variant="ghost"
 						size="icon-xs"
-						className="my-auto ml-1"
-						aria-label={t("terminal.search")}
-						title={t("terminal.search")}
-						onClick={() => setSearchOpenFor((cur) => (cur === shown.terminalId ? undefined : shown.terminalId))}
+						variant="ghost"
+						title={t("terminal.renameHint")}
+						onClick={() => {
+							setEditingId(active);
+							setEditingTitle(shown.title || "");
+						}}
 					>
-						<Search />
+						<Pencil />
 					</Button>
 				)}
 				<Button
-					variant="ghost"
 					size="icon-xs"
-					className="my-auto mr-1.5 ml-1"
-					aria-label={t("terminal.new")}
-					title={t("terminal.new")}
-					onClick={() => void create()}
+					variant="ghost"
+					title={t("terminal.search")}
+					onClick={() => setSearchOpenFor(searchOpenFor ? undefined : active)}
 				>
-					<Plus />
+					<Search />
+				</Button>
+				<Button size="icon-xs" variant="ghost" title={t("sidePanel.terminate")} onClick={() => void terminate()}>
+					<Square />
 				</Button>
 			</div>
-			{error ? (
-				<p className="px-4 py-6 text-center text-sm text-destructive">{error}</p>
-			) : !terminals ? (
-				<p className="px-4 py-6 text-center text-sm text-muted-foreground">{t("common.loading")}</p>
-			) : terminals.length === 0 ? (
-				<p className="px-4 py-6 text-center text-sm text-muted-foreground">{t("terminal.none")}</p>
-			) : (
-				// Every terminal stays mounted so switching keeps its screen; only the shown one is visible.
-				terminals.map((x) => (
-					<TerminalView
-						key={x.terminalId}
-						session={session}
-						info={x}
-						hidden={x.terminalId !== shown?.terminalId}
-						searchOpen={searchOpenFor === x.terminalId}
-						onOpenSearch={() => setSearchOpenFor(x.terminalId)}
-						onCloseSearch={() => setSearchOpenFor(undefined)}
-						onTitleChange={(title) =>
-							setOscTitles((prev) => (prev[x.terminalId] === title ? prev : { ...prev, [x.terminalId]: title }))
-						}
-						onRestart={() => void create()}
-					/>
-				))
-			)}
+			<TerminalView
+				key={active}
+				session={session}
+				info={shown}
+				launch={launch}
+				searchOpen={searchOpenFor === active}
+				onOpenSearch={() => setSearchOpenFor(active)}
+				onCloseSearch={() => setSearchOpenFor(undefined)}
+				onTitleChange={setOscTitle}
+				onRestart={() => void newTerminal(cwd)}
+			/>
 		</div>
 	);
 }
@@ -253,10 +211,12 @@ function readTheme() {
 }
 
 /** One terminal's screen: an xterm.js view kept in step with the backend by `seq`. */
+// Keep a scrolled-back viewport within the retained PTY history. A screen at the bottom keeps following.
+const viewports = new WeakMap<TerminalLaunch, number>();
 function TerminalView({
 	session,
 	info,
-	hidden,
+	launch,
 	searchOpen,
 	onOpenSearch,
 	onCloseSearch,
@@ -265,7 +225,7 @@ function TerminalView({
 }: {
 	session: TerminalSession;
 	info: TerminalInfo;
-	hidden: boolean;
+	launch: TerminalLaunch;
 	searchOpen: boolean;
 	onOpenSearch: () => void;
 	onCloseSearch: () => void;
@@ -379,6 +339,9 @@ function TerminalView({
 			attributeFilter: ["class", "style", "data-scheme"],
 		});
 		return () => {
+			const { viewportY, baseY } = instance.buffer.active;
+			if (viewportY < baseY) viewports.set(launch, viewportY);
+			else viewports.delete(launch);
 			input.dispose();
 			select.dispose();
 			titleSub.dispose();
@@ -389,25 +352,31 @@ function TerminalView({
 			fit.current = undefined;
 			search.current = undefined;
 		};
-	}, [cwd, info.terminalId, client, current]);
+	}, [cwd, info.terminalId, client, current, launch]);
 
-	// Hidden screens retain their cursor; a new screen after reconnect gets a full replay.
+	// Reattach only the selected tab. The PTY and its output buffer live at the gateway.
 	useEffect(() => {
-		if (hidden) return;
+		let line = viewports.get(launch);
 		return followTerminal(session, info.terminalId, seq.current, {
 			write(data, next, reset) {
 				if (reset) term.current?.reset();
-				if (data) term.current?.write(data);
+				const restore = line;
+				line = undefined;
+				const screen = term.current;
+				if (data && screen)
+					screen.write(data, () => {
+						if (restore !== undefined && term.current === screen) screen.scrollToLine(restore);
+					});
 				seq.current = next;
 			},
 			failed: (error) => term.current?.write(`\r\n\x1b[31m${errorText(error)}\x1b[0m\r\n`),
 		});
-	}, [session, hidden, info.terminalId]);
+	}, [session, launch, info.terminalId]);
 
 	// Fit to the panel and tell the backend the size.
 	useEffect(() => {
 		const element = host.current;
-		if (!element || hidden) return;
+		if (!element) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let last = "";
 		const resize = () => {
@@ -428,18 +397,18 @@ function TerminalView({
 		const observer = new ResizeObserver(resize);
 		observer.observe(element);
 		resize();
-		term.current?.focus();
+		if (document.activeElement === document.body) term.current?.focus();
 		return () => {
 			observer.disconnect();
 			clearTimeout(timer);
 		};
-	}, [hidden, info.terminalId, client, current]);
+	}, [info.terminalId, client, current]);
 
 	useEffect(() => {
-		if (searchOpen && !hidden) {
+		if (searchOpen) {
 			requestAnimationFrame(() => searchInput.current?.focus());
 		}
-	}, [searchOpen, hidden]);
+	}, [searchOpen]);
 
 	useEffect(() => {
 		if (!searchOpen || !searchQuery) {
@@ -478,7 +447,7 @@ function TerminalView({
 		});
 	};
 	return (
-		<div className={cn("relative flex min-h-0 flex-1 flex-col", hidden && "hidden")}>
+		<div className="relative flex min-h-0 flex-1 flex-col">
 			{(info.status === "exited" || info.restored) && (
 				<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
 					<span>

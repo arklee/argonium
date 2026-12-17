@@ -1,0 +1,66 @@
+# 网关与执行
+
+[架构地图](README.md) · [会话同步](sessions.md) · [权限待决问题](questions.md#多人共用的信任边界在哪里)
+
+[startGateway](../packages/gateway/src/gateway.ts) 把几组服务接到同一个协议入口。[methods.ts](../packages/gateway/src/methods.ts) 决定 RPC 交给谁，[sessions.ts](../packages/gateway/src/sessions.ts) 管已打开的会话和用户操作，[engine.ts](../packages/gateway/src/engine.ts) 把项目规则接到 Pi Durable。工作区的文件、Git 和人工终端走[独立处理表](../packages/gateway/src/workspace/index.ts)。
+
+## 谁可以做什么
+
+用“改一个文件”区分三层判断。成员在编辑器按保存、成员要求模型改文件、成员自己在终端运行命令，会进入三条不同的执行路径。
+
+| 层次         | 谁做判断                                                                                                                                                              | 实际范围                                                                                                                                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 人和设备     | [devices.ts](../packages/gateway/src/devices.ts)、[accessTo](../packages/gateway/src/access.ts)                                                                       | owner 始终是管理员。其他管理员也可管理配置与用户。成员按分配的项目路径和子路径工作。对话操作查会话目录，文件变更查请求路径，终端输入等查终端目录。读列表另行放行，包括跨项目打开会话、读文件、看 Git 和附加终端等。 |
+| 模型工具     | [beforeTool](../packages/gateway/src/engine.ts)、[needsApproval](../packages/gateway/src/permissions.ts)                                                              | 子代理约束、计划模式、文件路径保护、会话权限模式和规则共同决定拦截、等待或放行。这里主要依据会话和工作目录。                                                                                                        |
+| 模型命令进程 | [policyFor](../packages/gateway/src/exec/policy.ts)、[openSandbox](../packages/gateway/src/exec/sandbox.ts)、[JobManager.start](../packages/gateway/src/exec/jobs.ts) | 在启动命令时应用系统沙箱。网关进程内的文件工具靠代码检查。编辑器 RPC 和人工终端不会作为模型工具再走一次审批。                                                                                                       |
+
+**项目成员资格不提供操作系统级的租户隔离。** `accessTo` 对分配项目内的 `sessions.setPermissionMode` 没有单独排除 `full-access`，[会话权限菜单](../packages/web/src/components/SessionControls.tsx)也提供这个选项。`policyFor` 的输入没有成员的项目列表。项目列表、写入资格、数据可见范围因此要分别讨论。
+
+### 模式和沙箱
+
+- [默认设置](../packages/gateway/src/settings.ts)为 `workspace-write`。进程环境 `ARGONIUM_PERMISSION=auto` 会把起始默认值改为 `full-access`。已有设置和会话自己的选择可以覆盖它。`read-only` 下文件写入通常要审批，计划模式另有阻止规则。
+- macOS 探测 Seatbelt，Linux 探测 bwrap，成功时分别报告 `full` 和 `partial`。两者均未隔离网络。沙箱可用时，受限模式下的普通命令通常直接在沙箱内执行。工作区可写范围还包括临时目录、部分缓存，特定工作树还包括共享 Git 目录。策略另列 Git hooks 和敏感读取路径。
+- `unsandboxed` 可附 `justification` 申请单次在沙箱外运行。理由在参数定义中可选，适用的授权规则也可免去询问。`full-access` 不包系统沙箱，文件工具的 `canRead` 也放行。子代理和计划模式仍有各自的检查。
+- 探测失败、Windows 或 `ARGONIUM_SANDBOX=off` 时按权限规则决定是否询问。可识别的只读命令或已授权命令仍可能直接执行。已选择的沙箱启动失败时，该次命令失败，不自动无沙箱重跑。
+
+## 一次需要审批的调用
+
+1. [prompt.ts](../packages/gateway/src/prompt.ts) 组合角色、环境和指令文件。先读网关目录的 `AGENTS.md`，再由外向内读到工作目录，每层优先 `AGENTS.md`，其次 `CLAUDE.md`。这些是模型上下文。当前 `projects.setTrust` 只是空处理。
+2. [openEngine](../packages/gateway/src/engine.ts) 注册读写编辑、命令、交互、子代理等工具。工具任务进入 `Approvals` 扩展的 `beforeTool`。例如需要人工决定的写入会先尝试生成[差异预览](../packages/gateway/src/diffs.ts)，然后记录待决项，等待 Durable 信号，期限一天。这里没有预先拉起一个空等审批的命令进程。
+3. [投影](../packages/gateway/src/project.ts)把待决项变成 `pendingInteractions`。主会话用休眠任务过滤过期项，子代理的审批也可出现在父会话。[PendingInteractions](../packages/web/src/components/PendingInteractions.tsx) 检查连接、同步和成员权限，提交 `interactions.respond`。
+4. `SessionRegistry.respond` 检查当前是否还在等待，按任务找到原调用，通过 `answerApproval` 或 `answerQuestion` 发信号。正常重复回答只有首次送达返回 `accepted: true`。重启时 Durable 重新执行等待中的判断，重建内存里的待决项。网关的进程内字典本身不持久化。
+5. 允许一次、会话授权和长期授权的影响范围不同。`allow_session` 把规则写入会话索引的 `grants`，`allow_always` 有可用规则时写入**网关级**设置。前者跨重新连接保留，后者可能影响其他会话。
+
+[ask 和 exit_plan_mode](../packages/gateway/src/interactive-tools.ts) 共用等待机制。计划模式只允许文件工具写指定的 `plans/<sessionId>.md`，对 shell 另作只读命令判断。`exit_plan_mode` 读取非空计划，用户可要求修订、在本会话实施或在新会话实施。最后一条路径由 `implementFresh` 在同目录建会话并发 `session_requested`，正在显示原会话的 Web 给出「打开」提示，点击后才导航。其他设备的事件不会替当前用户切换会话。
+
+## 三种后台工作
+
+|            | 模型命令                                                                                                                                       | 子代理                                                                                                                                                 | 人工终端                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 创建与归属 | [bash](../packages/gateway/src/exec/tools.ts) → [JobManager](../packages/gateway/src/exec/jobs.ts)，以会话 ID 管理。子代理命令也映射到父会话。 | [Agent 工具](../packages/gateway/src/engine.ts) 或 `subagents.mention` → [单独的 Durable 对话](../packages/gateway/src/subagents.ts)，父索引持有记录。 | [terminal.create](../packages/gateway/src/workspace/index.ts) → [TerminalManager](../packages/gateway/src/workspace/terminals.ts)，以目录和终端 ID 管理。 |
+| 如何观察   | 前台输出进入工具调用，转后台后用 `job_output` 读取、`job_list` 查看，运行项进入 `SessionState.processes`。                                     | 父会话有 `subagents` 摘要，子对话可打开阅读。支持插话、续跑、移到后台和交付暂留的报告。                                                                | `terminal.attach` 返回缓冲和序号，后续接收单独的 `terminal_event`。                                                                                       |
+| 停止       | 模型可 `job_kill`，用户可 `sessions.stopProcess`。前台等待中中止回复通常会停止命令，已转后台的继续。                                           | `subagents.stop` 可单独停止。前台等待被取消有停止逻辑，后台工作可继续。                                                                                | 收起、切会话或关闭标签只断开订阅。用户确认终止后才发 `terminal.close`，详见[工作区](web.md#同一目录的两个会话会共享什么)。                                |
+| 网关重启   | 根据 `jobs/running.json` 尝试清理遗留进程组，向会话写中断提示，不接管旧进程。                                                                  | `harness.resume()` 和 `subagents.resume()` 继续跟踪未完成对话和报告。                                                                                  | `terminals/` 的历史恢复为 `exited`，无法继续输入到旧进程。                                                                                                |
+
+**等待和唤醒。** `bash` 默认等 120 秒，`timeout` 最多 600 秒，超过后转后台。`run_in_background` 先等约 1 秒看是否立即退出。每会话最多 16 个运行中的作业。输出有内存尾部缓冲、`jobs/<id>.log`、工具返回裁剪等多层处理。进程条和工具上的 `process.output` 不能替代连续终端日志。
+
+后台结果通过 [tellSession](../packages/gateway/src/engine.ts) 回到**会话当前指向的对话**。正常结束可提交 `input` 唤醒模型，静默时只 `write` 一条提示。用户停止回复设置 `jobsQuiet`。下次普通输入会解除静默，用户也可以显式交付暂留的子代理报告。用户手动停止的后台命令只记提示，模型自己停止的命令不会额外通知。
+
+**脚本时限。** 网关用 Pi Durable 的 codemode 扩展和 QuickJS，默认关闭，设置 `argon.codemode` 可切换。脚本的工具调用仍进 `beforeTool`，`ask`、`exit_plan_mode`、`Agent` 及子代理控制工具只向模型开放。脚本结束不回收已经转入后台的命令。脚本自己指定的 `timeout_ms` 会在等审批时继续计算，可能先于审批到期。[本次复核](sources.md#额外复核)已重现这一点。
+
+## 子代理的分支和工作树
+
+- [类型发现](../packages/gateway/src/agents.ts)默认提供可修改的 `general-purpose` 和只读的 `explore`。开启自定义后依次读取网关的 `agents/`、项目的 `.argonium/agents/`，后者的同名 Markdown 定义优先。设置中的类型模型、禁用名单等也受自定义开关影响。
+- `Agent` 默认后台运行。默认每会话最多同时运行 8 个，每轮默认限 60 个模型回合，触限先要求收尾。前台结果直接返回，后台结果可通知父会话。子代理不能再启动子代理。即使继承了父对话的工具清单，执行前仍要检查子代理类型允许调用的工具。
+- 成功继承上下文时，从包含该次调用的消息之前分叉，沿用原对话的工作位置。此时即便同时要求独立工作树也会给出未创建的说明。没有可分叉位置时可退回独立对话。
+- 可修改文件的独立子代理请求 `isolation: "worktree"` 时，[worktrees.ts](../packages/gateway/src/worktrees.ts) 从仓库 HEAD 在 `.argonium/worktrees/` 创建工作树和分支，不包含主目录未提交的内容。失败会回到原项目目录并说明。结束时若既没有改动也没有新提交，网关会尝试清理。否则保留工作树供检查，不自动合并。
+
+## 提供方和模型
+
+1. **添加。** [ProvidersSection](../packages/web/src/components/settings/ProvidersSection.tsx) 从 `providers.types` 选类型，经 `providers.add` 建实例。同一类型可建多个。界面和会话用实例 ID 与模型 ID 引用模型，改名保留 ID。内置类型可隐藏目录模型或补充模型，通用类型维护自己的列表。
+2. **保存。** [models.ts](../packages/gateway/src/models.ts) 的 `ProvidersFile` 版本 2 用 ID 作键，`retired` 记录删除的 ID，`seen` 记录环境导入。旧的自定义项、登录过或改过地址的内置项迁移时尽量保留 ID。按原文件是否存在保留 `providers.v1.json`、`endpoints.v1.json`。这描述的是 Argonium 旧格式升级。
+3. **认证。** Pi 内置类型的凭据按实例写入 `auth.json`。通用实例的密钥或环境变量引用可在 `providers.json`，请求头也在配置中。两份文件都可能含敏感信息。[配置加载](../packages/gateway/src/config.ts)对提供方的取值优先级为进程环境、`gateway.env`、`ARGONIUM_ENV_FILE` 指向的文件。文件值没有整体注入进程环境，但模型命令本身会继承网关的进程环境。
+4. **登录和调用。** [AuthFlows](../packages/gateway/src/auth.ts) 管理交互式登录，`auth_flow` 与模型运行中的待决工具分开。同一类型不同实例的 OAuth 并行登录会被[处理器](../packages/gateway/src/methods.ts)拒绝。[asInstance](../packages/gateway/src/provider-instance.ts) 给 Pi 内置实现传入类型 ID，转换同实例历史，返回时再改回实例 ID。通用实例走 `createProvider`。
+5. **刷新和删除。** 提供方变化触发 `providers_changed`、刷新已加载会话及 Web 模型列表。删除前界面调 `providers.references` 列出相关设置，确认后调 `providers.remove`。网关清理已识别的默认模型、轮换列表、子代理和搜索模型设置，未重写全部对话或自定义类型文件。旧会话继续用已删除实例发消息可得到 `run:no_model`。
+
+新会话优先用仍可选的默认模型，否则用列表首项。Pi 的 `getAvailable()` 没列出真实模型或设置 `ARGONIUM_FAUX=1` 时，网关会列出 `faux`。后一个开关不会移除真实模型。通用提供方的认证标志与实际列表存在一个[已验证的分歧](sources.md#额外复核)，真实订阅登录和续期仍待实测。

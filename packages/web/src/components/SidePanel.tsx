@@ -1,103 +1,33 @@
-import { MoreHorizontal, PanelRight, PanelRightClose } from "lucide-react";
-import {
-	Activity,
-	type CSSProperties,
-	memo,
-	type RefObject,
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { FileCode2, FileDiff, FolderTree, PanelRight, PanelRightClose, Plus, SquareTerminal, X } from "lucide-react";
+import { Activity, type CSSProperties, memo, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useStore } from "zustand";
+import { DiffStat, DiffView } from "@/components/DiffView";
+import { FileIcon, resolveFileIconId } from "@/components/FileIcon";
+import { FilePathMenuItems, OpenFileButton } from "@/components/FileLink";
+import { useFileTabActions } from "@/components/FilePanel";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { ReviewCommentsTray } from "@/components/ReviewComments";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { newTerminal } from "@/gui/adapters/panel-commands";
+import { setDraggedPath } from "@/lib/file-drag";
+import { fileLinkIconName, resolveFileLinkPaths } from "@/lib/file-links";
+import { basename } from "@/lib/format";
 import { shortcutLabels } from "@/lib/shortcuts";
-import { computeSidePanelTabLayout, type SidePanelTabLayout } from "@/lib/side-panel-tabs";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
+import type { SlotEntry } from "@/slots/registry";
 import { useApp } from "@/stores/app";
-import { SIDE_PANEL_CHAT_MIN_WIDTH, SIDE_PANEL_MIN_WIDTH, useSidePanel } from "@/stores/side-panel";
-
-const TAB_BAR_GAP_PX = 2;
-const MORE_BUTTON_WIDTH_PX = 28;
-
-function sameArray(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && a.every((v, i) => v === b[i]);
-}
-
-function sameTabLayout(a: SidePanelTabLayout, b: SidePanelTabLayout): boolean {
-	return a.mode === b.mode && sameArray(a.visibleIds, b.visibleIds) && sameArray(a.overflowIds, b.overflowIds);
-}
-
-/**
- * Compute how the side-panel tabs fit inside `container`: full labels -> active-only label ->
- * icon-only -> icon-only with an overflow menu.
- */
-function useAdaptiveTabLayout(
-	containerRef: RefObject<HTMLDivElement | null>,
-	fullProbeRef: RefObject<HTMLDivElement | null>,
-	iconProbeRef: RefObject<HTMLDivElement | null>,
-	tabIds: readonly string[],
-	activeId: string,
-	language: string,
-): SidePanelTabLayout {
-	const [layout, setLayout] = useState<SidePanelTabLayout>(() => ({
-		mode: "full",
-		visibleIds: [...tabIds],
-		overflowIds: [],
-	}));
-
-	const tabIdsKey = tabIds.join("\0");
-
-	const measure = useCallback(() => {
-		const container = containerRef.current;
-		const fullProbe = fullProbeRef.current;
-		const iconProbe = iconProbeRef.current;
-		if (!container || !fullProbe || !iconProbe) return;
-
-		const ids = tabIdsKey ? tabIdsKey.split("\0") : [];
-		const fullWidths = Array.from(fullProbe.children, (el) => el.getBoundingClientRect().width);
-		const iconWidths = Array.from(iconProbe.children, (el) => el.getBoundingClientRect().width);
-		const next = computeSidePanelTabLayout({
-			containerWidth: container.clientWidth,
-			tabIds: ids,
-			activeId,
-			fullWidths,
-			iconWidths,
-			moreButtonWidth: MORE_BUTTON_WIDTH_PX,
-			gap: TAB_BAR_GAP_PX,
-		});
-		setLayout((prev) => (sameTabLayout(prev, next) ? prev : next));
-	}, [containerRef, fullProbeRef, iconProbeRef, tabIdsKey, activeId]);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Re-measure when language or tabs change.
-	useLayoutEffect(() => {
-		measure();
-	}, [measure, language]);
-
-	useEffect(() => {
-		const container = containerRef.current;
-		const fullProbe = fullProbeRef.current;
-		const iconProbe = iconProbeRef.current;
-		if (!container || !fullProbe || !iconProbe) return;
-		const observer = new ResizeObserver(measure);
-		observer.observe(container);
-		observer.observe(fullProbe);
-		observer.observe(iconProbe);
-		return () => observer.disconnect();
-	}, [containerRef, fullProbeRef, iconProbeRef, measure]);
-
-	return layout;
-}
+import { SIDE_PANEL_CHAT_MIN_WIDTH, SIDE_PANEL_MIN_WIDTH, useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
+import type { TerminalLaunch } from "@/stores/terminal-workspace";
 
 /** Header button that shows or hides the side panel. */
 export function SidePanelToggle() {
@@ -106,22 +36,303 @@ export function SidePanelToggle() {
 	const toggle = useSidePanel((s) => s.toggle);
 	const label = t(open ? "sidePanel.hide" : "sidePanel.show", { shortcut: shortcutLabels.toggleSidePanel });
 	return (
-		<Button variant="ghost" size="icon-xs" aria-label={label} title={label} aria-pressed={open} onClick={toggle}>
+		<Button variant="ghost" size="icon-sm" aria-label={label} title={label} aria-pressed={open} onClick={toggle}>
 			<PanelRight />
 		</Button>
 	);
 }
 
-/** The right side panel for the session at `cwd`: a tab bar over the active tab's content. */
+function TerminalName({ launch }: { launch: TerminalLaunch }) {
+	const { t } = useTranslation();
+	const state = useStore(launch);
+	return <>{state.title || t("terminal.untitled", { index: state.index })}</>;
+}
+
+const positions = new WeakMap<WorkspaceTab, number>();
+
+/** Show only the captured tool results. No git query or working-tree baseline is involved. */
+function TurnChanges({ page }: { page: WorkspaceTab }) {
+	const { t } = useTranslation();
+	const root = useRef<HTMLDivElement>(null);
+	const target = useRef<HTMLElement>(null);
+	useLayoutEffect(() => {
+		const el = root.current;
+		if (!el) return;
+		el.scrollTop = positions.get(page) ?? target.current?.offsetTop ?? 0;
+		return () => {
+			positions.set(page, el.scrollTop);
+		};
+	}, [page]);
+	const changes = page.changes!;
+	return (
+		<div ref={root} className="relative min-h-0 flex-1 overflow-auto">
+			<div className="flex items-center gap-2 px-4 py-3 text-xs text-muted-foreground">
+				{t("sidePanel.turnChanges")}
+				<DiffStat diffs={changes.files} />
+			</div>
+			{changes.files.map((file) => (
+				<section key={file.path} ref={file.path === changes.path ? target : undefined} className="mb-3">
+					<header className="sticky top-0 z-10 flex items-center gap-2 border-y bg-muted px-3 py-1 text-xs">
+						<FileIcon name={basename(file.path)} className="size-4 shrink-0" />
+						<span title={file.path} className="min-w-0 flex-1 truncate">
+							{file.path}
+						</span>
+						<OpenFileButton target={file.path} relativeTo={changes.cwd} diffs={[file]} />
+					</header>
+					<DiffView path={file.path} diff={file.diff} />
+				</section>
+			))}
+		</div>
+	);
+}
+
+function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab">[] }) {
+	const { t } = useTranslation();
+	const { tabs, selected, selectTab, closeTab, moveTab, detached, setOpen } = useSidePanel();
+	const { files, dirty, dialog, requestClose, saveAll, setActiveFile } = useFileTabActions(cwd);
+	const current = useRef<HTMLButtonElement>(null);
+	const dragging = useRef<string>(undefined);
+	const active = useRef<HTMLDivElement>(null);
+	const hide = t("sidePanel.hide", { shortcut: shortcutLabels.toggleSidePanel });
+	const canStart = useApp(
+		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("terminal"),
+	);
+	const factories = slots.map((tab) => ({
+		id: tab.id,
+		Icon: tab.id === "files" ? FolderTree : tab.icon,
+		label:
+			tab.id === "files"
+				? t("sidePanel.fileTree")
+				: tab.id === "git"
+					? t("sidePanel.changes")
+					: tab.id === "terminal"
+						? t("terminal.new")
+						: tab.title(t),
+		open: () => (tab.id === "terminal" ? void newTerminal(cwd) : selectTab({ key: tab.id, slot: tab.id })),
+	}));
+	const choices = detached.filter((page) => page.terminal && canStart);
+	useLayoutEffect(() => {
+		if (!selected || !active.current || !current.current) return;
+		const viewport = active.current.getBoundingClientRect();
+		const button = current.current.getBoundingClientRect();
+		if (button.left < viewport.left) active.current.scrollLeft += button.left - viewport.left;
+		else if (button.right + 24 > viewport.right) active.current.scrollLeft += button.right + 24 - viewport.right;
+	}, [selected]);
+	return (
+		<>
+			<div className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+				<div
+					ref={active}
+					role="tablist"
+					className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
+					onWheel={(event) => {
+						if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY;
+					}}
+				>
+					{tabs.map((page) => {
+						const file = files.find((f) => f.key === page.fileKey);
+						const factory = factories.find((x) => x.id === page.slot);
+						const Icon = page.changes ? FileDiff : page.terminal ? SquareTerminal : factory?.Icon;
+						const label = file
+							? basename(fileLinkIconName(file.target, !file.literal))
+							: page.changes
+								? t("sidePanel.turnTab", {
+										file:
+											basename(page.changes.files[0]!.path) +
+											(page.changes.files.length > 1 ? ` +${page.changes.files.length - 1}` : ""),
+									})
+								: (factory?.label ?? page.slot);
+						const unsaved = file?.resolved && dirty.has(file.resolved);
+						const chosen = selected === page.key;
+						const close = () => (file ? requestClose([file]) : closeTab(page.key));
+						const slot = slots.find((x) => x.id === page.slot);
+						return (
+							<ContextMenu key={page.key}>
+								<ContextMenuTrigger asChild>
+									{/* biome-ignore lint/a11y/noStaticElementInteractions: Drag handle around separate selection and close buttons. */}
+									<div
+										draggable
+										className={cn(
+											"group/tab flex h-8 max-w-44 shrink-0 items-center rounded-lg text-[13px] text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+											chosen && "bg-sidebar-accent/75 font-medium text-primary",
+										)}
+										onDragStart={(e) => {
+											dragging.current = page.key;
+											if (file) {
+												const { absolutePath, relativePath, fileName } = resolveFileLinkPaths(
+													file.resolved ?? file.target,
+													file.cwd ?? cwd,
+												);
+												setDraggedPath(e.dataTransfer, {
+													path: absolutePath,
+													ref: relativePath,
+													name: fileName,
+													isDir: false,
+												});
+											}
+										}}
+										onDragEnd={() => {
+											dragging.current = undefined;
+										}}
+										onDragOver={(e) => {
+											if (dragging.current) e.preventDefault();
+										}}
+										onDrop={(e) => {
+											if (dragging.current) {
+												e.preventDefault();
+												moveTab(dragging.current, page.key);
+												dragging.current = undefined;
+											}
+										}}
+									>
+										<button
+											type="button"
+											role="tab"
+											ref={chosen ? current : undefined}
+											aria-selected={chosen}
+											title={
+												file?.resolved ??
+												file?.target ??
+												page.changes?.files.map((f) => f.path).join("\n") ??
+												(page.terminal ? undefined : label)
+											}
+											className="flex h-full min-w-0 items-center gap-1.5 pl-2 pr-1"
+											onClick={() => {
+												if (file) setActiveFile(cwd, file.key);
+												selectTab(page);
+											}}
+											onAuxClick={(e) => {
+												if (e.button === 1) close();
+											}}
+										>
+											{file ? (
+												resolveFileIconId(label) === "codeBlue" ? (
+													<FileCode2 aria-hidden="true" className="size-3.5 shrink-0" />
+												) : (
+													<FileIcon name={label} className="size-3.5 shrink-0" />
+												)
+											) : (
+												Icon && <Icon className="size-3.5 shrink-0" />
+											)}
+											<span className="truncate">
+												{page.terminal ? <TerminalName launch={page.terminal} /> : label}
+											</span>
+											{slot?.badge && <slot.badge />}
+										</button>
+										<button
+											type="button"
+											aria-label={t("sidePanel.closeTab")}
+											title={t("sidePanel.closeTab")}
+											onClick={close}
+											className={cn(
+												"mr-1 rounded p-0.5 hover:bg-foreground/10 focus-visible:opacity-100 group-hover/tab:opacity-100",
+												!chosen && !unsaved && "opacity-0 max-sm:opacity-100",
+											)}
+										>
+											{unsaved && (
+												<span className="m-0.5 block size-2 rounded-full bg-current group-hover/tab:hidden" />
+											)}
+											<X className={cn("size-3", unsaved && "hidden group-hover/tab:block")} />
+										</button>
+									</div>
+								</ContextMenuTrigger>
+								<ContextMenuContent>
+									<ContextMenuItem onSelect={close}>{t("sidePanel.closeTab")}</ContextMenuItem>
+									{file && (
+										<>
+											<ContextMenuItem onSelect={() => requestClose(files.filter((f) => f !== file))}>
+												{t("files.closeOthers")}
+											</ContextMenuItem>
+											<ContextMenuItem
+												onSelect={() =>
+													requestClose(
+														files.filter((f) => tabs.findIndex((p) => p.fileKey === f.key) > tabs.indexOf(page)),
+													)
+												}
+											>
+												{t("files.closeRight")}
+											</ContextMenuItem>
+											<ContextMenuItem
+												onSelect={() => requestClose(files.filter((f) => !f.resolved || !dirty.has(f.resolved)))}
+											>
+												{t("files.closeSaved")}
+											</ContextMenuItem>
+											<ContextMenuItem onSelect={() => requestClose(files)}>{t("files.closeAll")}</ContextMenuItem>
+											{dirty.size > 0 && <ContextMenuItem onSelect={saveAll}>{t("files.saveAll")}</ContextMenuItem>}
+											<FilePathMenuItems target={file.resolved ?? file.target} cwd={file.cwd ?? cwd} />
+										</>
+									)}
+								</ContextMenuContent>
+							</ContextMenu>
+						);
+					})}
+				</div>
+				<DropdownMenu>
+					<DropdownMenuTrigger asChild>
+						<Button variant="ghost" size="icon-xs" aria-label={t("sidePanel.newTab")} title={t("sidePanel.newTab")}>
+							<Plus />
+						</Button>
+					</DropdownMenuTrigger>
+					<DropdownMenuContent align="end" className="min-w-44">
+						{factories.map(({ id, label, Icon, open }) => (
+							<DropdownMenuItem key={id} onSelect={open}>
+								<Icon className="size-4" />
+								{label}
+							</DropdownMenuItem>
+						))}
+						{choices.length > 0 && <DropdownMenuSeparator />}
+						{choices.map((page) => (
+							<DropdownMenuItem key={page.key} onSelect={() => selectTab(page)}>
+								<SquareTerminal />
+								{t("sidePanel.resume")} · <TerminalName launch={page.terminal!} />
+							</DropdownMenuItem>
+						))}
+					</DropdownMenuContent>
+				</DropdownMenu>
+				<Button variant="ghost" size="icon-xs" title={hide} aria-label={hide} onClick={() => setOpen(false)}>
+					<PanelRightClose />
+				</Button>
+			</div>
+			{!tabs.length && (
+				<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6">
+					<div className="w-full max-w-60 space-y-1">
+						<h3 className="mb-3 px-3 text-xs font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
+						{factories.map(({ id, label, Icon, open }) => (
+							<Button
+								key={id}
+								variant="ghost"
+								className="h-10 w-full justify-start gap-3 rounded-xl px-3 hover:bg-sidebar-accent/60"
+								onClick={open}
+							>
+								<Icon className="size-4 text-muted-foreground" />
+								{label}
+							</Button>
+						))}
+						{choices.map((page) => (
+							<Button
+								key={page.key}
+								variant="ghost"
+								className="w-full justify-start gap-3"
+								onClick={() => selectTab(page)}
+							>
+								<SquareTerminal />
+								{t("sidePanel.resume")} · <TerminalName launch={page.terminal!} />
+							</Button>
+						))}
+					</div>
+				</div>
+			)}
+			{dialog}
+		</>
+	);
+}
+
 export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
-	const { t, i18n } = useTranslation();
-	const tabs = useSlot("sidePanel.tab");
-	const open = useSidePanel((s) => s.open);
-	const active = useSidePanel((s) => s.tab);
-	const width = useSidePanel((s) => s.width);
-	const setWidth = useSidePanel((s) => s.setWidth);
-	const show = useSidePanel((s) => s.show);
-	const setOpen = useSidePanel((s) => s.setOpen);
+	const { t } = useTranslation();
+	const slots = useSlot("sidePanel.tab");
+	const { open, width, setWidth, setOpen, tabs, selected } = useSidePanel();
+	const page = tabs.find((x) => x.key === selected);
+	const [resizing, setResizing] = useState(false);
 	const panel = useRef<HTMLElement>(null);
 	useLayoutEffect(
 		() =>
@@ -135,41 +346,6 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 			}),
 		[],
 	);
-	const tabContainer = useRef<HTMLDivElement>(null);
-	const fullProbe = useRef<HTMLDivElement>(null);
-	const iconProbe = useRef<HTMLDivElement>(null);
-	const [resizing, setResizing] = useState(false);
-	const [mounted, setMounted] = useState(open);
-	useEffect(() => {
-		if (open) {
-			setMounted(true);
-			return;
-		}
-		const timer = window.setTimeout(() => setMounted(false), 200);
-		return () => window.clearTimeout(timer);
-	}, [open]);
-
-	const tab = tabs.find((x) => x.id === active) ?? tabs[0];
-	const tabIds = tabs.map((x) => x.id);
-	const layout = useAdaptiveTabLayout(
-		tabContainer,
-		fullProbe,
-		iconProbe,
-		tabIds,
-		tab?.id ?? "",
-		i18n.resolvedLanguage ?? i18n.language,
-	);
-	if (!tab) return null;
-	const hideLabel = t("sidePanel.hide", { shortcut: shortcutLabels.toggleSidePanel });
-	const tabById = new Map(tabs.map((x) => [x.id, x]));
-	const visibleTabs =
-		layout.visibleIds.length > 0
-			? layout.visibleIds.map((id) => tabById.get(id)).filter((x): x is (typeof tabs)[number] => Boolean(x))
-			: tabs;
-	const overflowTabs = layout.overflowIds
-		.map((id) => tabById.get(id))
-		.filter((x): x is (typeof tabs)[number] => Boolean(x));
-
 	return (
 		<>
 			<div className="contents @max-[42.5rem]/panels:hidden">
@@ -206,127 +382,26 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 					setOpen(false);
 				}}
 			>
-				<div className="sliding-side-panel-content flex h-full flex-col border-l border-foreground/[0.06] bg-background">
-					<div className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 px-2">
-						<div ref={tabContainer} className="relative flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-							{/* Hidden measurement strips for computing full / compact / icons / overflow modes */}
-							<div
-								ref={fullProbe}
-								aria-hidden="true"
-								className="pointer-events-none invisible absolute top-0 left-0 flex w-max items-center gap-0.5"
-							>
-								{tabs.map((x) => {
-									const Icon = x.icon;
-									return (
-										<span
-											key={x.id}
-											className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm whitespace-nowrap"
-										>
-											<Icon className="size-4" />
-											{x.title(t)}
-											{x.badge && <x.badge />}
-										</span>
-									);
-								})}
-							</div>
-							<div
-								ref={iconProbe}
-								aria-hidden="true"
-								className="pointer-events-none invisible absolute top-0 left-0 flex w-max items-center gap-0.5"
-							>
-								{tabs.map((x) => {
-									const Icon = x.icon;
-									return (
-										<span
-											key={x.id}
-											className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-sm whitespace-nowrap"
-										>
-											<Icon className="size-4" />
-											{x.badge && <x.badge />}
-										</span>
-									);
-								})}
-							</div>
-
-							<div className="flex min-w-0 items-center gap-0.5" role="tablist">
-								{visibleTabs.map((x) => {
-									const Icon = x.icon;
-									const selected = x.id === tab.id;
-									const showLabel = layout.mode === "full" || (layout.mode === "compact" && selected);
-									const tabTitle = x.title(t);
-									return (
-										<button
-											key={x.id}
-											type="button"
-											role="tab"
-											aria-selected={selected}
-											onClick={() => show(x.id)}
-											title={showLabel ? undefined : tabTitle}
-											aria-label={showLabel ? undefined : tabTitle}
-											className={cn(
-												"flex h-7 shrink-0 items-center rounded-md text-sm whitespace-nowrap text-muted-foreground hover:bg-muted hover:text-foreground",
-												showLabel ? "gap-1.5 px-2" : "gap-1 px-1.5",
-												selected && "bg-muted font-medium text-foreground",
-											)}
-										>
-											<Icon className="size-4" />
-											{showLabel && tabTitle}
-											{x.badge && <x.badge />}
-										</button>
-									);
-								})}
-							</div>
-
-							{overflowTabs.length > 0 && (
-								<DropdownMenu>
-									<DropdownMenuTrigger asChild>
-										<button
-											type="button"
-											title={t("sidePanel.moreTabs")}
-											aria-label={t("sidePanel.moreTabs")}
-											className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-										>
-											<MoreHorizontal className="size-4" />
-										</button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="end" className="w-auto min-w-40">
-										{overflowTabs.map((x) => {
-											const Icon = x.icon;
-											return (
-												<DropdownMenuItem key={x.id} onSelect={() => show(x.id)}>
-													<Icon className="size-4" />
-													<span className="flex-1 truncate">{x.title(t)}</span>
-													{x.badge && <x.badge />}
-												</DropdownMenuItem>
-											);
-										})}
-									</DropdownMenuContent>
-								</DropdownMenu>
+				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border bg-card">
+					<TabStrip cwd={cwd} slots={slots} />
+					{page && open && (
+						<div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
+							{page.changes && <TurnChanges page={page} />}
+							{!page.changes && !slots.some((x) => x.id === page.slot) && (
+								<p className="p-4 text-sm text-muted-foreground">{t("sidePanel.unavailable")}</p>
 							)}
+							{slots.map(({ id, component: Content, keepAlive }) => {
+								const visible = !page.changes && id === page.slot;
+								if (!visible && !(keepAlive && tabs.some((x) => x.slot === id))) return null;
+								return (
+									<Activity key={id} mode={visible ? "visible" : "hidden"}>
+										<Content cwd={cwd} />
+									</Activity>
+								);
+							})}
 						</div>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							className="hidden shrink-0 @max-[42.5rem]/panels:inline-flex"
-							aria-label={hideLabel}
-							title={hideLabel}
-							onClick={() => setOpen(false)}
-						>
-							<PanelRightClose />
-						</Button>
-					</div>
-					<div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
-						{tabs.map(({ id, component: Content, keepAlive }) => {
-							const visible = (open || mounted) && id === tab.id;
-							if (!visible && !keepAlive) return null;
-							return (
-								<Activity key={id} mode={visible ? "visible" : "hidden"}>
-									<Content key={cwd} cwd={cwd} />
-								</Activity>
-							);
-						})}
-					</div>
-					<ReviewCommentsTray cwd={cwd} />
+					)}
+					{open && <ReviewCommentsTray cwd={cwd} />}
 				</div>
 			</aside>
 		</>

@@ -17,7 +17,7 @@ export function eventsBetween(
 	if (events) {
 		let reduced = previous;
 		for (const event of events) reduced = applySessionEvent(reduced, event);
-		if (canonical(reduced) === canonical(target)) return { events, exact: true };
+		if (wireEqual(reduced, target)) return { events, exact: true };
 	}
 	return { events: [{ type: "reset", state: target }], exact: false };
 }
@@ -32,6 +32,38 @@ export function canonical(value: unknown): string {
 	});
 }
 
+/** Protocol objects are JSON values. Compare the shared parts by identity and ignore omitted object fields.
+ * Unlike canonical(), this does not allocate copies of the transcript and tool logs on every delta. */
+function wireEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+	if (Array.isArray(a))
+		return Array.isArray(b) && a.length === b.length && a.every((value, i) => wireEqual(value, b[i]));
+	if (Array.isArray(b)) return false;
+	const left = a as Record<string, unknown>,
+		right = b as Record<string, unknown>;
+	for (const key of Object.keys(left))
+		if (!wireEqual(left[key], Object.hasOwn(right, key) ? right[key] : undefined)) return false;
+	for (const key of Object.keys(right)) if (right[key] !== undefined && !Object.hasOwn(left, key)) return false;
+	return true;
+}
+
+function suffix(
+	toolCallId: string,
+	before: string | undefined,
+	after: string,
+	processId?: number,
+): SessionEvent | undefined {
+	if (!before || !after.startsWith(before) || before.length >= after.length) return;
+	return {
+		type: "tool_output_delta",
+		toolCallId,
+		offset: before.length,
+		delta: after.slice(before.length),
+		...(processId === undefined ? {} : { processId }),
+	};
+}
+
 function incremental(previous: SessionState, target: SessionState, aborted: boolean): SessionEvent[] | undefined {
 	const events: SessionEvent[] = [];
 	if (previous.status === "idle" && target.status === "running") events.push({ type: "run_started" });
@@ -43,17 +75,29 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 		const after = target.items[index]!;
 		if (!before) events.push({ type: "item_added", item: after });
 		else if (before.id !== after.id) return undefined;
-		else if (canonical(before) !== canonical(after)) events.push(...itemChange(before, after));
+		else if (!wireEqual(before, after)) events.push(...itemChange(before, after));
 	}
 
 	for (const [id, after] of Object.entries(target.tools)) {
 		const before = previous.tools[id];
-		if (before && canonical(before) === canonical(after)) continue;
+		if (before && wireEqual(before, after)) continue;
+		// Process updates are emitted below and must not repeat a finished command's result.
+		if (before?.process || after.process) {
+			if (before && wireEqual({ ...before, process: undefined }, { ...after, process: undefined })) continue;
+		}
 		if (after.status === "running") {
 			if (before?.status !== "running")
-				events.push({ type: "tool_started", toolCallId: id, name: after.name, args: after.args });
+				events.push({
+					type: "tool_started",
+					toolCallId: id,
+					name: after.name,
+					args: after.args,
+					...(after.parentToolCallId ? { parentToolCallId: after.parentToolCallId } : {}),
+					...(after.display ? { display: after.display } : {}),
+				});
 			if (after.output !== undefined && after.output !== (before?.status === "running" ? before.output : undefined)) {
-				events.push({ type: "tool_updated", toolCallId: id, output: after.output });
+				const append = before?.status === "running" ? suffix(id, before.output, after.output) : undefined;
+				events.push(append ?? { type: "tool_updated", toolCallId: id, output: after.output });
 			}
 		} else if (after.status === "done" || after.status === "error") {
 			events.push({
@@ -80,16 +124,15 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 		}
 	}
 
-	if (canonical(previous.diagnostics) !== canonical(target.diagnostics)) {
+	if (!wireEqual(previous.diagnostics, target.diagnostics)) {
 		events.push({ type: "diagnostics_changed", diagnostics: target.diagnostics });
 	}
-	if (canonical(previous.queue) !== canonical(target.queue)) events.push({ type: "queue_updated", ...target.queue });
-	if (canonical(previous.model) !== canonical(target.model))
-		events.push({ type: "model_changed", model: target.model });
+	if (!wireEqual(previous.queue, target.queue)) events.push({ type: "queue_updated", ...target.queue });
+	if (!wireEqual(previous.model, target.model)) events.push({ type: "model_changed", model: target.model });
 	if (previous.name !== target.name) events.push({ type: "name_changed", name: target.name });
 	if (
 		previous.thinkingLevel !== target.thinkingLevel ||
-		canonical(previous.availableThinkingLevels) !== canonical(target.availableThinkingLevels)
+		!wireEqual(previous.availableThinkingLevels, target.availableThinkingLevels)
 	) {
 		events.push({
 			type: "thinking_level_changed",
@@ -97,38 +140,45 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 			availableLevels: target.availableThinkingLevels,
 		});
 	}
-	if (canonical(previous.userBranches) !== canonical(target.userBranches)) {
+	if (!wireEqual(previous.userBranches, target.userBranches)) {
 		// The reducer has no way to clear the list; a session whose branches went away is sent whole.
 		if (!target.userBranches) return undefined;
 		events.push({ type: "branches_changed", userBranches: target.userBranches });
 	}
-	if (canonical(previous.planMode) !== canonical(target.planMode)) {
+	if (!wireEqual(previous.planMode, target.planMode)) {
 		if (!target.planMode) return undefined;
 		events.push({ type: "plan_mode_changed", planMode: target.planMode });
 	}
 	if (previous.permissionMode !== target.permissionMode)
 		events.push({ type: "permission_mode_changed", mode: target.permissionMode });
-	if (canonical(previous.contextUsage) !== canonical(target.contextUsage))
+	if (!wireEqual(previous.contextUsage, target.contextUsage))
 		events.push({ type: "context_usage_changed", usage: target.contextUsage });
 	if (previous.compacting !== target.compacting) {
 		events.push(target.compacting ? { type: "compaction_started" } : { type: "compaction_ended" });
 	}
-	if (canonical(previous.retry) !== canonical(target.retry)) {
+	if (!wireEqual(previous.retry, target.retry)) {
 		events.push(target.retry ? { type: "retry_started", ...target.retry } : { type: "retry_ended" });
 	}
 
 	for (const subagent of target.subagents ?? []) {
 		const before = previous.subagents?.find((other) => other.id === subagent.id);
-		if (canonical(before) !== canonical(subagent)) events.push({ type: "subagent_changed", subagent });
+		if (!wireEqual(before, subagent)) events.push({ type: "subagent_changed", subagent });
 	}
 
 	// Background processes: one event carries the state on the call and, with `command`, lists a running one.
 	const commands = new Map(target.processes?.map((process) => [process.id, process.command]));
 	const told = new Set<number>();
 	for (const [id, tool] of Object.entries(target.tools)) {
-		if (!tool.process || canonical(previous.tools[id]?.process) === canonical(tool.process)) continue;
+		if (!tool.process || wireEqual(previous.tools[id]?.process, tool.process)) continue;
 		const command = commands.get(tool.process.id);
-		events.push({ type: "exec_process", toolCallId: id, process: tool.process, ...(command ? { command } : {}) });
+		const old = previous.tools[id]?.process;
+		const append =
+			old?.status === "running" && wireEqual({ ...old, output: undefined }, { ...tool.process, output: undefined })
+				? suffix(id, old.output, tool.process.output, old.id)
+				: undefined;
+		events.push(
+			append ?? { type: "exec_process", toolCallId: id, process: tool.process, ...(command ? { command } : {}) },
+		);
 		told.add(tool.process.id);
 	}
 	// One started on another branch has no call in this transcript; it is still listed.
@@ -163,20 +213,20 @@ function itemChange(before: TranscriptItem, after: TranscriptItem): SessionEvent
 		return replaced;
 	const { blocks: beforeBlocks, ...beforeRest } = before;
 	const { blocks: afterBlocks, ...afterRest } = after;
-	if (canonical(beforeRest) !== canonical(afterRest) || afterBlocks.length < beforeBlocks.length) return replaced;
+	if (!wireEqual(beforeRest, afterRest) || afterBlocks.length < beforeBlocks.length) return replaced;
 	const deltas: SessionEvent[] = [];
 	for (let index = 0; index < afterBlocks.length; index++) {
 		const old = beforeBlocks[index];
 		const now = afterBlocks[index]!;
 		if (now.type === "toolCall") {
-			if (!old || canonical(old) !== canonical(now)) return replaced;
+			if (!old || !wireEqual(old, now)) return replaced;
 			continue;
 		}
 		const oldText = old && old.type === now.type ? old.text : old ? undefined : "";
 		if (
 			oldText === undefined ||
 			!now.text.startsWith(oldText) ||
-			canonical({ ...now, text: "" }) !== canonical({ type: now.type, text: "" })
+			!wireEqual({ ...now, text: "" }, { type: now.type, text: "" })
 		) {
 			return replaced;
 		}

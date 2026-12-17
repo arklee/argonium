@@ -259,7 +259,7 @@ export function SessionMenu({
 				<DropdownMenuTrigger asChild>
 					<Button
 						variant="ghost"
-						size="icon-xs"
+						size={header ? "icon-sm" : "icon-xs"}
 						className={className}
 						aria-label={t("common.actionsFor", { name: sessionTitle(session) })}
 					>

@@ -9,7 +9,8 @@ import { bindWorkspaceCommand, type WorkspaceBinding, type WorkspaceCommands } f
 /** Web-only UI3 contract. A resolution base is not a workspace selector. */
 export type FileLocation =
 	| { target: string; relativeTo?: string; literal?: boolean; diffs?: FileDiff[]; view?: "file" | "changes" }
-	| { path: string; commentId: string };
+	| { path: string; commentId: string }
+	| { turnId: string; changes: readonly FileDiff[]; path?: string; relativeTo?: string };
 
 export type FileNavigation = WorkspaceBinding<FileLocation>;
 
@@ -30,6 +31,16 @@ export function canExpandEditor(cwd: string) {
 export const fileNavigationService: NonNullable<WorkspaceCommands["files.open"]> = {
 	major: 1,
 	run({ cwd }, location) {
+		const panel = useSidePanel.getState();
+		if ("turnId" in location) {
+			if (location.changes.length)
+				panel.selectTab({
+					key: `turn:${location.turnId}`,
+					slot: "files",
+					changes: { files: location.changes, cwd: location.relativeTo ?? cwd, path: location.path },
+				});
+			return;
+		}
 		const store = useFileWorkspace.getState();
 		if ("commentId" in location) {
 			const tab = fileWorkspace(store, cwd).files.find((f) => f.resolved === location.path);
@@ -43,8 +54,16 @@ export const fileNavigationService: NonNullable<WorkspaceCommands["files.open"]>
 			const { target, relativeTo, literal, diffs, view } = location;
 			store.openFile(cwd, { target, cwd: relativeTo ?? cwd, literal, diffs, view });
 		}
-		const panel = useSidePanel.getState();
-		if (!editorInMain(panel, cwd, useApp.getState().activeSessionId)) panel.show("files");
+		const { active: fileKey, files } = fileWorkspace(useFileWorkspace.getState(), cwd);
+		const file = files.find((f) => f.key === fileKey);
+		if (!file) return;
+		const page = panel.tabs.find((tab) => tab.fileKey === fileKey) ?? {
+			key: `file:${file.nonce}`,
+			slot: "files",
+			fileKey,
+		};
+		if (!editorInMain(panel, cwd, useApp.getState().activeSessionId)) panel.selectTab(page);
+		else if (!panel.tabs.includes(page)) useSidePanel.setState({ tabs: [...panel.tabs, page] });
 	},
 };
 

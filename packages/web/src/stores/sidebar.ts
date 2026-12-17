@@ -32,6 +32,8 @@ function read(): Stored {
 }
 
 interface SidebarState extends Stored {
+	narrow: boolean;
+	setNarrow(value: boolean): void;
 	/** A resize drag is in progress (width changes apply without animation). */
 	resizing: boolean;
 	setCollapsed(collapsed: boolean): void;
@@ -41,7 +43,10 @@ interface SidebarState extends Stored {
 }
 
 export const useSidebar = create<SidebarState>((set, get) => {
+	const initial = read();
+	let desktopCollapsed = initial.collapsed;
 	const save = () => {
+		if (get().narrow) return;
 		const { collapsed, width } = get();
 		try {
 			localStorage.setItem(storageKey, JSON.stringify({ collapsed, width }));
@@ -50,7 +55,13 @@ export const useSidebar = create<SidebarState>((set, get) => {
 		}
 	};
 	return {
-		...read(),
+		...initial,
+		narrow: false,
+		setNarrow(value) {
+			if (get().narrow === value) return;
+			if (value) desktopCollapsed = get().collapsed;
+			set({ narrow: value, collapsed: value || desktopCollapsed, resizing: false });
+		},
 		resizing: false,
 		setCollapsed(collapsed) {
 			set({ collapsed });

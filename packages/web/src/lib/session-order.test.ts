@@ -1,7 +1,14 @@
 import type { SessionSummary } from "@argonium/shared";
 import { describe, expect, it } from "vitest";
 import { FOLDERLESS } from "./folderless";
-import { groupByProject, pinnedSessions, sessionPage } from "./session-order";
+import {
+	groupByProject,
+	groupByStatus,
+	pinnedSessions,
+	projectSections,
+	sessionPage,
+	visibleProjects,
+} from "./session-order";
 
 const session = (sessionId: string, archived?: boolean): SessionSummary => ({
 	sessionId,
@@ -136,4 +143,54 @@ describe("folderless search matching", () => {
 		expect(groupByProject([], effective, "argon")).toEqual([]);
 		expect(groupByProject([], effective, "no folder").map((g) => g.cwd)).toEqual([FOLDERLESS]);
 	});
+});
+
+it("shows each matching, visible session once, with attention separate from retries and idle", () => {
+	const rows: SessionSummary[] = [
+		{ ...session("action"), running: true, awaitingInput: true, waiting: true },
+		{ ...session("retry"), running: true, waiting: true },
+		{ ...session("active"), running: true, pinnedAt: 3, cwd: "/other" },
+		{ ...session("success"), lastRunOutcome: "completed" },
+		{ ...session("stopped"), stopped: true, lastRunOutcome: "completed" },
+		{ ...session("failure"), lastRunOutcome: "error" },
+		{ ...session("invisible"), cwd: "/gone" },
+		session("old", true),
+		session("unknown"),
+	];
+	const view = (query: string) =>
+		groupByStatus(
+			visibleProjects(groupByProject(rows, [{ cwd: "/gone", hidden: true }], query)),
+			pinnedSessions(rows, query),
+		);
+	expect(view("").map(({ id, sessions }) => [id, ...sessions.map((s) => s.sessionId)])).toEqual([
+		["needsInput", "action"],
+		["running", "active"],
+		["waiting", "retry"],
+		["failed", "failure"],
+		["completed", "success"],
+		["stopped", "stopped"],
+		["idle", "unknown"],
+	]);
+	expect(view("other")).toEqual([{ id: "running", sessions: [rows[2]] }]);
+});
+
+it("groups labels for display only and adds no level for ungrouped projects", () => {
+	const groups = groupByProject(
+		[],
+		["a", "b", "c", "d"].map((cwd) => ({ cwd, addedAt: 5 })),
+		"",
+	);
+	expect(projectSections(groups, new Map()).some((x) => !!x.heading)).toBe(false);
+	const labels = new Map([
+		["a", "team"],
+		["c", "team"],
+		["d", "home"],
+	]);
+	expect(projectSections(groups, labels).map(({ heading, group }) => [heading, group.cwd])).toEqual([
+		["", "b"],
+		["team", "a"],
+		[undefined, "c"],
+		["home", "d"],
+	]);
+	expect(groups.map((g) => g.cwd)).toEqual(["a", "b", "c", "d"]);
 });

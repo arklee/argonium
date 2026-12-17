@@ -40,6 +40,7 @@ export const CAPABILITIES: string[] = [
 	"providers.instances",
 	"onboarding",
 	"sessions.continue",
+	"sessions.sendPending",
 	"system.notifications",
 	"interaction.ask",
 	"planMode",
@@ -194,6 +195,9 @@ export function createHandler(options: {
 			await registry.compact(sessionId, customInstructions);
 			return empty;
 		},
+		"sessions.sendPending": async ({ sessionId, submissionId, runId }) => ({
+			status: await registry.sendPending(sessionId, submissionId, runId),
+		}),
 		"sessions.clearQueue": ({ sessionId }) => registry.clearQueue(sessionId),
 		"sessions.getImages": async ({ sessionId, toolCallId, itemId }) => ({
 			images: await registry.images(sessionId, {

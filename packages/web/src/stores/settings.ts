@@ -44,6 +44,7 @@ const PLUGIN_CATALOG_TTL_MS = 30 * 60_000;
 export type SettingsSection =
 	| "general"
 	| "appearance"
+	| "conversation"
 	| "accounts"
 	| "mcp"
 	| "permissions"

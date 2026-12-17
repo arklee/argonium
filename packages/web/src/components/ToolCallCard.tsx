@@ -3,7 +3,6 @@ import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Collapse } from "@/components/Collapse";
 import { DiffStat } from "@/components/DiffView";
 import { OpenFileButton } from "@/components/FileLink";
 import { RenderBoundary } from "@/components/RenderBoundary";
@@ -13,6 +12,8 @@ import { ToolPresentation } from "@/gui/adapters/renderers";
 import { basename, formatDuration } from "@/lib/format";
 import { useItemOpen } from "@/lib/transcript/disclosure";
 import { useTranscriptSessionId } from "@/lib/transcript/session-context";
+import { useToolLevel } from "@/lib/transcript/tool-level";
+import { actionTitle } from "@/lib/transcript/tool-title";
 import type { CallRef } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
@@ -24,6 +25,8 @@ export interface ToolCallProps {
 	tool: ToolCallState | undefined;
 	/** Kept out of process folds, with its inline view (decisions D45: pinned calls). */
 	pinned?: boolean;
+	cwd?: string;
+	container?: boolean;
 	awaitingApproval?: boolean;
 }
 
@@ -94,25 +97,6 @@ export function ToolWaitLabel({ names }: { names: string[] }) {
 	);
 }
 
-function hasExpandableBody(view: ToolView): boolean {
-	const { tool, display, args } = view;
-	if (tool?.output || tool?.imageCount || tool?.extensionView?.call?.length || tool?.extensionView?.result?.length) {
-		return true;
-	}
-	switch (display.kind) {
-		case "file_read":
-		case "search":
-		case "subagent":
-			return false;
-		case "shell":
-			return Boolean(display.command);
-		case "script":
-			return Boolean(display.source);
-		default:
-			return Boolean(tool?.diffs?.length) || args !== undefined;
-	}
-}
-
 function readRangeLabel(offset: number | undefined, limit: number | undefined): string | undefined {
 	if (offset === undefined && limit === undefined) return undefined;
 	const start = Math.max(1, offset ?? 1);
@@ -165,10 +149,27 @@ export function rowTarget(
 }
 
 /** "Read · Transcript.tsx": the verb in grey, the target in the foreground color, one line. */
-function HeaderTarget({ view, active, summary }: { view: ToolView; active: boolean; summary: string }) {
+function HeaderTarget({
+	view,
+	active,
+	summary,
+	approval,
+}: {
+	view: ToolView;
+	active: boolean;
+	summary: string;
+	approval?: boolean;
+}) {
 	const { t } = useTranslation();
 	const verb = useToolVerb();
 	const target = rowTarget(view.display, summary, t);
+	const title = actionTitle(view.display, view.args, view.name, t, approval);
+	if (title)
+		return (
+			<span className="min-w-0 flex-1 truncate text-foreground" title={target.full}>
+				{title}
+			</span>
+		);
 	return (
 		<>
 			<span className="shrink-0">{verb(view.display, view.name, active, view.source)}</span>
@@ -198,103 +199,119 @@ export function ToolCallCard(props: ToolCallProps) {
 	);
 }
 
-function ToolCard(props: ToolCallProps & { view: ToolView; renderer: ToolRenderer }) {
+function ToolCard({
+	view,
+	renderer,
+	call,
+	pinned,
+	container,
+	cwd,
+	awaitingApproval,
+}: ToolCallProps & { view: ToolView; renderer: ToolRenderer }) {
 	const { t } = useTranslation();
-	const { awaitingApproval, pinned = false } = props;
-	const tool = props.view.tool;
-	// Every call starts as one line; only the user opens it, so nothing grows by itself when a result
-	// arrives (docs/transcript-redesign.md). Kept outside the component: the virtual list remounts rows.
-	const [open, setOpen] = useItemOpen(`call:${props.call.toolCallId}`);
-	const status = tool?.status ?? "pending";
-	const diffs = tool?.diffs?.length ? tool.diffs : undefined;
-	const { view, renderer } = props;
-	const summary = renderer.summary?.(view) ?? view.display.summary ?? "";
-	const hasDetails = hasExpandableBody(view) || (view.display.kind === "generic" && !!view.argsText);
+	const { tool, display } = view;
+	const level = useToolLevel();
+	const [open, setOpen] = useItemOpen(`call:${call.toolCallId}`, level === "detailed");
 	const state = callState(tool, awaitingApproval);
-	const active = state === "pending" || state === "running";
-
-	const fileTarget = primaryFile(view.display);
-	const toggle = (
-		<button
-			type="button"
-			disabled={!hasDetails}
-			aria-expanded={hasDetails ? open : undefined}
-			onClick={() => hasDetails && setOpen(!open)}
-			className={cn("group/tool", PROCESS_ROW, hasDetails && PROCESS_ROW_HOVER)}
-		>
-			<CallIcon state={state} display={view.display} name={view.name} source={view.source} />
-			{state === "running" && tool?.waitingNamespaces?.length ? (
-				<ToolWaitLabel names={tool.waitingNamespaces} />
-			) : (
-				<HeaderTarget view={view} active={active} summary={summary} />
-			)}
-			{diffs && <DiffStat diffs={diffs} />}
-			{renderer.Trailing && <renderer.Trailing view={view} />}
-			{tool?.process?.status === "stopped" ? (
-				<span className="shrink-0">{t("tools.processStopped")}</span>
-			) : (
-				state === "error" && <span className="shrink-0 text-destructive">{t("tools.commandFailed")}</span>
-			)}
-			{awaitingApproval && (
-				<span className="shrink-0 text-amber-600 dark:text-amber-400">{t("tools.waitingApproval")}</span>
-			)}
-			{hasDetails && (
-				<ChevronRight
-					className={cn(
-						"size-3.5 shrink-0 text-muted-foreground transition-transform",
-						open ? "rotate-90" : "opacity-0 group-hover/tool:opacity-100",
-					)}
-				/>
-			)}
-		</button>
-	);
-	// The file button sits beside the toggle (a button cannot nest in a button).
-	const header =
-		tool?.process?.status === "running" ? (
-			<div className="flex min-w-0 items-center gap-2">
-				{toggle}
-				<ProcessControl process={tool.process} />
-			</div>
-		) : fileTarget ? (
-			<div className="group/file flex min-w-0 items-center">
-				{toggle}
-				<OpenFileButton
-					target={fileTarget}
-					diffs={diffs}
-					className="ml-1 opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100"
-				/>
-			</div>
-		) : (
-			toggle
-		);
-	const body = (
-		<Collapse open={open && hasDetails}>
-			<div className={PROCESS_DETAIL}>
-				{awaitingApproval ? (
-					<renderer.Body view={view} />
-				) : (
-					<ToolPresentation view={view} fallback={<renderer.Body view={view} />} />
-				)}
-				{tool?.durationMs !== undefined && status !== "running" && (
-					<div className="text-[0.85em] tabular-nums text-muted-foreground/70">
-						{tool.process?.exitCode !== undefined && (
-							<>{t("tools.processExit", { code: String(tool.process.exitCode) })} · </>
-						)}
-						{t("tools.took", { duration: formatDuration(tool.durationMs) })}
-					</div>
-				)}
-			</div>
-		</Collapse>
-	);
-
+	const active = state === "running" || state === "pending";
+	const error = state === "error" || state === "blocked";
+	const diffs = tool?.diffs?.length ? tool.diffs : undefined;
+	const file =
+		display.kind === "file_read"
+			? display.path
+			: display.kind === "file_change" && display.files.length === 1
+				? (display.files[0]?.movePath ?? display.files[0]?.path)
+				: undefined;
+	const workdir = display.kind === "shell" ? (display.cwd ?? cwd) : undefined;
+	const summary = renderer.summary?.(view) ?? display.summary ?? "";
+	const range = display.kind === "file_read" ? readRangeLabel(display.offset, display.limit) : undefined;
+	const body = <renderer.Body view={view} />;
+	const exitCode =
+		tool?.process?.exitCode ??
+		(display.kind === "shell" && tool?.output ? /\[exit code: (-?\d+)\]\s*$/.exec(tool.output)?.[1] : undefined);
 	const line = (
-		<div>
-			{header}
-			{body}
+		<div data-failed={error || undefined} data-operation={call.name}>
+			<div className="group/file flex min-w-0 items-center">
+				<button
+					type="button"
+					aria-expanded={open}
+					onClick={() => setOpen(!open)}
+					className={cn("group/tool", PROCESS_ROW, PROCESS_ROW_HOVER)}
+				>
+					<CallIcon state={state} display={display} name={view.name} source={view.source} />
+					{container && <span className="shrink-0">{t("tools.scriptResult")}</span>}
+					{state === "running" && tool?.waitingNamespaces?.length ? (
+						<ToolWaitLabel names={tool.waitingNamespaces} />
+					) : (
+						<HeaderTarget
+							view={view}
+							active={active || error || awaitingApproval === true}
+							approval={awaitingApproval}
+							summary={summary}
+						/>
+					)}
+					{range && <span className="text-xs">{range}</span>}
+					{diffs && <DiffStat diffs={diffs} />}
+					{renderer.Trailing && <renderer.Trailing view={view} />}
+					{awaitingApproval ? (
+						<span className="shrink-0 text-amber-700 dark:text-amber-400">{t("tools.waitingApproval")}</span>
+					) : error ? (
+						<span className="shrink-0 text-destructive">{t("tools.commandFailed")}</span>
+					) : tool?.process?.status === "stopped" ? (
+						<span>{t("tools.processStopped")}</span>
+					) : (
+						<span className="shrink-0 text-xs tabular-nums">
+							{active
+								? t("chat.working")
+								: tool?.durationMs !== undefined
+									? formatDuration(tool.durationMs)
+									: t("tools.completed")}
+						</span>
+					)}
+					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+				</button>
+				{tool?.process?.status === "running" ? (
+					<ProcessControl process={tool.process} />
+				) : file ? (
+					<OpenFileButton
+						target={file}
+						diffs={diffs}
+						className="ml-1 opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100"
+					/>
+				) : null}
+			</div>
+			{open && (
+				<div className={cn(PROCESS_DETAIL, "text-[13px] leading-relaxed")}>
+					<div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+						<span>{view.name}</span>
+						{workdir && <span className="select-text break-all">{workdir}</span>}
+						{file && <span className="select-text break-all">{file}</span>}
+						{exitCode !== undefined && <span>{t("tools.processExit", { code: String(exitCode) })}</span>}
+					</div>
+					{view.args !== undefined && (
+						<details open={level === "detailed" || awaitingApproval}>
+							<summary className="cursor-pointer text-xs text-muted-foreground">{t("tools.parameters")}</summary>
+							<pre className="select-text font-mono fs-code whitespace-pre-wrap wrap-anywhere">
+								{JSON.stringify(view.args, null, 2)}
+							</pre>
+						</details>
+					)}
+					{awaitingApproval ? body : <ToolPresentation view={view} fallback={body} />}
+					{!active &&
+						!awaitingApproval &&
+						!diffs &&
+						!tool?.imageCount &&
+						!tool?.extensionView?.result?.length &&
+						!tool?.output && (
+							<p className="text-xs text-muted-foreground">
+								{tool?.output === undefined ? t("tools.missingResult") : t("tools.emptyResult")}
+							</p>
+						)}
+				</div>
+			)}
 		</div>
 	);
 	if (!pinned) return line;
-	// Pinned calls are still one process line; what sets them apart is what they show, not a frame.
 	const Line = renderer.Line;
 	return (
 		<div>
@@ -302,17 +319,4 @@ function ToolCard(props: ToolCallProps & { view: ToolView; renderer: ToolRendere
 			{renderer.Inline && <renderer.Inline view={view} open={open} />}
 		</div>
 	);
-}
-
-/** The one file a read or single-file change is about. */
-function primaryFile(display: ToolDisplay): string | undefined {
-	if (display.kind === "file_read") {
-		if (!display.path) return undefined;
-		return display.offset !== undefined && display.summary ? display.summary : display.path;
-	}
-	if (display.kind === "file_change" && display.files.length === 1) {
-		const file = display.files[0];
-		return file?.op === "delete" || !file?.path ? undefined : (file.movePath ?? file.path);
-	}
-	return undefined;
 }

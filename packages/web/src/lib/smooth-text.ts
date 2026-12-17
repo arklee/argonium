@@ -12,10 +12,10 @@ import { useEffect, useRef, useState } from "react";
  */
 const MIN_CPS = 80;
 const MAX_CPS = 1500;
-const TARGET_LATENCY_MS = 500;
+const TARGET_LATENCY_MS = 225;
 const CATCH_UP_THRESHOLD = 600;
-const CATCH_UP_LATENCY_MS = 350;
-const DRAIN_LATENCY_MS = 200;
+const CATCH_UP_LATENCY_MS = 150;
+const DRAIN_LATENCY_MS = 100;
 const COMMIT_INTERVAL_MS = 33;
 
 /** Characters per second for the current backlog; `draining` once the stream has ended. */
@@ -49,53 +49,48 @@ function isHighSurrogate(code: number): boolean {
 const reducedMotion = () =>
 	typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
-/**
- * Reveal `text` gradually while it grows. Pacing is decided once, at mount: only a message that mounts while
- * streaming is paced, and the text it already has is shown at once (switching sessions or remounting never
- * replays a message). After streaming ends the remaining backlog drains quickly instead of jumping.
- * Returns the visible text and whether it is still catching up.
- */
+/** Pace only the growing tail. At most one callback is scheduled per visible live message.
+ * Mounting from history, branch replacements and reduced motion never replay earlier text. */
 export function useSmoothText(text: string, streaming: boolean): { text: string; pending: boolean } {
-	const [enabled] = useState(() => streaming && !reducedMotion());
 	const [shown, setShown] = useState(text.length);
-	const state = useRef({ text, shown: text.length, carry: 0, last: 0, frame: 0, streaming });
-	state.current.streaming = streaming;
-
+	const [animate] = useState(() => streaming && !reducedMotion());
+	const target = useRef({ text, streaming });
+	const cursor = useRef({ offset: text.length, carry: 0 });
+	const frame = useRef<number | undefined>(undefined);
 	useEffect(() => {
-		if (!enabled) return;
-		const s = state.current;
-		// Not an append (edited, regenerated, or shorter): show the new text as is.
-		if (!text.startsWith(s.text.slice(0, s.shown))) {
-			s.shown = text.length;
-			s.carry = 0;
+		if (!animate) return;
+		const current = cursor.current;
+		if (!text.startsWith(target.current.text)) {
+			current.offset = text.length;
+			current.carry = 0;
 			setShown(text.length);
 		}
-		s.text = text;
-		if (s.shown >= text.length || s.frame) return;
-		s.last = performance.now();
+		target.current = { text, streaming };
+		if (frame.current !== undefined || current.offset >= text.length) return;
+		let last = performance.now();
 		const tick = (now: number) => {
-			const elapsed = now - s.last;
+			const source = target.current;
+			const elapsed = now - last;
 			if (elapsed >= COMMIT_INTERVAL_MS) {
-				const next = advance(s.text, s.shown, s.carry, elapsed, !s.streaming);
-				s.shown = next.shown;
-				s.carry = next.carry;
-				s.last = now;
-				setShown(next.shown);
+				// Bound lag on fast providers. A large paste must not take seconds to drain after completion.
+				const backlog = source.text.length - current.offset;
+				const step = advance(source.text, current.offset, current.carry, elapsed, !source.streaming);
+				current.offset = backlog > MAX_CPS || reducedMotion() ? source.text.length : step.shown;
+				current.carry = step.carry;
+				last = now;
+				setShown(current.offset);
 			}
-			s.frame = s.shown < s.text.length ? requestAnimationFrame(tick) : 0;
+			frame.current = current.offset < source.text.length ? requestAnimationFrame(tick) : undefined;
 		};
-		s.frame = requestAnimationFrame(tick);
-	}, [enabled, text]);
-
+		frame.current = requestAnimationFrame(tick);
+	}, [animate, text, streaming]);
 	useEffect(
 		() => () => {
-			cancelAnimationFrame(state.current.frame);
-			state.current.frame = 0;
+			if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+			frame.current = undefined;
 		},
 		[],
 	);
-
-	if (!enabled) return { text, pending: false };
-	const visible = Math.min(shown, text.length);
-	return { text: visible >= text.length ? text : text.slice(0, visible), pending: visible < text.length };
+	const pending = animate && shown < text.length && text.startsWith(target.current.text);
+	return { text: pending ? text.slice(0, shown) : text, pending };
 }

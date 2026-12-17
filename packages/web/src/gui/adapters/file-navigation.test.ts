@@ -171,3 +171,30 @@ it("drops a late search and cancels the command even if the same session is sele
 	expect(await findFiles(files, "next")).toEqual([]);
 	expect(request).toHaveBeenCalledTimes(1);
 });
+
+it("opens only on request, reuses the file or turn, and rejects a stale click after A → B → A", () => {
+	registerSlot("sidePanel.tab", entry);
+	const files = getFileNavigation()!;
+	const changes = [
+		{ path: "a.md", diff: "+1 fresh" },
+		{ path: "b.md", diff: "-1 old" },
+	];
+	const before = useSidePanel.getState();
+	for (const status of ["running", "idle"] as const) {
+		app.useApp.setState({ sessionStates: { a: { ...a, status, queue: { steering: ["pending"], followUp: [] } }, b } });
+		expect(useSidePanel.getState()).toBe(before);
+	}
+	files.open({ target: "a.md#L1" });
+	files.open({ target: "/repo/a.md:2" });
+	expect(panel().files).toHaveLength(1);
+	expect(panel().files[0]?.target).toBe("/repo/a.md:2");
+	files.open({ turnId: "one", changes });
+	files.open({ turnId: "one", changes, path: "b.md" });
+	const opened = useSidePanel.getState();
+	expect(opened.tabs).toHaveLength(2);
+	expect(opened.tabs[1]?.changes).toMatchObject({ files: changes, path: "b.md" });
+	app.useApp.setState({ activeSessionId: "b" });
+	app.useApp.setState({ activeSessionId: "a" });
+	expect(files.open({ turnId: "two", changes })).toBe(false);
+	expect(useSidePanel.getState()).toBe(opened);
+});

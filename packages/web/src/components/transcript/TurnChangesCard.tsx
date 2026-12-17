@@ -79,7 +79,7 @@ export function TurnChangesCard({
 	const title = t("chat.editedFiles", { count: entries.length });
 
 	const openDiff = (change: FileDiff) => {
-		files?.open({ target: change.path, relativeTo: cwd, diffs: [change], view: "changes" });
+		files?.open({ turnId, changes, path: change.path, relativeTo: cwd });
 	};
 	const openFile = (change: FileDiff) => {
 		files?.open({ target: change.path, relativeTo: cwd, diffs: [change], view: "file" });
@@ -91,11 +91,17 @@ export function TurnChangesCard({
 			data-turn-changes
 			className="mt-2 overflow-hidden rounded-lg border border-border/70 bg-card/70"
 		>
-			<div className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5">
+			<button
+				type="button"
+				disabled={!files}
+				onClick={() => files?.open({ turnId, changes, relativeTo: cwd })}
+				title={t("sidePanel.turnChanges")}
+				className="flex w-full items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-left hover:bg-muted/60"
+			>
 				<FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
 				<span className="min-w-0 truncate text-xs font-medium text-foreground">{title}</span>
 				<DiffCounts added={total.added} removed={total.removed} />
-			</div>
+			</button>
 			<ul
 				className={cn(
 					"divide-y divide-border/40",

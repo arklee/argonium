@@ -1,3 +1,4 @@
+import type { FileDiff } from "@argonium/shared";
 import { create } from "zustand";
 import {
 	currentPage,
@@ -8,12 +9,18 @@ import {
 	withoutSession,
 } from "@/gui/runtime/navigation";
 import { useSlots } from "@/slots/registry";
+import type { TerminalLaunch } from "@/stores/terminal-workspace";
+import { useFileWorkspace } from "./file-workspace";
 
-/**
- * The right side panel (decisions D26). Whether it is open, the active tab and its width are global and
- * per browser, kept in localStorage like the sidebar. Tabs own their workspace state.
- */
-/** Built-in tab ids; extensions add their own through the sidePanel.tab slot (decisions D28). */
+/** A slot is a factory. Several independently selected tabs can use the same factory. */
+export interface WorkspaceTab {
+	key: string;
+	slot: string;
+	fileKey?: string;
+	terminal?: TerminalLaunch;
+	changes?: { files: readonly FileDiff[]; path?: string; cwd: string };
+}
+
 export type SidePanelTabId = "files" | "git" | "terminal" | "tree" | (string & {});
 
 export const SIDE_PANEL_MIN_WIDTH = 320;
@@ -42,9 +49,8 @@ function read(): Stored {
 		const stored = JSON.parse(localStorage.getItem(storageKey) ?? "{}") as Partial<Stored>;
 		const width = typeof stored.width === "number" ? stored.width : Number(localStorage.getItem(legacyWidthKey));
 		return {
-			open: stored.open === true,
-			// An unknown or unavailable tab falls back to the first shown one when rendered.
-			tab: typeof stored.tab === "string" && stored.tab ? stored.tab : "files",
+			open: false,
+			tab: "files",
 			width: width >= SIDE_PANEL_MIN_WIDTH ? width : undefined,
 		};
 	} catch {
@@ -57,8 +63,6 @@ function write(state: Stored): void {
 		localStorage.setItem(
 			storageKey,
 			JSON.stringify({
-				open: state.open,
-				tab: state.tab,
 				width: state.width,
 			}),
 		);
@@ -68,7 +72,23 @@ function write(state: Stored): void {
 	}
 }
 
+/** Only width is a browser preference. The workspace adapter swaps the rest on session switches. */
+export const emptyPanel = {
+	open: false,
+	tab: "files" as SidePanelTabId,
+	tabs: [] as WorkspaceTab[],
+	selected: undefined as string | undefined,
+	detached: [] as WorkspaceTab[],
+	mainViews: [] as MainHistory,
+};
+
 interface SidePanelState extends Stored {
+	tabs: WorkspaceTab[];
+	selected?: string;
+	detached: WorkspaceTab[];
+	selectTab(page: WorkspaceTab): void;
+	closeTab(key: string, terminate?: boolean): void;
+	moveTab(key: string, before: string): void;
 	bindHost(host: PanelHost): () => void;
 	mainViews: MainHistory;
 	expandTab(sessionId: string, tab: string): void;
@@ -90,13 +110,13 @@ export const useSidePanel = create<SidePanelState>((set, get) => {
 	};
 	return {
 		...read(),
+		...emptyPanel,
 		bindHost(next) {
 			host = next;
 			return () => {
 				if (host === next) host = undefined;
 			};
 		},
-		mainViews: [],
 		expandTab(sessionId, tab) {
 			const session = host?.activeSession();
 			if (!host || session?.sessionId !== sessionId) return;
@@ -117,8 +137,13 @@ export const useSidePanel = create<SidePanelState>((set, get) => {
 			const mainViews = popPage(get().mainViews, page);
 			// Workspace Back goes to chat even on narrow screens; only Dock reopens its panel.
 			const show = restore || (page.sessionId !== undefined && page.overlay && !get().open);
-			set({ mainViews, ...(show ? { open: true, tab: page.tab } : {}) });
-			if (show) write(get());
+			set({ mainViews });
+			if (show) {
+				const key = page.tab === "files" ? useFileWorkspace.getState().byCwd[session.cwd]?.active : undefined;
+				const dock = get().tabs.find((tab) => tab.slot === page.tab && tab.fileKey === key && !tab.changes);
+				if (dock) get().selectTab(dock);
+				else get().show(page.tab);
+			}
 			return true;
 		},
 		returnToChat(sessionId, cwd) {
@@ -137,7 +162,49 @@ export const useSidePanel = create<SidePanelState>((set, get) => {
 		},
 		setOpen: (open) => update({ open }),
 		toggle: () => update({ open: !get().open }),
-		show: (tab) => update({ open: true, tab }),
+		show(tab) {
+			if (tab === "terminal") return update({ open: true });
+			get().selectTab({ key: tab, slot: tab });
+		},
+		selectTab(page) {
+			const { tabs, detached } = get();
+			const index = tabs.findIndex((entry) => entry.key === page.key);
+			set({
+				open: true,
+				tab: page.slot,
+				selected: page.key,
+				tabs:
+					index < 0
+						? [...tabs, page]
+						: page.changes && page !== tabs[index]
+							? tabs.map((entry, i) => (i === index ? page : entry))
+							: tabs,
+				detached: detached.filter((entry) => entry.key !== page.key),
+			});
+		},
+		closeTab(key, terminate) {
+			const { tabs, selected, detached } = get();
+			const index = tabs.findIndex((entry) => entry.key === key);
+			const page = tabs[index];
+			if (!page) return;
+			const terminal = page.terminal?.getState();
+			if (terminal?.missing) page.terminal?.forget();
+			const remaining = tabs.filter((entry) => entry.key !== key);
+			const next = remaining[index] ?? remaining[index - 1];
+			set({
+				tabs: remaining,
+				...(terminal && !terminate && !terminal.error && !terminal.missing ? { detached: [...detached, page] } : {}),
+				...(selected === key ? { selected: next?.key, tab: next?.slot ?? "files" } : {}),
+			});
+		},
+		moveTab(key, before) {
+			const tabs = [...get().tabs];
+			const from = tabs.findIndex((entry) => entry.key === key);
+			const to = tabs.findIndex((entry) => entry.key === before);
+			if (from < 0 || to < 0 || from === to) return;
+			tabs.splice(to, 0, ...tabs.splice(from, 1));
+			set({ tabs });
+		},
 		setWidth: (width) => update({ width }),
 	};
 });

@@ -18,9 +18,10 @@ export function CopyButton({ text, className }: { text: string; className?: stri
 	return (
 		<Button
 			variant="ghost"
-			size="icon-xs"
+			size="icon-sm"
 			className={cn("text-muted-foreground", className)}
 			title={t("common.copy")}
+			aria-label={t("common.copy")}
 			disabled={!text}
 			onClick={() => {
 				navigator.clipboard.writeText(text).then(
@@ -51,9 +52,10 @@ export function IconAction({
 	return (
 		<Button
 			variant="ghost"
-			size="icon-xs"
+			size="icon-sm"
 			className="text-muted-foreground"
 			title={title}
+			aria-label={title}
 			disabled={disabled}
 			onClick={onClick}
 		>

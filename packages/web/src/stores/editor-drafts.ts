@@ -8,7 +8,7 @@ import { moveComments } from "@/stores/review-comments";
 
 /**
  * Edit buffers of the side panel's files tab (decisions D42, docs/editor.md). In memory only: a buffer
- * outlives its tab's view (switching tabs, sessions or cwds) but not the page. Keyed by environment, cwd
+ * outlives its tab's view (switching tabs, sessions or cwds) but not the page. Keyed by gateway, session, cwd
  * and the absolute path fs.readFile resolved, so tabs of the same file share one buffer.
  *
  * The CodeMirror states (doc, undo history, selection) live in a plain map beside the store: they change
@@ -60,7 +60,8 @@ export function setScrollTop(key: string, scrollTop: number): void {
 }
 
 function environmentPrefix(id: string | undefined): string {
-	return `${JSON.stringify(id ?? null)}\0`;
+	const { gatewayUrl, activeSessionId } = useApp.getState();
+	return `${JSON.stringify([gatewayUrl, id, activeSessionId])}\0`;
 }
 
 export function draftPrefix(cwd: string): string {

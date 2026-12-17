@@ -170,7 +170,7 @@ export function CallIcon({
 		case "pending":
 			return <CircleDashed className={cn(base, "text-muted-foreground")} />;
 		case "running":
-			return <Loader2 className={cn(base, "animate-spin text-muted-foreground")} />;
+			return <Loader2 className={cn(base, "motion-safe:animate-spin text-muted-foreground")} />;
 		case "error":
 			return <TriangleAlert className={cn(base, "text-destructive")} />;
 		case "blocked":

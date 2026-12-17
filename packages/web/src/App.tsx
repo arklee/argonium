@@ -39,6 +39,7 @@ import { useExtensionClientSlots } from "@/slots/extension-clients";
 import { useGlobalExtensionsSync } from "@/slots/hooks";
 import { useActiveSession, useApp } from "@/stores/app";
 import { useActiveConnection, useDesktop } from "@/stores/desktop";
+import { useSidebar } from "@/stores/sidebar";
 import { useUsers } from "@/stores/users";
 
 export function App() {
@@ -90,6 +91,7 @@ function AppCrashFallback({ error }: { error: Error }) {
 }
 
 function Shell() {
+	const drawer = useSidebar((s) => s.narrow && !s.collapsed);
 	const needsSetup = useUsers((state) => state.users.some((user) => user.current && user.owner && user.needsSetup));
 	// A pairing link wins over a stored connection: it means "connect this device to that gateway".
 	const [pairing, setPairing] = useState<PendingPairing | undefined>(() => takePendingPairing());
@@ -179,7 +181,7 @@ function Shell() {
 				</>
 			)}
 			<Sidebar />
-			<main className="window-workspace flex min-w-0 flex-1 flex-col">
+			<main inert={drawer} className="window-workspace flex min-w-0 flex-1 flex-col">
 				<div className="window-offline-banner">
 					<StatusBanner />
 				</div>

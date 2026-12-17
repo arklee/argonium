@@ -5,12 +5,11 @@ import type { Row, RowKind } from "@/lib/transcript/types";
  * neighbors get the larger of the two, like collapsing margins. Process rows sit tight; replies breathe.
  */
 const ABOVE: Record<RowKind, number> = {
-	user: 28,
+	user: 36,
 	notice: 24,
-	turnHeader: 16,
-	group: 4,
+	group: 12,
 	turnNotice: 4,
-	reply: 12,
+	reply: 16,
 	pinned: 8,
 	footer: 4,
 	status: 8,
@@ -19,10 +18,9 @@ const ABOVE: Record<RowKind, number> = {
 const BELOW: Record<RowKind, number> = {
 	user: 0,
 	notice: 0,
-	turnHeader: 8,
-	group: 4,
+	group: 12,
 	turnNotice: 4,
-	reply: 12,
+	reply: 16,
 	pinned: 8,
 	footer: 0,
 	status: 0,
@@ -30,6 +28,6 @@ const BELOW: Record<RowKind, number> = {
 
 /** Top padding of a row in px; the first row clears the window's top edge. */
 export function rowGap(row: Row, previous: Row | undefined): number {
-	if (!previous) return 40;
+	if (!previous) return 28;
 	return Math.max(BELOW[previous.kind], ABOVE[row.kind]);
 }

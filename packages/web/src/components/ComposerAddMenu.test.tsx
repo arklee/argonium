@@ -10,6 +10,7 @@ type Row = { label: string; checked?: boolean; disabled?: boolean; onSelect?: ()
 
 const captured = vi.hoisted(() => ({
 	selects: [] as Row[],
+	sessionStates: {} as Record<string, SessionState>,
 	slotRows: [] as Array<{ id: string; component: (props: { session: unknown }) => ReactNode }>,
 	connection: { status: "connected", capabilities: ["sessions.skills"] },
 }));
@@ -19,8 +20,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/stores/app", () => ({
-	useApp: (selector: (state: { connection: typeof captured.connection }) => unknown) =>
-		selector({ connection: captured.connection }),
+	useApp: (selector: (state: Pick<typeof captured, "connection" | "sessionStates">) => unknown) => selector(captured),
 	getClient: () => ({ request: vi.fn().mockResolvedValue(null) }),
 }));
 
@@ -76,6 +76,7 @@ function makeSkill(name: string, enabled: boolean, description = ""): SessionSki
 }
 
 function render(session: SessionState, onInsertCommand = vi.fn(), onAttachFiles = vi.fn()) {
+	captured.sessionStates = { [session.sessionId]: session };
 	const html = renderToStaticMarkup(
 		<ComposerAddMenu
 			session={session}

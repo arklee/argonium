@@ -1,5 +1,7 @@
 # 执行层设计：命令与后台进程、沙箱、codemode（草案，2026-12-16）
 
+> **历史草案**。下方保留了两个时期的进度，部分“不变量”仍是目标。进程条和可选 codemode 已接通。现行规则见[网关与执行](gateway.md)，差异见[资料沿革](sources.md#四篇旧稿还可以用来查什么)。
+
 三者一起设计。依据：Argon 的决策文档与代码（D15、D34、D48、D62、sandbox-v2-review）、本机的 Codex 源码
 （`~/Code/codex`，2026-12-09）、DeepSeek Harness 源码与文档（`~/Code/deepseek-harness`，v0.3.0-rc）、
 Pi Durable 1.10.0 的接口。

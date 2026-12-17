@@ -320,6 +320,86 @@ async function main() {
 	again.client.close();
 	phone.client.close();
 
+	// A parked tool gives the two clients a deterministic delivery boundary.
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+	const input = new Mirror("steering");
+	await input.create(home);
+	const inputId = input.state.sessionId;
+	const submit = (text: string, clientMessageId: string, image = false) =>
+		input.client.request("sessions.prompt", {
+			sessionId: inputId,
+			clientMessageId,
+			text,
+			streamingBehavior: "steer",
+			...(image ? { images: [{ mimeType: "image/png", data: png }] } : {}),
+		});
+	const pending = async (text: string, id: string, image = false) => {
+		await submit(text, id, image);
+		await input.until("pending input", () => input.state.queue.steering.includes(text));
+		const queue = input.state.queue.pending!;
+		return { sessionId: inputId, submissionId: queue.ids.at(-1)!, runId: queue.runId };
+	};
+	await input.prompt("!echo first", "park");
+	await input.until("parked", () => input.state.pendingInteractions.length === 1);
+	const natural = await pending("自然送达", "steer");
+	await input.respond("allow");
+	await input.until("post-tools delivery", () => input.idle() && input.count("user") === 2);
+	check("工具后插话只送达一次，移出待发列表", !input.state.queue.pending && input.lastAnswer().includes("自然送达"));
+	await input.prompt("!echo second", "park2");
+	await input.until("parked again", () => input.state.pendingInteractions.length === 1);
+	const stale = await input.client.request("sessions.sendPending", natural);
+	check("迟到的停止并发送不打断下一轮", stale.status === "stale" && !input.idle());
+	const queued = await pending("现在就发", "selected", true);
+	const pendingImage = !!input.state.queue.pending?.hasImages;
+	const clicks = await Promise.all([
+		input.client.request("sessions.sendPending", queued),
+		a.client.request("sessions.sendPending", queued),
+	]);
+	await input.until("interrupt and deliver", () => input.idle() && input.count("user") === 4);
+	await submit("现在就发", "selected", true);
+	const sentItem = input.state.items.filter((item) => item.kind === "user").at(-1)!;
+	const sentImages = await input.client.request("sessions.getImages", { sessionId: inputId, itemId: sentItem.id });
+	check(
+		"停止并发送保留原附件及作者",
+		pendingImage &&
+			sentItem.kind === "user" &&
+			!!sentItem.author &&
+			sentItem.imageCount === 1 &&
+			sentImages.images[0]?.data === png,
+	);
+
+	check(
+		"双端同时停止并发送沿用原消息，重试不重复执行",
+		clicks.filter((r) => r.status === "sent").length === 1 &&
+			input.lastAnswer().includes("现在就发") &&
+			!input.state.queue.pending &&
+			input.count("user") === 4 &&
+			input.state.pendingInteractions.length === 0,
+		JSON.stringify(clicks),
+	);
+	await input.prompt("!echo stopped", "park3");
+	await input.until("park before ordinary stop", () => input.state.pendingInteractions.length === 1);
+	const original = await pending("普通停止后保留", "keep");
+	const selected = await pending("选中另一条", "keep2");
+	await input.client.request("sessions.abort", { sessionId: inputId });
+	await input.until(
+		"ordinary stop keeps both",
+		() => input.state.status === "idle" && input.state.queue.pending?.runId === null,
+	);
+	const lostRace = await input.client.request("sessions.sendPending", original);
+	const idleSend = await input.client.request("sessions.sendPending", { ...selected, runId: null });
+	await input.until("pending siblings delivered", () => input.idle() && input.count("user") === 7);
+	check(
+		"普通停止保留插话，按身份发送其中一条不丢失或重复其他消息",
+		lostRace.status === "stale" &&
+			idleSend.status === "sent" &&
+			!input.state.queue.pending &&
+			["普通停止后保留", "选中另一条"].every(
+				(text) => input.state.items.filter((item) => item.kind === "user" && item.text === text).length === 1,
+			),
+	);
+	input.client.close();
+
 	// ---- settings, permission modes, session controls, sign-in, workspace ------------------------------------------
 	const f = new Mirror("F");
 	const g = new Mirror("G");
@@ -386,7 +466,6 @@ async function main() {
 	await req("settings.update", { argon: { permissions: { defaultMode: "workspace-write", rules: [] } } });
 	other.client.close();
 
-	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 	await req("sessions.prompt", {
 		sessionId: sid,
 		clientMessageId: "f-5",

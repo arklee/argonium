@@ -188,7 +188,7 @@ export interface ComposerEditorChange extends SerializedComposerDoc {
 export interface ComposerEditorHandle {
 	focus: () => void;
 	isFocused: () => boolean;
-	insertText: (text: string, opts?: { spacer?: boolean; latinSpacing?: boolean }) => void;
+	insertText: (text: string, opts?: { spacer?: boolean; latinSpacing?: boolean; focus?: boolean }) => void;
 	applyCompletion: (expectedText: string, edit: ComposerEdit) => void;
 	insertFile: (file: FileAttachment) => void;
 	replaceContent: (text: string, pastes?: readonly Paste[], files?: readonly FileAttachment[]) => void;
@@ -380,7 +380,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
 					userEvent: "input",
 					scrollIntoView: true,
 				});
-				view.focus();
+				if (opts?.focus !== false) view.focus();
 			},
 			applyCompletion: (expectedText, edit) => {
 				const view = viewRef.current;

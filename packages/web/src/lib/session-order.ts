@@ -111,3 +111,47 @@ export function sessionPage(sessions: SessionSummary[], limit: number, activeSes
 export function visibleProjects(groups: ProjectGroup[]) {
 	return groups.filter((group) => !group.hidden);
 }
+
+export const statusOrder = ["needsInput", "running", "waiting", "failed", "completed", "stopped", "idle"] as const;
+export type SessionBucket = (typeof statusOrder)[number];
+
+/** Only actual questions/approvals demand a response. A queued correction alone never does. */
+export function sessionBucket(session: SessionSummary): SessionBucket {
+	if (session.awaitingInput) return "needsInput";
+	if (session.waiting) return "waiting";
+	if (session.running) return "running";
+	if (session.stopped) return "stopped";
+	if (session.lastRunOutcome === "error") return "failed";
+	return session.lastRunOutcome === "completed" ? "completed" : "idle";
+}
+
+/** Reuse the filtered project and pin lists. Status never changes project membership. */
+export function groupByStatus(groups: ProjectGroup[], pinned: SessionSummary[]) {
+	const buckets = new Map<SessionBucket, SessionSummary[]>();
+	for (const item of [...pinned, ...groups.flatMap((group) => group.sessions)]) {
+		const id = sessionBucket(item);
+		const entries = buckets.get(id) ?? [];
+		entries.push(item);
+		buckets.set(id, entries);
+	}
+	return statusOrder.flatMap((id) => {
+		const sessions = buckets.get(id);
+		return sessions ? [{ id, sessions: sessions.sort(compareSessions) }] : [];
+	});
+}
+
+/** Never inject a folder level when no project has a label. */
+export function projectSections(groups: ProjectGroup[], labels: ReadonlyMap<string, string>) {
+	const sections = new Map<string, ProjectGroup[]>();
+	for (const group of groups) {
+		const label = labels.get(group.cwd) ?? "";
+		const rows = sections.get(label) ?? [];
+		rows.push(group);
+		sections.set(label, rows);
+	}
+	return [...sections]
+		.sort(([a], [b]) => Number(!!a) - Number(!!b))
+		.flatMap(([label, projects]) =>
+			projects.map((group, index) => ({ heading: index === 0 ? label : undefined, group })),
+		);
+}

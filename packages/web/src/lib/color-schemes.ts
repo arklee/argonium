@@ -242,7 +242,7 @@ const BUILTIN_SCHEME_DEFS: readonly BuiltinSchemeDef[] = [
 		name: "Default",
 		polarity: "light",
 		shikiTheme: "github-light",
-		preview: ["#ffffff", "#f5f5f5", "#171717", "#171717"],
+		preview: ["#fffefa", "#f4f4ef", "#126f62", "#222923"],
 		terminal: {
 			background: "#ffffff",
 			foreground: "#171717",
@@ -420,7 +420,7 @@ const BUILTIN_SCHEME_DEFS: readonly BuiltinSchemeDef[] = [
 		name: "Default",
 		polarity: "dark",
 		shikiTheme: "github-dark",
-		preview: ["#171717", "#1f1f1f", "#e5e5e5", "#ececec"],
+		preview: ["#181b1a", "#121514", "#76cdb6", "#e4e9e5"],
 		terminal: {
 			background: "#171717",
 			foreground: "#ececec",

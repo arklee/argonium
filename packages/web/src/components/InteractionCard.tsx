@@ -100,7 +100,7 @@ export function InteractionCard({
 						{sessionGrantLabel ?? t("approval.allowSession", { tool: toolName })}
 					</Button>
 				)}
-				<Button size="sm" onClick={() => onRespond({ decision: "allow" })} autoFocus>
+				<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
 					{t("approval.allow")}
 				</Button>
 			</div>
@@ -196,7 +196,7 @@ export function InteractionCard({
 						<Button variant="outline" size="sm" onClick={() => onRespond({ decision: "allow_session" })}>
 							{t("approval.allowHostSession")}
 						</Button>
-						<Button size="sm" onClick={() => onRespond({ decision: "allow" })} autoFocus>
+						<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
 							{t("approval.allow")}
 						</Button>
 					</div>
@@ -211,7 +211,7 @@ export function InteractionCard({
 					<Button variant="ghost" size="sm" onClick={() => onRespond({ confirmed: false })}>
 						{t("common.no")}
 					</Button>
-					<Button size="sm" onClick={() => onRespond({ confirmed: true })} autoFocus>
+					<Button size="sm" onClick={() => onRespond({ confirmed: true })}>
 						{t("common.yes")}
 					</Button>
 				</>,
@@ -254,7 +254,7 @@ export function InteractionCard({
 					<Button variant="outline" size="sm" disabled={!text.trim()} onClick={() => onRespond({ value: text.trim() })}>
 						{t("approval.submitUrl")}
 					</Button>
-					<Button size="sm" asChild autoFocus>
+					<Button size="sm" asChild>
 						<a href={interaction.url} target="_blank" rel="noopener noreferrer">
 							<ExternalLink />
 							{t("common.openSignIn")}
@@ -271,7 +271,6 @@ export function InteractionCard({
 					onChange={(e) => setText(e.target.value)}
 					placeholder={interaction.kind === "input" ? interaction.placeholder : undefined}
 					className="min-h-20 font-mono text-sm"
-					autoFocus
 				/>,
 				<>
 					<Button variant="ghost" size="sm" onClick={() => onRespond({ cancelled: true })}>

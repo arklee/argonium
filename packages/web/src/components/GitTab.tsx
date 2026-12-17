@@ -58,7 +58,7 @@ import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useDesktop } from "@/stores/desktop";
 import { useGitWorkspace } from "@/stores/git-workspace";
-import { useSidePanel } from "@/stores/side-panel";
+import { useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
 
 const LOG_PAGE = 20;
 const EMPTY_COLLAPSED: string[] = [];
@@ -195,6 +195,9 @@ interface Selection {
 
 type Select = (items: DiffTarget[], index: number) => void;
 
+// A diff belongs to the particular Git tab, even when a second session uses the same repository.
+const selectedDiff = new WeakMap<WorkspaceTab, Selection>();
+
 /**
  * The Git tab of the side panel (decisions D26, docs/git.md P1): read-only status, diffs and recent
  * commits of the repositories at and below the session cwd. Like VS Code, the list stays compact and a
@@ -244,8 +247,9 @@ function GitPanel({ cwd }: { cwd: string }) {
 	const [repos, setRepos] = useState<Load<{ repositories: GitRepositoryRef[]; truncated?: boolean }>>({
 		status: "loading",
 	});
-	const [selection, setSelection] = useState<Selection>();
-	const [lastKey, setLastKey] = useState<string>();
+	const tab = useSidePanel((s) => s.tabs.find((item) => item.slot === "git"));
+	const [selection, setSelection] = useState<Selection | undefined>(() => tab && selectedDiff.get(tab));
+	const [lastKey, setLastKey] = useState<string | undefined>(() => selection?.items[selection.index]?.key);
 	// Once the user asks to scan subdirectories, rescans and refreshes keep doing so for this cwd.
 	const [subdirsFor, setSubdirsFor] = useState<string>();
 	const scanSubdirs = subdirsFor === cwd;
@@ -272,10 +276,15 @@ function GitPanel({ cwd }: { cwd: string }) {
 		return () => document.removeEventListener("visibilitychange", resume);
 	}, [panelOpen, scan, fileHistory]);
 
-	const select = useCallback<Select>((items, index) => {
-		setSelection({ items, index });
-		setLastKey(items[index]?.key);
-	}, []);
+	const select = useCallback<Select>(
+		(items, index) => {
+			const current = { items, index };
+			if (tab) selectedDiff.set(tab, current);
+			setSelection(current);
+			setLastKey(items[index]?.key);
+		},
+		[tab],
+	);
 
 	const list = repos.status === "error" ? undefined : repos.value;
 	const single = list?.repositories.length === 1;
@@ -318,7 +327,10 @@ function GitPanel({ cwd }: { cwd: string }) {
 					index={selection.index}
 					total={selection.items.length}
 					onMove={(index) => select(selection.items, index)}
-					onBack={() => setSelection(undefined)}
+					onBack={() => {
+						if (tab) selectedDiff.delete(tab);
+						setSelection(undefined);
+					}}
 				/>
 			)}
 			<div className={cn("flex min-h-0 flex-1 flex-col", current && "hidden")}>

@@ -1,10 +1,4 @@
-/**
- * Open/closed choices of single items in the transcript (a tool call, a thought), by session and item key.
- * Kept outside the components so a row that the virtual list unmounts and mounts again keeps them, and so
- * a memoized group need not re-render for a click inside it. Every item starts closed; only the user
- * opens it (docs/transcript-redesign.md).
- */
-
+/** A virtual row can unmount at any time. Store both explicit choices independently of the display default. */
 import { useCallback, useSyncExternalStore } from "react";
 import { useTranscriptSessionId } from "./session-context";
 
@@ -20,8 +14,8 @@ function subscribe(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
-export function isItemOpen(sessionId: string | undefined, key: string): boolean {
-	return choices.get(sessionId ?? "")?.get(key) ?? false;
+export function isItemOpen(sessionId: string | undefined, key: string, initial = false): boolean {
+	return choices.get(sessionId ?? "")?.get(key) ?? initial;
 }
 
 export function setItemOpen(sessionId: string | undefined, key: string, open: boolean): void {
@@ -31,27 +25,28 @@ export function setItemOpen(sessionId: string | undefined, key: string, open: bo
 		map = new Map();
 		choices.set(id, map);
 	}
-	if (open) map.set(key, true);
-	else map.delete(key);
+	map.set(key, open);
 	emit();
 }
 
-/** Forgets the choices for these keys (closing a turn resets what was opened inside it). */
-export function resetItems(sessionId: string | undefined, keys: Iterable<string>): void {
-	const map = choices.get(sessionId ?? "");
-	if (!map) return;
-	let changed = false;
-	for (const key of keys) changed = map.delete(key) || changed;
-	if (changed) emit();
+/** Changing display level applies immediately, leaving thoughts and file summaries alone. */
+export function resetToolChoices() {
+	for (const items of choices.values())
+		for (const key of items.keys()) if (key.startsWith("call:") || key.startsWith("group:")) items.delete(key);
+	emit();
+}
+export function clearDisclosures(id?: string) {
+	if (id === undefined) choices.clear();
+	else choices.delete(id);
 }
 
 /** An item's open state in the current transcript, and a setter. */
-export function useItemOpen(key: string): [boolean, (open: boolean) => void] {
+export function useItemOpen(key: string, initial = false): [boolean, (open: boolean) => void] {
 	const sessionId = useTranscriptSessionId();
 	const open = useSyncExternalStore(
 		subscribe,
-		() => isItemOpen(sessionId, key),
-		() => false,
+		() => isItemOpen(sessionId, key, initial),
+		() => initial,
 	);
 	const set = useCallback((next: boolean) => setItemOpen(sessionId, key, next), [sessionId, key]);
 	return [open, set];

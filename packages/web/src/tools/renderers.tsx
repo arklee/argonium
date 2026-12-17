@@ -73,7 +73,7 @@ function Output({
 		<>
 			{tool.output &&
 				!(hideWhenDone && status === "done") &&
-				((path || language) && !isError ? (
+				((path || language) && !isError && status === "done" && tool.output.length <= 50000 ? (
 					<HighlightedCode code={tool.output} path={path} language={language} className={outputBlock} />
 				) : (
 					<pre className={cn(outputBlock, isError && "text-destructive")}>{tool.output}</pre>
@@ -169,10 +169,10 @@ registerKindRenderer("shell", {
 	// No inline live tail: it appeared and vanished with every command. The output shows once opened.
 	Body: ({ view }) => {
 		const command = (view.display as DisplayOf<"shell">).command;
-		const showCommand = command.includes("\n") || command.length > 80 || !view.tool?.output;
+
 		return (
 			<>
-				{showCommand && command && <ShellCommand command={command} />}
+				{command && <ShellCommand command={command} />}
 				<Output view={view} />
 			</>
 		);

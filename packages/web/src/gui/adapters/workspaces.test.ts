@@ -20,7 +20,7 @@ import { fileWorkspace, useFileWorkspace } from "@/stores/file-workspace";
 import { useGitWorkspace } from "@/stores/git-workspace";
 import { addComment, useReviewComments } from "@/stores/review-comments";
 import { useSidePanel } from "@/stores/side-panel";
-import { useTerminalWorkspace } from "@/stores/terminal-workspace";
+import { terminalLaunch } from "@/stores/terminal-workspace";
 import { moveWorkspacePath, removeWorkspacePath, watchWorkspaces } from "./workspaces";
 
 const cwd = "/repo";
@@ -55,11 +55,11 @@ afterEach(() => {
 	useSidePanel.setState(useSidePanel.getInitialState(), true);
 	useFileWorkspace.setState(useFileWorkspace.getInitialState(), true);
 	useGitWorkspace.setState(useGitWorkspace.getInitialState(), true);
-	useTerminalWorkspace.setState(useTerminalWorkspace.getInitialState(), true);
+
 	useReviewComments.setState(useReviewComments.getInitialState(), true);
 });
 
-it("isolates identical paths, comments and pending edits by environment, not connection or session", async () => {
+it("isolates identical paths, comments and pending edits by environment across connection changes", async () => {
 	const a = edit("first");
 	patchDraft(a, { conflict: { text: "disk" } });
 	setScrollTop(a, 80);
@@ -97,11 +97,17 @@ it("isolates identical paths, comments and pending edits by environment, not con
 
 it("isolates feature state by environment, restores it after reconnect, and follows moves and deletions", () => {
 	const git = () => useGitWorkspace.getState().byCwd[cwd];
-	const terminal = () => useTerminalWorkspace.getState().byCwd[cwd]?.terminal;
+	const terminal = () => useSidePanel.getState().tabs[0]?.terminal?.getState().terminalId;
+	const start = (id: string) => {
+		const launch = terminalLaunch(1);
+		launch.ready(id, "zsh");
+		useSidePanel.getState().selectTab({ key: id, slot: "terminal", terminal: launch });
+	};
+	start("local");
 	const shell = useSidePanel.getState();
 	const draft = edit("first");
 	useFileWorkspace.getState().setExpanded(cwd, cwd, true);
-	useTerminalWorkspace.getState().setActiveTerminal(cwd, "local");
+
 	useGitWorkspace.getState().setGitCollapsed(cwd, cwd, true);
 	useGitWorkspace.getState().openFileHistory(cwd, path, { repoRoot: cwd, repoPath: "file.md" });
 	expect(useSidePanel.getState()).toBe(shell);
@@ -109,7 +115,7 @@ it("isolates feature state by environment, restores it after reconnect, and foll
 	expect(panel().expanded).toEqual([]);
 	expect(git()).toBeUndefined();
 	expect(terminal()).toBeUndefined();
-	useTerminalWorkspace.getState().setActiveTerminal(cwd, "remote");
+	start("remote");
 	useGitWorkspace.getState().openFileHistory(cwd, path);
 	useFileWorkspace.getState().openFile(cwd, { target: "other" });
 	connect("a");
@@ -188,4 +194,31 @@ it("moves a draft before pruning and retains it until the last alias closes, wit
 	removeWorkspacePath(cwd, moved);
 	expect(getEditorState(after)).toBeUndefined();
 	expect(hasUnsavedDrafts()).toBe(false);
+});
+
+it("keeps tabs, visibility, scroll and unsaved buffers local to each session in the same directory", () => {
+	const active = (id: string) => app.useApp.setState({ activeSessionId: id });
+	active("s1");
+	const first = edit("draft A");
+	setScrollTop(first, 81);
+	const panelA = useSidePanel.getState();
+	panelA.selectTab({ key: "file-a", slot: "files", fileKey: panel().files[0]!.key });
+	panelA.show("git");
+	panelA.moveTab("git", "file-a");
+	panelA.setOpen(false);
+	const before = useSidePanel.getState().tabs;
+	active("s2");
+	expect(useSidePanel.getState()).toMatchObject({ open: false, selected: undefined, tabs: [] });
+	expect(panel().files).toHaveLength(0);
+	const second = edit("draft B");
+	expect(second).not.toBe(first);
+	expect(getScrollTop(second)).toBeUndefined();
+	useSidePanel.getState().show("tree");
+	active("s1");
+	expect(useSidePanel.getState()).toMatchObject({ open: false, selected: "git", tabs: before });
+	expect(getScrollTop(draftKey(cwd, path))).toBe(81);
+	expect(getEditorState(draftKey(cwd, path))?.doc.toString()).toBe("draft A");
+	active("s2");
+	expect(useSidePanel.getState()).toMatchObject({ open: true, selected: "tree", tabs: [{ key: "tree" }] });
+	expect(getEditorState(draftKey(cwd, path))?.doc.toString()).toBe("draft B");
 });

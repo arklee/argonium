@@ -163,3 +163,16 @@ describe("resolveFileLinkPaths", () => {
 		expect(resolveFileLinkPaths("file:///Users/me/repo/a%20b.ts", "/Users/me/repo").relativePath).toBe("a b.ts");
 	});
 });
+
+it.each([
+	"%ZZ",
+	"javascript%3Aalert(1)",
+	"https%3A%2F%2Fexample.org",
+	"%2F%2Fevil",
+	"%5C%5Cserver%5Cpath",
+	"%00hidden",
+	"file%3A%2F%2Fevil%2Fshare",
+	"%2500hidden",
+])("rejects unsafe or malformed file-link wrappers %s", (payload) => {
+	expect(fileLinkTarget(`https://argon-file.invalid/?target=${payload}`)).toBeUndefined();
+});

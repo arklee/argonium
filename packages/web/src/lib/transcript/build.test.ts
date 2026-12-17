@@ -10,8 +10,8 @@ import {
 	turnDiffFor,
 } from "./build";
 import { clearTranscriptCache, transcriptCache } from "./cache";
-import type { TurnFoldMode } from "./fold-mode";
-import { projectRows, transcriptRows } from "./rows";
+
+import { projectRows } from "./rows";
 import type { AssistantItem, CallRef, NoticeItem, Tools, Turn } from "./types";
 
 describe("incremental projection", () => {
@@ -28,25 +28,19 @@ describe("incremental projection", () => {
 	function scenario() {
 		let prev: ReturnType<typeof projectSegments> | undefined;
 		let rows: ReturnType<typeof projectRows> | undefined;
-		const choices = { turns: new Map<string, boolean>(), groups: new Map<string, boolean>() };
+
 		const isPinned = (call: CallRef) => call.name === "pin";
-		function frame(
-			items: Parameters<typeof buildSegments>[0],
-			running = false,
-			tools: Tools = {},
-			version = 0,
-			mode: TurnFoldMode = "nextMessage",
-		) {
+		function frame(items: Parameters<typeof buildSegments>[0], running = false, tools: Tools = {}) {
 			const options = { running, isPinned };
 			const full = buildSegments(items, tools, options);
 			prev = projectSegments(items, tools, options, prev);
 			expect(prev.segments).toEqual(full);
 			const live = running ? { status: { type: "working" as const }, startedAt: 10 } : undefined;
-			rows = projectRows(prev.segments, choices, version, mode, rows, live);
-			expect(rows.rows).toEqual(transcriptRows(full, choices, live, mode));
+			rows = projectRows(prev.segments, rows, live);
+			expect(rows.rows).toEqual(projectRows(full, undefined, live).rows);
 			return { segments: prev.segments, rows: rows.rows };
 		}
-		return { choices, frame };
+		return { frame };
 	}
 	it("refolds polls in later turns once their command reports a process", () => {
 		const { frame } = scenario();
@@ -65,9 +59,9 @@ describe("incremental projection", () => {
 		frame(items, false, { ...tools, cmd: { ...tools.cmd!, process } });
 	});
 	it.each(["aborted", "error", "stop"] as const)(
-		"reuses history through streaming, D55, %s, folding and branch replacement",
+		"reuses history through streaming, D55, %s, and branch replacement",
 		(stopReason) => {
-			const { choices, frame } = scenario();
+			const { frame } = scenario();
 			const history = [user("u"), assistant("a", [thought("why"), text("answer")], { stopReason: "stop" })];
 			frame(history);
 			const resumed = [...history, result(false)];
@@ -83,11 +77,8 @@ describe("incremental projection", () => {
 			expect(after.rows[1]).toBe(before.rows[1]);
 			expect(after.rows.find((r) => r.key === "reply-a:1")).toBeDefined();
 			frame(items);
-			choices.turns.set("a", true);
-			choices.groups.set("a:0", true);
-			frame(items, false, {}, 1);
-			frame(items, false, {}, 1, "never");
-			frame([user("branch"), ...items.slice(1)], false, {}, 1);
+
+			frame([user("branch"), ...items.slice(1)], false);
 			frame([]);
 		},
 	);
@@ -527,7 +518,7 @@ describe("buildSegments", () => {
 				"group",
 				"reply:true",
 			]);
-			expect(turn).toMatchObject({ settled: 5, settledMs: 40, workMs: 40, liveStartedAt: 100, status: "done" });
+			expect(turn).toMatchObject({ workMs: 40, liveStartedAt: 100, status: "done" });
 		});
 
 		it("settles only the stretches that ended while the last one runs", () => {
@@ -536,7 +527,7 @@ describe("buildSegments", () => {
 				true,
 			);
 			const turn = turnAt(segments, 1);
-			expect(turn).toMatchObject({ status: "running", settled: 2, settledMs: 10, liveStartedAt: 100 });
+			expect(turn).toMatchObject({ status: "running", liveStartedAt: 100 });
 			expect(turn?.entries.at(-1)).toMatchObject({ type: "group", group: { live: true } });
 		});
 
@@ -547,7 +538,7 @@ describe("buildSegments", () => {
 			);
 			const turn = turnAt(segments, 1);
 			expect(turn?.entries.map((e) => e.type)).toEqual(["group", "notice", "group"]);
-			expect(turn).toMatchObject({ settled: 0, liveStartedAt: 0 });
+			expect(turn).toMatchObject({ liveStartedAt: 0 });
 		});
 
 		it.each([
@@ -594,4 +585,56 @@ describe("buildSegments", () => {
 			expect(turnDiffFor(turn!, tools, { d1: first, d2: second })).toBe(diff);
 		});
 	});
+});
+
+it("keeps a script's own result without counting its container or repeated paths", () => {
+	const read = { kind: "file_read" as const, title: "read", path: "theme.ts" };
+	const script = { kind: "script" as const, title: "codemode", language: "js", source: "..." };
+	const tools: Tools = {
+		root: {
+			toolCallId: "root",
+			name: "codemode",
+			display: script,
+			status: "done",
+			args: { description: "检查颜色" },
+			output: "说明",
+		},
+		child: { toolCallId: "child", parentToolCallId: "root", name: "read", args: {}, display: read, status: "done" },
+		direct: { toolCallId: "direct", name: "read", args: {}, display: read, status: "done" },
+		bad: {
+			toolCallId: "bad",
+			name: "edit",
+			args: {},
+			display: { kind: "file_change", title: "edit", files: [{ path: "b" }] },
+			status: "error",
+		},
+	};
+	const turn = turnFrom(
+		[
+			assistant("a", [
+				call("root", "codemode"),
+				text("  "),
+				call("direct", "read"),
+				call("bad", "edit"),
+				text("下一步"),
+				call("another", "bash"),
+			]),
+		],
+		tools,
+	);
+	expect(turn.entries.map((e) => e.type)).toEqual(["group", "reply", "group"]);
+	const first = turn.entries[0]!;
+	if (first.type !== "group") throw Error("group");
+	expect(first.group.steps.map((s) => s.type)).toEqual(["call", "script", "call", "call"]);
+	expect(first.group.summary).toMatchObject({ counts: [{ category: "read", count: 1 }], failed: 1 });
+	expect(
+		summarizeCalls(
+			["a", "a", "b"].map((path) => ({
+				toolCallId: path,
+				name: "edit",
+				args: {},
+				display: { kind: "file_change", title: "edit", files: [{ path }] },
+			})),
+		),
+	).toEqual([{ category: "edit", count: 2 }]);
 });

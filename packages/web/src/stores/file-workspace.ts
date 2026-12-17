@@ -60,10 +60,17 @@ interface FileActions {
 }
 
 function fileKey(file: Pick<OpenFile, "cwd" | "target" | "literal">): string {
-	// Reuse plain paths across tree and chat, but never conflate an exact name with a possible
-	// display anchor, percent escape or trimmed path. Only the backend resolves the target.
-	const distinct = file.literal && /:\d+$|#L\d|%[\da-f]{2}|\s$/i.test(file.target);
-	return `${distinct ? "literal" : "link"}\0${file.cwd ?? ""}\0${file.target}`;
+	// Line anchors belong to the navigation request. Reuse simple tree/chat paths,
+	// but never reinterpret a literal filename or rewrite a target sent to the gateway.
+	const { target, cwd, literal } = file;
+	const anchor = /(?::\d+(?::\d+)?|#L\d+(?:[-–]L?\d+)?(?:C\d+)?)$/i;
+	const path = literal ? target : target.replace(anchor, "");
+	if (literal && (anchor.test(path) || /%[\da-f]{2}|\s$/i.test(path))) return `literal\0${path}`;
+	if (cwd?.startsWith("/") && !/^(?:~|file:)|[%\\]|\s$|(?:^|\/)\.\.(?:\/|$)/i.test(path)) {
+		const absolute = path.startsWith("/") ? path : `${cwd}/${path.replace(/^\.\//, "")}`;
+		return `path\0${absolute}`;
+	}
+	return `link\0${cwd ?? ""}\0${path}`;
 }
 
 export function fileWorkspace(state: { byCwd: Record<string, FileWorkspace> }, cwd: string): FileWorkspace {

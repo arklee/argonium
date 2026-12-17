@@ -1,0 +1,87 @@
+# Web 客户端
+
+[架构地图](README.md) · [协议与会话](sessions.md) · [前端计划](questions.md#前端计划) · [前端待决问题](questions.md#前端的组织单位是什么)
+
+## 两个入口
+
+| 入口                 | 运行路径                                                                                                                     | 能说明什么                                                                                                                                                           |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 默认客户端           | [index.html](../packages/web/index.html) → [main.tsx](../packages/web/src/main.tsx) → [App.tsx](../packages/web/src/App.tsx) | 浏览器和桌面共同使用，接真实网关。React 19、Vite、Tailwind 4、Radix、Zustand 等依赖见 [Web 清单](../packages/web/package.json)。                                     |
+| 当前工作树的静态原型 | `packages/web/prototype.html` → `packages/web/src/next/main.tsx` → 同目录的 `App.tsx`、`data.ts`                             | 可在 Vite 开发服务访问 `/prototype.html`。样例数据和组件内状态演示分组、按状态查看、详略三档、回答请求、按会话开标签和窄屏切换。没有接入会话镜像、真实审批或工作区。 |
+
+原型的 9 个文件在本次盘点时均未跟踪，单独检出基线提交不会得到它们。[tsconfig](../packages/web/tsconfig.json) 包含 `src`，所以文件存在时也参加类型检查。[Vite 配置](../packages/web/vite.config.ts) 没有指定第二个构建入口，本次构建只生成了一个 HTML 入口。对照[重构草稿](ui-redesign.md)时要分别看原型交互、生产路径和尚无实现的设想。
+
+## 体验第一阶段
+
+在[本机开发](../README.md#本机开发)启动的正式页面里，用同一目录的两个会话 A、B 试下面的操作。需要验证「停止并发送」时，Web 和网关都要使用本工作树版本。
+
+1. **运行中输入。** 在 A 等待工具完成时用回车或发送补充一句。消息还在输入框上方时可点「停止并发送」。等它被自然取走，按钮随之消失。[提交与去重](sessions.md#运行中插话)由网关控制。
+2. **查找会话。** 左侧默认按项目展开。点「按状态」跨项目查看，搜索和新建仍可用。右键项目选「项目分组」，可输入组名或留空移出。分组保存在当前浏览器，按网关、环境与用户区分。
+3. **看文件和差异。** Agent 写文件后，右栏保持原状。点正文里的本地文件链接打开文件，有行号时定位。点「已编辑」汇总看该轮记录到的工具差异，点其中的文件定位到对应差异。要看当前仓库连同旧改动，用「＋ → 工作区更改」。
+4. **切换工作区。** 右上角打开空面板，或点「＋」两次分别选「新建终端」。终端、文件和其他视图同排，可以切换、拖动、关闭。切到 B，再回 A，观察 A 的标签、未保存编辑和终端。关闭终端标签后可从「＋」重新打开。要结束进程，用终端工具栏的「终止终端」并确认。
+
+## 体验第二阶段
+
+打开默认页面，选择一个能运行工具的模型。正文、过程和输入框共用居中的阅读区域，项目列表、顶栏与工作区共用[明暗主题](../packages/web/src/index.css)。窄屏可从左上角打开会话列表。新会话的右栏默认收起。
+
+1. 让助手先检查两个文件，报告发现后再运行一条统计命令。若中间有可见回复，回复前后的调用会分别折叠。展开摘要查看各项结果，再点某项看参数、目录、输出或差异。失败数可以直接点开，审批仍单独显示。
+2. 用顶栏的「工具调用显示」切换简洁、常规、详细。或在[设置 → 对话 → 工具调用](../packages/web/src/components/settings/SettingsDialog.tsx)修改。[显示偏好](../packages/web/src/lib/transcript/tool-level.ts)按浏览器来源保存，切换时重置工具组和操作的临时展开选择。
+3. 同一设置区可切换是否让模型写说明，也可指定某个模型始终开启或关闭。它影响网关[下一次请求](sessions.md#工具说明怎样随请求生效)。用 `wc -l README.md` 试验，没写说明时仍能从命令得到标题。详情保留实际命令，便于核对。
+4. 流式输出时向上滚动或选中文字，阅读位置会停住。回到底部继续跟随。长回复和工具的测量方法见[第二阶段核验](sources.md#前端第二阶段)。
+
+## 窗口如何连上网关
+
+[Shell](../packages/web/src/App.tsx) 优先接收配对链接，再读[连接配置](../packages/web/src/lib/connection.ts)。未配置时显示连接页。有配置时，`useApp.connect` 创建 `WebSocketAgentClient`、`SessionMirror`、缓存管理和事件订阅。连接后刷新会话、项目、模型、用户等，按环境尝试打开上一次的会话。首次 owner 命名由 `AdminSetup` 提示，和 `Onboarding` 分开。
+
+[网关切换器](../packages/web/src/components/EnvironmentSwitcher.tsx) 用 URL 记住连接，直连可探测健康状态。切换通常整页重载。忘记本机记录与在服务端吊销设备是不同操作。连接令牌、URL 和已保存网关在浏览器 localStorage 的 `argon.token`、`argon.backendUrl`、`argon.gateways` 中，保留了旧前缀。
+
+桌面主进程从本机网关启动时把地址和令牌交给同一个页面。当前 [preload](../packages/desktop/src/preload.cjs) 提供主题、通知、网关模式和仅本机模式的目录选择、打开、定位、移入废纸篓等功能。[desktop store](../packages/web/src/stores/desktop.ts) 还检查 `window.argonDesktop.connections`，本壳没有提供这个桥。因而看到 SSH、WSL 对话框或 [DesktopBridge 类型](../packages/shared/src/desktop-bridge.ts) 不能推断这里会替用户在远端安装运行时。
+
+## 会话状态怎样进入组件
+
+1. **列表和正文分开更新。** [app store](../packages/web/src/stores/app.ts) 的 `sessions` 放摘要，`sessionStates` 放镜像发布的状态引用，`activeSessionId` 选中当前视图。[Sidebar](../packages/web/src/components/Sidebar.tsx) 能从摘要判断未打开会话是否等待输入。点开时使用 `attach` 或 `open`，新建时优先复用同一目标的空闲空会话。
+2. **镜像逐条，界面可以合并。** 对已有会话的运行中更新，`pendingStates` 按会话只保留最近一次，用动画帧或 100 毫秒计时器刷新。新建、移除和非运行状态走即时路径。[SessionMirror](../packages/shared/src/session-store.ts) 在此之前已经处理序号、补齐缺口并应用事件。
+3. **订阅到会话，显示到行。** `Shell` 订阅有没有活动会话，`ActiveChat` 订阅活动状态。[ChatView](../packages/web/src/components/ChatView.tsx) 组合顶栏、等待交互、输入框与侧栏。仅流式正文或工具变化时可以跳过外框更新，[SessionContent](../packages/web/src/components/conversation/SessionContent.tsx) 让正文和插槽独立取得最新会话。[users store](../packages/web/src/stores/users.ts) 的项目权限和子代理视图的 `session.readOnly` 是两个判断。
+4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。审批卡位于输入框上方的独立区域，未按草稿一律替换输入框。
+5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
+
+[状态视图](../packages/web/src/lib/session-order.ts)重用已过滤的项目和置顶列表。[会话摘要](../packages/gateway/src/sessions.ts)有待响应交互时优先归入「等你处理」。重试中或无运行但仍有待发输入时归入「等待中」。运行中仅有插话时仍算「运行中」。其余按停止、失败、完成和空闲区分。只有摘要、缺少可靠结束信息时显示空闲。后台命令另看进程条。
+
+### 正文、工具和差异
+
+[Transcript](../packages/web/src/components/Transcript.tsx) 使用一条显示路径。先由 [projectSegments](../packages/web/src/lib/transcript/build.ts) 分轮和分组，再由 [projectRows](../packages/web/src/lib/transcript/rows.ts) 为用户消息、正文、过程、通知和轮次尾部等分配稳定的行键。工具展开只改变组内内容。`virtua` 按视窗挂载行，[useReading](../packages/web/src/components/conversation/useReading.ts) 管理跟随和定位，[视图缓存](../packages/web/src/lib/transcript/cache.ts) 保存高度与阅读位置。
+
+- **正文。** 顺序追加时复用不变的轮次和行，工具更新可使相关轮次重算。回放替换历史时允许重建。[Markdown](../packages/web/src/components/Markdown.tsx) 保留 Streamdown 和安全链接处理。流式期间[按块切分](../packages/web/src/lib/transcript/stream-blocks.ts)保留以空行结束的稳定前缀，重新解析尾部。常见管线表格暂缓展示最后一行的残片，未闭合代码块先用纯文本，结束后完整解析。单个超长段落仍会产生解析成本。
+- **工具。** [网关投影](../packages/gateway/src/project.ts)提供工具语义与状态。[ProcessGroup](../packages/web/src/components/transcript/ProcessGroup.tsx) 展示连续调用的摘要与失败入口。[ToolCallCard](../packages/web/src/components/ToolCallCard.tsx) 展示单个操作和证据。[标题规则](../packages/web/src/lib/transcript/tool-title.ts)优先采用有效用途说明，审批时使用实际动作。脚本有子调用时按子调用计数，脚本自己的结果和错误仍可查。文件按路径去重，调用另计。内联媒体、子代理等仍可独立展示。
+
+- [进程条](../packages/web/src/components/ProcessBar.tsx)显示仍运行的后台命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)可以展示工具层的差异。当前网关投影没有生成完整的 `turnDiffs`，也未提供草稿中的整轮撤销操作。命令间接改写的文件要另查 Git 或磁盘。
+
+[文件导航](../packages/web/src/gui/adapters/file-navigation.ts)由用户点击或快捷键触发。普通文件按目标复用标签，差异按轮次复用。链接经过[分类与解码检查](../packages/web/src/lib/file-links.ts)，文件仍由网关解析读取。工具事件、后台通知、内容刷新和审批卡不触发开关、替换标签或自动聚焦。`session_requested` 仅提示，点击后才切会话。切换会话会使之前的[工作区操作句柄](../packages/web/src/gui/adapters/workspace-command.ts)失效。
+
+## 界面从哪里装配
+
+| 入口                                                                                                                                                                           | 实际装配                                                                                         | 容易误读之处                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [外壳](../packages/web/src/App.tsx)和[设置分区](../packages/web/src/components/settings/SettingsDialog.tsx)                                                                    | 直接渲染导航、对话、设置等，部分页面检查 `requires`                                              | 设置 ID `accounts` 已接到 `ProvidersSection`。旧 [AccountsSection](../packages/web/src/components/settings/AccountsSection.tsx) 仍被[插件页](../packages/web/src/components/settings/PluginsSection.tsx)导入，该页需要网关未声明的 `plugins`。 |
+| [registerBuiltinSlots](../packages/web/src/slots/builtin.tsx)                                                                                                                  | Web 注册文件、Git、终端、会话检查器侧栏入口，后面三项分别检查 `git`、`terminal`、`sessions.tree` | 文件编辑器可展开到工作区主视图，检查器可展开到会话主视图。使用插槽不代表实现已移到独立包。                                                                                                                                                     |
+| [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。goal、todo 需要 `ui.extensions`，本网关没有提供。                                                                                                                 |
+| [扩展客户端宿主](../packages/web/src/slots/extension-clients.tsx)                                                                                                              | 连接后同步内置定义。外部模块或 iframe 还有能力、来源和信任条件。                                 | 网关未声明 `ui.extensions.client` 或 `ui.extensions.global`。                                                                                                                                                                                  |
+
+## 同一目录的两个会话会共享什么
+
+假设同一窗口中，A、B 都在一个项目目录。A 打开文件并编辑，然后切换到 B。
+
+| 状态                         | 切换结果与来源                                                                                                                                                                                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 输入草稿、当前回复、折叠选择 | 已有内容的[输入草稿](../packages/web/src/lib/drafts.ts)按环境和会话路径存在 localStorage，空白会话退回按目标目录。回复归会话，折叠属于视图。                                                                                                         |
+| 右栏与主区域                 | [面板](../packages/web/src/stores/side-panel.ts)的开合、标签、顺序、选择和[主区域导航](../packages/web/src/gui/runtime/navigation.ts)随会话切换。宽度仍按浏览器保存。                                                                                |
+| 文件、Git 和评论             | [适配器](../packages/web/src/gui/adapters/workspaces.ts)按网关地址、环境、会话和目录切换状态。A 和 B 可有各自的编辑缓冲、光标、滚动位置、文件树展开项和[审阅评论](../packages/web/src/stores/review-comments.ts)。磁盘文件、Git 和实际工作树仍共享。 |
+| 人工终端                     | [点击创建](../packages/web/src/gui/adapters/panel-commands.ts)立即为该会话留一个标签。返回的终端 ID 只绑定该标签。用户切回时按 ID 从网关附加和追赶缓冲，列表变化不会自动接管其他终端。                                                               |
+
+**恢复边界。** 页面内切换会话可恢复右栏。整页刷新后面板、未保存编辑和标签布局不保证恢复。同一浏览器标签页可用时，[sessionStorage 记录](../packages/web/src/stores/terminal-workspace.ts)只用于在原会话提供「重新打开终端」，不保存命令和输出，不自动打开。仍需对应网关保有终端或已退出的历史。其他设备看不到本机草稿或布局。
+
+**沿一次保存追踪。** [FilePanel](../packages/web/src/components/FilePanel.tsx) 用 `fs.readFile` 建立基线，[CodeEditor](../packages/web/src/components/CodeEditor.tsx) 编辑缓冲，[saveDraft](../packages/web/src/stores/editor-drafts.ts) 提交带 `expected` 的 `fs.writeFile`。[writeTextFile](../packages/gateway/src/workspace/fs-api.ts) 优先比较哈希，没有哈希时比较大小和修改时间。冲突返回 `conflict`，Web 保留草稿，强制保存是另一条显式路径。模型的 `edit` 工具不走这个 RPC。
+
+**沿一次文件上传追踪。** [uploadFile](../packages/web/src/lib/upload.ts) 按能力选择整份上传或开始、分块、校验提交。[工作区处理器](../packages/gateway/src/workspace/index.ts) 管理网关上的上传文件。输入框将文件引用写进提示文本，图片则可随 `sessions.prompt` 单独传递。
+
+**沿一次外部变化追踪。** 文件树和 Git 分别有[目录刷新](../packages/web/src/lib/file-tree-refresh.ts)和[仓库刷新](../packages/web/src/lib/git-refresh.ts)。网关在创建、移动、删除、复制等处理器中调用 `changed`，普通 `fs.writeFile` 没有调用它。不能把 `fs_changed` 当作所有写入的完整日志。终端由 [terminal-session](../packages/web/src/lib/terminal-session.ts) 单独订阅和追赶输出。

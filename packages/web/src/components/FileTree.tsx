@@ -117,7 +117,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	const connection = useApp((s) => s.connection);
 	const connected = connection?.status === "connected";
 	// Check before issuing a mutation as well as after awaiting it: the client queues offline requests.
-	const stale = () => !connected || connection !== useApp.getState().connection;
+	const stale = () => !connected || connection !== useApp.getState().connection || files?.signal.aborted;
 	const panelOpen = useSidePanel((s) => s.open);
 	const scheduler = useRef<ReturnType<typeof scheduleFileTree> | undefined>(undefined);
 	const refresh = () => scheduler.current?.refresh();

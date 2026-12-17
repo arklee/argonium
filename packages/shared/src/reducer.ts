@@ -177,6 +177,19 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 			}
 			return next;
 		}
+		case "tool_output_delta": {
+			const previous = state.tools[event.toolCallId];
+			if (!previous) return state;
+			const stream = event.processId === undefined ? previous : previous.process;
+			if (stream?.status !== "running" || stream.output?.length !== event.offset) return state;
+			if (event.processId !== undefined && previous.process?.id !== event.processId) return state;
+			const output = stream.output + event.delta;
+			const tool =
+				event.processId !== undefined && previous.process
+					? { ...previous, process: { ...previous.process, output } }
+					: { ...previous, output };
+			return { ...state, tools: { ...state.tools, [event.toolCallId]: tool } };
+		}
 		case "tool_updated": {
 			const prev = state.tools[event.toolCallId];
 			if (!prev || (event.waitingNamespaces !== undefined && prev.status !== "running")) return state;
@@ -273,7 +286,10 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 			};
 		}
 		case "queue_updated":
-			return { ...state, queue: { steering: event.steering, followUp: event.followUp } };
+			return {
+				...state,
+				queue: { steering: event.steering, followUp: event.followUp, ...(event.pending && { pending: event.pending }) },
+			};
 		case "compaction_started":
 			return { ...state, compacting: true };
 		case "compaction_ended":

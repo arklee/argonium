@@ -60,6 +60,7 @@ function MainPane({
 }) {
 	const { t } = useTranslation();
 	const root = useRef<HTMLDivElement>(null);
+	const live = useApp((s) => s.sessionStates[session.sessionId]);
 	const back = useCallback(() => {
 		if (root.current) leave(page, false);
 	}, [page, leave]);
@@ -96,7 +97,7 @@ function MainPane({
 				)}
 				onError={() => console.warn("[GUI] main view failed", page.tab)}
 			>
-				<Component session={session} back={back} restore={restore} />
+				<Component session={live ?? session} back={back} restore={restore} />
 			</RenderBoundary>
 		</div>
 	);

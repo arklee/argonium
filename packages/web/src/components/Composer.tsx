@@ -1,5 +1,5 @@
 import type { SessionState } from "@argonium/shared";
-import { ArrowUp, CornerDownRight, Pencil, Square, X } from "lucide-react";
+import { ArrowUp, Pencil, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -8,11 +8,12 @@ import { AttachmentStrip, useAttachments } from "@/components/Attachments";
 import { ComposerAddMenu } from "@/components/ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
 import { ContextMeter } from "@/components/ContextMeter";
+import { SessionContent } from "@/components/conversation/SessionContent";
 import { DictationButton } from "@/components/DictationButton";
 import { ExtensionWidgets } from "@/components/ExtensionWidgets";
 import { openMcpPanel } from "@/components/McpPanel";
 import { ProcessBar } from "@/components/ProcessBar";
-import { ModelPicker, ThinkingPicker } from "@/components/SessionControls";
+import { ModelPicker, PermissionPicker, ThinkingPicker } from "@/components/SessionControls";
 import { SlashCompletionMenu, useSlashCompletion } from "@/components/SlashCompletion";
 import { Button } from "@/components/ui/button";
 import { matchBuiltin } from "@/lib/builtin-commands";
@@ -30,7 +31,7 @@ import {
 import { hasDraggedPath, readDraggedPath } from "@/lib/file-drag";
 import { targetOf } from "@/lib/folderless";
 import { collapseLargeBlocks, expandPastes, type Paste, rememberSentFold } from "@/lib/pastes";
-import { mac, shortcutLabels } from "@/lib/shortcuts";
+import { mac } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
@@ -59,7 +60,8 @@ export function Composer({ session }: { session: SessionState }) {
 	const sendPrompt = useApp((s) => s.sendPrompt);
 	const abort = useApp((s) => s.abort);
 	const clearQueue = useApp((s) => s.clearQueue);
-	const steerQueue = useApp((s) => s.steerQueue);
+	const sendPending = useApp((s) => s.sendPending);
+	const pending = useApp((s) => s.hasCapability("sessions.sendPending")) ? session.queue.pending : undefined;
 	const compact = useApp((s) => s.compact);
 	const renameSession = useApp((s) => s.renameSession);
 	const createSession = useApp((s) => s.createSession);
@@ -141,12 +143,9 @@ export function Composer({ session }: { session: SessionState }) {
 				const folded = collapseLargeBlocks(write.text, 1);
 				editorRef.current?.replaceContent(folded.text, folded.pastes);
 			} else {
-				editorRef.current?.insertText(write.text);
+				editorRef.current?.insertText(write.text, { focus: false });
 			}
 		}
-		requestAnimationFrame(() => {
-			editorRef.current?.focus();
-		});
 	}, [session.sessionId, writes]);
 	// The backend keeps the latest draft for extensions' getEditorText.
 	const reportEditorText = useApp((s) => s.reportEditorText);
@@ -219,7 +218,7 @@ export function Composer({ session }: { session: SessionState }) {
 	const visiblePillSlots = useSlot("composer.pill", "session", session.sessionId);
 	const visibleActionSlots = useSlot("composer.action", "session", session.sessionId);
 
-	const submit = async (behavior?: "steer" | "followUp") => {
+	const submit = async () => {
 		// Markers of folded pastes become the pasted text again: the model sees the original.
 		const snapshot = editorRef.current?.getSnapshot() ?? { text, expanded: expandedText, pastes, files: inlineFiles };
 		const expanded = snapshot.expanded.trim();
@@ -254,7 +253,7 @@ export function Composer({ session }: { session: SessionState }) {
 		try {
 			await sendPrompt(
 				value,
-				running ? (behavior ?? "followUp") : undefined,
+				"steer",
 				images.map(({ mimeType, data }) => ({ mimeType, data })),
 			);
 			attachments.clear();
@@ -266,7 +265,7 @@ export function Composer({ session }: { session: SessionState }) {
 			}
 		} finally {
 			setSending(false);
-			editorRef.current?.focus();
+			if (document.activeElement === document.body) editorRef.current?.focus();
 		}
 	};
 
@@ -276,61 +275,72 @@ export function Composer({ session }: { session: SessionState }) {
 				aria-hidden="true"
 				className="pointer-events-none absolute inset-x-0 -top-6 h-6 bg-gradient-to-t from-background to-transparent"
 			/>
-			<div className="mx-auto w-full max-w-3xl px-6 pb-5">
+			<div className="conversation-width pb-5 @max-md/panels:pb-3">
 				{session.processes && <ProcessBar sessionId={session.sessionId} processes={session.processes} />}
 				{queued.length > 0 && (
 					<div className="mb-2 flex items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
 						<div className="min-w-0 flex-1 space-y-0.5">
 							<div className="text-xs font-medium text-muted-foreground">
-								{session.queue.steering.length > 0 ? t("composer.queuedSteering") : t("composer.queuedFollowUp")}
+								{pending?.runId === null
+									? t("composer.pendingIdle")
+									: session.queue.steering.length > 0
+										? t("composer.queuedSteering")
+										: t("composer.queuedFollowUp")}
 							</div>
-							{queued.map((q, i) => (
-								<div
-									// biome-ignore lint/suspicious/noArrayIndexKey: queue entries have no ids
-									key={i}
-									className="truncate text-sm"
-									title={q}
-								>
-									{q}
-								</div>
-							))}
+							{queued.map((q, i) => {
+								const id = pending?.ids[i];
+								return (
+									<div key={id ?? i} className="flex items-center gap-2">
+										<span className="flex-1 truncate text-sm" title={q}>
+											{q || t("composer.imageInput")}
+										</span>
+										{pending && id && (
+											<Button
+												variant="outline"
+												size="xs"
+												disabled={!connected || promoting}
+												onClick={async () => {
+													setPromoting(true);
+													try {
+														await sendPending(session.sessionId, id, pending.runId);
+													} finally {
+														setPromoting(false);
+													}
+												}}
+											>
+												{pending.runId === null ? t("common.send") : t("composer.stopAndSend")}
+											</Button>
+										)}
+									</div>
+								);
+							})}
 						</div>
-						{session.queue.followUp.length > 0 && (
+						{!pending?.hasImages && (
 							<Button
 								variant="ghost"
 								size="xs"
 								disabled={!connected || promoting}
-								title={t("composer.steerQueueTooltip")}
+								title={t("composer.restoreQueue")}
 								onClick={async () => {
-									setPromoting(true);
-									try {
-										await steerQueue();
-									} finally {
-										setPromoting(false);
-									}
+									const restored = await clearQueue();
+									if (restored.length === 0) return;
+									const combined = [...restored, text.trim()].filter(Boolean).join("\n\n");
+									const folded = collapseLargeBlocks(combined, 1);
+									editorRef.current?.replaceContent(folded.text, folded.pastes);
+									editorRef.current?.focus();
 								}}
 							>
-								<CornerDownRight />
-								{t("composer.steerQueue")}
+								<Pencil />
+								{t("composer.editQueue")}
 							</Button>
 						)}
 						<Button
 							variant="ghost"
-							size="xs"
-							title={t("composer.restoreQueue")}
-							onClick={async () => {
-								const restored = await clearQueue();
-								if (restored.length === 0) return;
-								const combined = [...restored, text.trim()].filter(Boolean).join("\n\n");
-								const folded = collapseLargeBlocks(combined, 1);
-								editorRef.current?.replaceContent(folded.text, folded.pastes);
-								editorRef.current?.focus();
-							}}
+							size="icon-xs"
+							disabled={!connected || promoting}
+							title={t("composer.discardQueue")}
+							onClick={() => void clearQueue()}
 						>
-							<Pencil />
-							{t("composer.editQueue")}
-						</Button>
-						<Button variant="ghost" size="icon-xs" title={t("composer.discardQueue")} onClick={() => void clearQueue()}>
 							<X />
 						</Button>
 					</div>
@@ -338,29 +348,18 @@ export function Composer({ session }: { session: SessionState }) {
 				<ExtensionWidgets widgets={session.widgets} placement="aboveEditor" className="mb-2" />
 				{visibleStatusSlots.map((entry) => {
 					const Component = entry.component;
-					return <Component key={entry.id} session={session} />;
+					return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
 				})}
 				<div className="mb-2 flex flex-wrap items-center gap-1.5 empty:hidden">
 					{visiblePillSlots.map((entry) => {
 						const Component = entry.component;
-						return <Component key={entry.id} session={session} />;
+						return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
 					})}
 				</div>
 				{/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for files; the textarea and attach button are the accessible inputs */}
 				<div
-					className={cn(
-						// One hairline border that darkens/lifts slightly on focus — no outer focus ring, which read as a grey
-						// halo around the border (ChatGPT / Claude style). Dark mode elevates the surface above cards/bubbles
-						// and scopes `--muted` lighter so inner hovers and chips don't darken against it.
-						// Mix in oklab, not oklch: Chromium drops the hue of near-gray colors (chroma < ~0.02) to
-						// `none`, which then renders as hue 0 and tints the result red.
-						"relative rounded-[22px] border border-foreground/[0.08] bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_6px_20px_-6px_rgb(0_0_0/0.07)] focus-within:border-foreground/[0.14] focus-within:shadow-[0_2px_6px_rgb(0_0_0/0.05),0_10px_28px_-6px_rgb(0_0_0/0.11)] dark:border-white/[0.05] dark:bg-[color-mix(in_oklab,var(--card)_91%,var(--foreground))] dark:[--muted:color-mix(in_oklab,var(--card)_78%,var(--foreground))] dark:shadow-[0_1px_2px_rgb(0_0_0/0.16),0_6px_18px_-6px_rgb(0_0_0/0.22)] dark:focus-within:border-white/[0.09] dark:focus-within:shadow-[0_2px_6px_rgb(0_0_0/0.2),0_8px_22px_-6px_rgb(0_0_0/0.28)]",
-						// The composer remounts per session and focuses itself: animating that first focus flashes the border.
-						settled && "transition-[border-color,box-shadow] duration-150",
-						session.planMode?.active &&
-							"border-primary/45 focus-within:border-primary/65 dark:border-primary/45 dark:focus-within:border-primary/65",
-						dragging && "border-primary/50",
-					)}
+					className={cn("conversation-input", settled && "motion-safe:transition-[border-color,box-shadow]")}
+					data-active={session.planMode?.active || dragging || undefined}
 					onDragOver={(e) => {
 						if (!e.dataTransfer.types.includes("Files") && !hasDraggedPath(e.dataTransfer)) return;
 						e.preventDefault();
@@ -413,10 +412,8 @@ export function Composer({ session }: { session: SessionState }) {
 						initialText={initialDraft.text}
 						initialPastes={initialDraft.pastes}
 						initialFiles={initialInlineFiles}
-						placeholder={
-							running ? t("composer.queueFollowUp", { shortcut: shortcutLabels.steer }) : t("composer.placeholder")
-						}
-						className="px-4 pt-4 pb-1.5 font-(family-name:--content-font) text-(length:--content-font-size) leading-relaxed"
+						placeholder={running ? t("composer.steerPlaceholder") : t("composer.placeholder")}
+						className="conversation-text min-h-16 px-[18px] pt-4 pb-3 @max-md/panels:min-h-11 @max-md/panels:px-3.5 @max-md/panels:pt-2.5 @max-md/panels:pb-1.5"
 						autoFocus
 						onPasteFiles={(files) => void attachments.addFiles(files)}
 						onChange={(snapshot) => {
@@ -464,13 +461,13 @@ export function Composer({ session }: { session: SessionState }) {
 							}
 							if (e.key === "Enter" && !e.shiftKey) {
 								e.preventDefault();
-								void submit(e.altKey ? "steer" : "followUp");
+								void submit();
 								return true;
 							}
 							return false;
 						}}
 					/>
-					<div className="@container/toolbar flex items-center gap-2 px-2.5 pt-0.5 pb-2.5">
+					<div className="@container/toolbar flex items-center gap-1 px-3 pt-1 pb-3 @max-md/panels:px-2 @max-md/panels:pb-2">
 						<div className="flex shrink-0 items-center gap-0.5">
 							<ComposerAddMenu
 								session={session}
@@ -480,14 +477,17 @@ export function Composer({ session }: { session: SessionState }) {
 							/>
 							{visibleActionSlots.map((entry) => {
 								const Component = entry.component;
-								return <Component key={entry.id} session={session} />;
+								return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
 							})}
 						</div>
 						{/* Only the model name gives way when space runs out. */}
-						<div className="flex min-w-0 flex-1 items-center justify-end gap-0.5">
-							<ContextMeter session={session} />
+						<div className="flex min-w-0 flex-1 items-center gap-0.5">
 							<ModelPicker session={session} />
 							<ThinkingPicker session={session} />
+							<div className="ml-auto flex shrink-0 items-center gap-0.5">
+								<ContextMeter session={session} />
+								<PermissionPicker session={session} />
+							</div>
 						</div>
 						<div className="flex shrink-0 items-center gap-1.5">
 							<DictationButton sessionId={session.sessionId} />
@@ -496,7 +496,8 @@ export function Composer({ session }: { session: SessionState }) {
 									variant="outline"
 									size="icon-sm"
 									className="rounded-full"
-									onClick={() => void abort()}
+									disabled={promoting}
+									onClick={() => void abort(session.sessionId)}
 									title={t("composer.stop")}
 								>
 									<Square className="fill-current" />
@@ -504,13 +505,8 @@ export function Composer({ session }: { session: SessionState }) {
 							)}
 							<Button
 								size="icon-sm"
-								className={cn(
-									"rounded-full transition-opacity",
-									!text.trim() &&
-										attachments.images.length === 0 &&
-										attachments.readyFiles.length === 0 &&
-										"opacity-35",
-								)}
+								className="size-8 rounded-full disabled:bg-foreground/10 disabled:text-muted-foreground disabled:opacity-100 motion-safe:transition-colors"
+								aria-label={t("common.send")}
 								disabled={
 									!connected ||
 									(!text.trim() && attachments.images.length === 0 && attachments.readyFiles.length === 0) ||

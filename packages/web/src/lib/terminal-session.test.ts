@@ -1,7 +1,6 @@
 import type { AgentClient, GlobalEvent, TerminalEvent } from "@argonium/shared";
-import { beforeEach, expect, it, vi } from "vitest";
-import { useTerminalWorkspace } from "@/stores/terminal-workspace";
-import { followTerminal, startTerminal, watchTerminals } from "./terminal-session";
+import { expect, it, vi } from "vitest";
+import { followTerminal, watchTerminals } from "./terminal-session";
 
 function backend() {
 	const pending: { resolve(value: unknown): void; reject(error: unknown): void }[] = [];
@@ -41,149 +40,45 @@ function backend() {
 	};
 }
 
-const selected = () => useTerminalWorkspace.getState().byCwd["/a"]?.terminal;
-beforeEach(() => {
-	useTerminalWorkspace.setState({ byCwd: {} });
-});
-
-it("ignores superseded lists and keeps a later explicit selection even across one → two → one", async () => {
+it("ignores stale list results and accepts only the latest snapshot", async () => {
 	const b = backend();
-	const tab = b.watch();
+	b.watch();
 	const stale = b.next();
 	b.changed();
 	const terminals = [{ terminalId: "two" }, { terminalId: "one" }];
 	await b.next().resolve({ terminals });
 	await stale.resolve({ terminals: [] });
 	expect(b.view.update).toHaveBeenCalledExactlyOnceWith(terminals);
-	expect(selected()).toBe("one");
-	const creating = tab.create();
-	tab.select("two");
-	tab.select("one");
-	b.next().resolve({ terminalId: "three" });
-	await creating;
-	expect(selected()).toBe("one");
-	b.changed();
-	await b.next().resolve({ terminals: [] });
-	expect(selected()).toBeUndefined();
-	expect(b.request.mock.calls.map(([method]) => method)).toEqual([
-		"terminal.list",
-		"terminal.list",
-		"terminal.create",
-		"terminal.list",
-	]);
-});
-
-it("does not launch a second PTY on a quick return while the first creation is pending", async () => {
-	const b = backend();
-	const first = b.watch();
-	await b.next().resolve({ terminals: [] });
-	const create = b.next();
-	first.dispose();
-	b.watch();
-	await b.next().resolve({ terminals: [] });
-	expect(b.request).toHaveBeenCalledTimes(3);
-	await create.resolve({ terminalId: "old" });
-	expect(selected()).toBeUndefined();
-});
-
-it("does not recreate a closed last PTY on reconnect", async () => {
-	const b = backend();
-	const tab = b.watch();
-	await b.next().resolve({ terminals: [] });
-	await b.next().resolve({ terminalId: "first" });
-	expect(selected()).toBe("first");
-	b.changed();
-	await b.next().resolve({ terminals: [] });
-	expect(selected()).toBeUndefined();
-	tab.dispose();
-	b.client.connection = { status: "connected" };
-	b.watch();
-	await b.next().resolve({ terminals: [] });
-	expect(b.request.mock.calls.filter(([method]) => method === "terminal.create")).toHaveLength(1);
-});
-
-it("does not auto-create behind a manual start, and follows changes without losing the selection", async () => {
-	const b = backend();
-	const tab = b.watch();
-	const creating = tab.create();
-	await b.next().resolve({ terminals: [] });
-	b.changed();
-	b.next().resolve({ terminalId: "manual" });
-	await creating;
-	const terminals = [{ terminalId: "manual" }, { terminalId: "other" }];
-	await b.next().resolve({ terminals });
-	expect(selected()).toBe("manual");
-	expect(b.view.update).toHaveBeenLastCalledWith(terminals);
-	expect(b.request).toHaveBeenCalledTimes(3);
-});
-
-it("executes every manual start during auto-start and only selects the last request, not the last reply", async () => {
-	const b = backend();
-	const tab = b.watch();
-	await b.next().resolve({ terminals: [] });
-	const auto = b.next();
-	const first = tab.create();
-	const earlier = b.next();
-	const last = tab.create();
-	expect(b.request.mock.calls.filter(([method]) => method === "terminal.create")).toHaveLength(3);
-	b.next().resolve({ terminalId: "last" });
-	await last;
-	earlier.resolve({ terminalId: "first" });
-	await first;
-	await auto.resolve({ terminalId: "auto" });
-	expect(selected()).toBe("last");
-});
-
-it("selects the file-tree launch after a newly mounted view temporarily shows an existing terminal", async () => {
-	const b = backend();
-	const launching = startTerminal(b.client as unknown as AgentClient, "/a", {
-		startDir: "/a/src",
-		onReady: (id) => useTerminalWorkspace.getState().setActiveTerminal("/a", id),
-	});
-	const reply = b.next();
-	b.watch();
-	await b.next().resolve({ terminals: [{ terminalId: "old" }] });
-	expect(selected()).toBe("old");
-	reply.resolve({ terminalId: "new" });
-	await launching;
-	expect(selected()).toBe("new");
-	expect(b.request.mock.calls.map(([method]) => method)).toEqual(["terminal.create", "terminal.list"]);
-});
-
-it("does not auto-start over a pending file-tree launch or override a manual selection", async () => {
-	const b = backend();
-	const onReady = vi.fn();
-	const launching = startTerminal(b.client as unknown as AgentClient, "/a", { startDir: "/a/src", onReady });
-	const reply = b.next();
-	const tab = b.watch();
-	await b.next().resolve({ terminals: [] });
 	expect(b.request).toHaveBeenCalledTimes(2);
-	tab.select("other");
-	reply.resolve({ terminalId: "tree" });
-	await launching;
-	expect(onReady).not.toHaveBeenCalled();
-	expect(selected()).toBe("other");
 });
+
+it.each(["empty", "other session", "stopped"])(
+	"lists %s terminals without creating, attaching or closing anything",
+	async (kind) => {
+		const b = backend();
+		const terminals =
+			kind === "empty" ? [] : [{ terminalId: "other", status: kind === "stopped" ? "exited" : "running" }];
+		const tab = b.watch();
+		await b.next().resolve({ terminals });
+		b.changed();
+		await b.next().resolve({ terminals: [] });
+		tab.dispose();
+		expect(b.request.mock.calls.map(([method]) => method)).toEqual(["terminal.list", "terminal.list"]);
+	},
+);
 
 it("invalidates pending operations on reconnect, even before effect cleanup", async () => {
 	const b = backend();
 	const old = b.watch();
 	const list = b.next();
-	const creating = old.create();
-	const create = b.next();
-	old.close("one");
 	old.rename("two", "old");
 	b.client.connection = { status: "connected" };
-	useTerminalWorkspace.getState().setActiveTerminal("/a", "new");
 	await list.resolve({ terminals: [] });
-	create.resolve({ terminalId: "old" });
-	await creating;
-	await b.next().reject(new Error("old close"));
 	await b.next().reject(new Error("old rename"));
-	expect(selected()).toBe("new");
+	old.rename("two", "again");
 	expect(b.view.update).not.toHaveBeenCalled();
 	expect(b.view.notify).not.toHaveBeenCalled();
-	expect(b.request).toHaveBeenCalledTimes(4);
+	expect(b.request).toHaveBeenCalledTimes(2);
 });
 
 it("ignores an in-flight screen replay on reconnect and never detaches the new connection", async () => {

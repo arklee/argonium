@@ -106,11 +106,11 @@ it("limits native controls to the active writable session and resolves child ima
 	expect(nested).toContain('data-attachment-base="/child"');
 	expect(nested).toContain('data-file-base="/child"');
 });
-it("isolates controlled fold and measurement caches from other views", () => {
+it("isolates controlled measurement caches from other views", () => {
 	const first = transcriptCache();
-	first.turns.set("a", true);
-	expect(transcriptCache().turns.size).toBe(0);
-	expect(transcriptCache("parent").turns.size).toBe(0);
+	expect(transcriptCache()).not.toBe(first);
+	expect(transcriptCache("parent")).not.toBe(first);
+	expect(transcriptCache("parent")).toBe(transcriptCache("parent"));
 });
 it("rechecks a bound action after session or connection changes", async () => {
 	const editMessage = vi.fn(async () => {});

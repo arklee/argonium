@@ -309,6 +309,8 @@ function buildTurn(
 			if (
 				resumed ||
 				count > 1 ||
+				script?.output !== undefined ||
+				script?.imageCount ||
 				script?.status === "error" ||
 				script?.status === "blocked" ||
 				script?.waitingNamespaces?.length
@@ -325,9 +327,6 @@ function buildTurn(
 		}
 		push({ type: "call", key: `call:${call.toolCallId}`, call });
 	};
-	let settled = 0;
-	let settledOpen = true;
-	let settledMs = 0;
 	let workMs = 0;
 	for (const stretch of stretches) {
 		for (const item of stretch.parts) {
@@ -376,10 +375,6 @@ function buildTurn(
 		flush();
 		const ms = stretch.last?.completedAt !== undefined ? Math.max(0, stretch.last.completedAt - stretch.startedAt) : 0;
 		workMs += ms;
-		if (settledOpen && stretch.status === "done") {
-			settled = entries.length;
-			settledMs += ms;
-		} else settledOpen = false;
 	}
 	flush();
 	const lastEntry = entries.at(-1);
@@ -407,8 +402,6 @@ function buildTurn(
 		startedAt,
 		...(endedAt === undefined ? {} : { endedAt }),
 		...(ms > 0 && tokens > 0 ? { tokensPerSecond: (tokens / ms) * 1000 } : {}),
-		settled,
-		...(settledMs > 0 ? { settledMs } : {}),
 		...(workMs > 0 ? { workMs } : {}),
 		liveStartedAt: stretches.at(-1)!.startedAt,
 	};
@@ -418,7 +411,9 @@ function summarizeGroup(steps: readonly Step[], tools: Tools, live: boolean): Gr
 	const calls = steps
 		.filter((step): step is Extract<Step, { type: "call" }> => step.type === "call")
 		.map((step) => step.call);
-	const failed = calls.filter((call) => {
+	const failed = steps.filter((step) => {
+		if (step.type === "thought") return false;
+		const { call } = step;
 		const tool = tools[call.toolCallId];
 		return tool?.process?.status === "failed" || ["error", "blocked"].includes(tool?.status ?? "");
 	}).length;
@@ -428,10 +423,12 @@ function summarizeGroup(steps: readonly Step[], tools: Tools, live: boolean): Gr
 		.at(-1);
 	const tail = steps.at(-1);
 	// A script still running may yet be replaced by the calls it makes: counting it would name it, then them.
-	const counted = calls.filter(
-		(call) =>
-			call.display.kind !== "script" || !["running", "pending", undefined].includes(tools[call.toolCallId]?.status),
-	);
+	const counted = calls.filter((call) => {
+		const tool = tools[call.toolCallId];
+		if (tool?.status === "error" || tool?.status === "blocked" || tool?.process?.status === "failed") return false;
+		if (call.display.kind === "script" || call.display.kind === "file_change") return tool?.status === "done";
+		return true;
+	});
 	return {
 		counts: summarizeCalls(counted),
 		failed,
@@ -473,6 +470,7 @@ export function categoryOf(display: ToolDisplay): ToolCategory {
  */
 export function summarizeCalls(calls: readonly CallRef[]): CategoryCount[] {
 	const counts = new Map<string, CategoryCount>();
+	const paths = new Map<string, Set<string>>();
 	for (const call of calls) {
 		const category = categoryOf(call.display);
 		// Process actions read differently (check output, send input, stop): count each on its own.
@@ -483,7 +481,21 @@ export function summarizeCalls(calls: readonly CallRef[]): CategoryCount[] {
 					? call.display.action
 					: undefined;
 		const key = title === undefined ? category : `other:${title}`;
-		const count = call.display.kind === "file_change" ? Math.max(1, call.display.files.length) : 1;
+		let count = 1;
+		const files =
+			call.display.kind === "file_change"
+				? call.display.files.map((file) => file.path)
+				: call.display.kind === "file_read"
+					? [call.display.path]
+					: [];
+		if (files.length) {
+			const seen = paths.get(key) ?? new Set<string>();
+			const before = seen.size;
+			for (const file of files) if (file) seen.add(file);
+			paths.set(key, seen);
+			count = seen.size - before;
+			if (!count) continue;
+		}
 		const old = counts.get(key);
 		if (old) old.count += count;
 		else counts.set(key, { category, ...(title ? { title } : {}), count });

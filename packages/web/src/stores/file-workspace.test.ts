@@ -46,14 +46,15 @@ it("reuses ordinary absolute targets between tree and chat in either order", () 
 	expect(files()).toMatchObject([{ key, resolved: target }]);
 });
 
-it("distinguishes exact names from line links and merges anchors onto the active tab on rename", () => {
+it("distinguishes exact names while reusing an anchored link across line changes and renames", () => {
 	const store = useFileWorkspace.getState();
 	const path = "/repo/a.md";
 	const target = `${path}:12`;
 	store.openFile(cwd, { target, cwd, literal: true, resolved: target });
 	store.openFile(cwd, { target, cwd, resolved: path });
 	store.openFile(cwd, { target: `${path}:34`, cwd, resolved: path, preview: false });
-	expect(files()).toHaveLength(3);
+	expect(files()).toHaveLength(2);
+	expect(files()[1]?.target).toBe("/repo/a.md:34");
 	const moved = "/repo/b.md:42";
 	store.pathMoved(cwd, path, moved);
 	expect(files()).toMatchObject([

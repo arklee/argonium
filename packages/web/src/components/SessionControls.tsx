@@ -105,7 +105,13 @@ export function PermissionPicker({ session }: { session: SessionState }) {
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<Button variant="ghost" size="sm" className={toolbarButton} title={`${t("chat.permissionMode")}: ${modeLabel}`}>
+				<Button
+					variant="ghost"
+					size="sm"
+					className={toolbarButton}
+					title={`${t("chat.permissionMode")}: ${modeLabel}`}
+					aria-label={modeLabel}
+				>
 					{mode === "read-only" ? (
 						<Shield />
 					) : mode === "full-access" ? (
@@ -113,7 +119,14 @@ export function PermissionPicker({ session }: { session: SessionState }) {
 					) : (
 						<ShieldCheck />
 					)}
-					<span className="@max-xl/header:hidden">{modeLabel}</span>
+					<span className="@max-[28rem]/toolbar:hidden">{modeLabel}</span>
+					<span className="hidden @min-[18rem]/toolbar:@max-[28rem]/toolbar:inline">
+						{mode === "workspace-write"
+							? t("chat.writeShort")
+							: mode === "full-access"
+								? t("chat.fullShort")
+								: modeLabel}
+					</span>
 				</Button>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="w-72">

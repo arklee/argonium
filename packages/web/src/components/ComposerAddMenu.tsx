@@ -3,6 +3,7 @@ import { BookOpen, CircleCheck, Globe, Loader2, Paperclip, Plus, Slash } from "l
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { SessionContent } from "@/components/conversation/SessionContent";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -185,7 +186,7 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 							<DropdownMenuGroup>
 								{pluginRows.map((entry) => {
 									const Component = entry.component;
-									return <Component key={entry.id} session={session} />;
+									return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
 								})}
 							</DropdownMenuGroup>
 						</>

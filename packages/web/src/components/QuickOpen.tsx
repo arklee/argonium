@@ -68,7 +68,7 @@ export function QuickOpenButton() {
 	if (!can || !files) return null;
 	const label = t("quickOpen.open", { shortcut: shortcutLabels.quickOpen });
 	return (
-		<Button variant="ghost" size="icon-xs" aria-label={label} title={label} onClick={() => showQuickOpen(files)}>
+		<Button variant="ghost" size="icon-sm" aria-label={label} title={label} onClick={() => showQuickOpen(files)}>
 			<Search />
 		</Button>
 	);

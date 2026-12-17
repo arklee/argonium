@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { humanizeError } from "@/lib/errors";
 import { formatElapsed, formatNumber } from "@/lib/format";
 import { turnChanges } from "@/lib/transcript/build";
-import { foldable } from "@/lib/transcript/rows";
+
 import type { Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 
@@ -86,8 +86,8 @@ function TurnMeta({ turn }: { turn: Turn }) {
 	const timing = turn;
 	const last = turn.items.at(-1);
 	const parts: ReactNode[] = [];
-	// A folded turn's header already says how long it worked.
-	if (timing.workMs && !foldable(turn))
+
+	if (timing.workMs && timing.workMs >= 1000)
 		parts.push(
 			<span key="time" className="flex items-center gap-1">
 				<Clock className="size-3" />

@@ -85,7 +85,17 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		(envelope) => {
 			server?.broadcastSessionEvent(envelope);
 			for (const listener of sessionListeners) listener(envelope);
-			if (envelope.event.type === "run_started" || envelope.event.type === "run_settled") sessionsChanged();
+			switch (envelope.event.type) {
+				case "run_started":
+				case "run_settled":
+				case "interaction_requested":
+				case "interaction_resolved":
+				case "queue_updated":
+				case "retry_started":
+				case "retry_ended":
+				case "reset":
+					sessionsChanged();
+			}
 			notify(envelope);
 		},
 		sessionsChanged,
@@ -148,6 +158,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		registry,
 		devices,
 		async close() {
+			if (listTimer) clearTimeout(listTimer);
 			relay?.close();
 			auth.dispose();
 			await running.close();

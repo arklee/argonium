@@ -14,8 +14,9 @@ import {
 	SquarePen,
 	X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Mark } from "@/components/conversation/Mark";
 import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
 import { ResizeHandle } from "@/components/ResizeHandle";
@@ -40,13 +41,22 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FOLDERLESS, targetOf } from "@/lib/folderless";
 import { basename, projectTitle, relativeTime, sessionTitle } from "@/lib/format";
-import { groupByProject, pinnedSessions, SESSION_PAGE_SIZE, sessionPage, visibleProjects } from "@/lib/session-order";
+import {
+	groupByProject,
+	groupByStatus,
+	pinnedSessions,
+	projectSections,
+	SESSION_PAGE_SIZE,
+	sessionPage,
+	visibleProjects,
+} from "@/lib/session-order";
 import { shortcutLabels } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { hasDesktopUpdate, useDesktop } from "@/stores/desktop";
 import { openSettings } from "@/stores/settings";
 import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, useSidebar } from "@/stores/sidebar";
+import { useMe } from "@/stores/users";
 
 /** Dragging the edge this far below the minimum width hides the sidebar. */
 const COLLAPSE_DRAG_THRESHOLD = SIDEBAR_MIN_WIDTH - 80;
@@ -268,14 +278,16 @@ const SessionRow = memo(function SessionRow({
 					<SessionContextMenu actions={actions} onCloseAutoFocus={onCloseAutoFocus}>
 						<button
 							type="button"
-							onClick={() => void openSession(session)}
+							onClick={() => {
+								dismissDrawer();
+								void openSession(session);
+							}}
 							title={[title, showProject && session.cwd, relativeTime(session.modifiedAt)].filter(Boolean).join("\n")}
 							className={cn(
-								"flex w-full min-w-0 items-center gap-2 rounded-lg py-1.5 pr-9 text-left text-sm text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/60 data-[state=open]:bg-sidebar-accent/60",
+								"flex w-full min-w-0 items-center gap-2 rounded-lg py-2 pr-9 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/60 data-[state=open]:bg-sidebar-accent/60",
 								// Rows under a project line up with its name, past the folder icon.
 								showProject ? "pl-2" : "pl-7.5",
-								active &&
-									"bg-sidebar-accent/90 font-medium text-sidebar-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:bg-sidebar-accent/90 dark:shadow-none",
+								active && "bg-sidebar-accent font-medium text-sidebar-primary hover:bg-sidebar-accent",
 							)}
 						>
 							<span className="min-w-0 flex-1 truncate">{title}</span>
@@ -302,7 +314,7 @@ const SessionRow = memo(function SessionRow({
 										role="img"
 										aria-label={t("sidebar.statusRunning")}
 										title={t("sidebar.statusRunning")}
-										className="argon-breathe size-2 rounded-full bg-muted-foreground"
+										className="argon-breathe size-2 rounded-full bg-primary"
 									/>
 								) : unseenOutcome === "completed" ? (
 									<span
@@ -391,7 +403,32 @@ function DeleteProjectSessionsDialog({ cwd: requested, close }: { cwd: string | 
 	);
 }
 
+function readGroups(key: string) {
+	try {
+		const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
+		return new Map<string, string>(
+			entries.filter(
+				(entry: unknown) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string",
+			),
+		);
+	} catch {
+		return new Map<string, string>();
+	}
+}
+
+function dismissDrawer() {
+	const sidebar = useSidebar.getState();
+	if (sidebar.narrow) sidebar.setCollapsed(true);
+}
 export function Sidebar() {
+	const narrow = useSidebar((s) => s.narrow);
+	useLayoutEffect(() => {
+		const media = window.matchMedia("(max-width: 48rem)");
+		const sync = () => useSidebar.getState().setNarrow(media.matches);
+		sync();
+		media.addEventListener("change", sync);
+		return () => media.removeEventListener("change", sync);
+	}, []);
 	const { t } = useTranslation();
 	const sessions = useApp((s) => s.sessions);
 	const environment = useApp((s) => s.environment);
@@ -416,19 +453,43 @@ export function Sidebar() {
 		() => pinnedSessions(sessions, search, effectiveProjects),
 		[sessions, search, effectiveProjects],
 	);
+	const [byStatus, setByStatus] = useState(false);
+	const gateway = useApp((s) => s.gatewayUrl);
+	const user = useMe();
+	const groupKey = `argonium.groups.${JSON.stringify([gateway, environment?.id, user?.id])}`;
+	const [version, refreshGroups] = useState(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reread this device's preferences after editing
+	const labels = useMemo(() => readGroups(groupKey), [groupKey, version]);
+	const [editGroup, setEditGroup] = useState<{ key: string; cwd: string; name: string; error?: boolean }>();
+	const pendingGroup = useRef<string>(undefined);
+	const saveGroup = () => {
+		if (!editGroup || editGroup.key !== groupKey) return;
+		const next = new Map(labels);
+		const name = editGroup.name.trim();
+		if (name) next.set(editGroup.cwd, name);
+		else next.delete(editGroup.cwd);
+		try {
+			localStorage.setItem(groupKey, JSON.stringify([...next]));
+			refreshGroups((n) => n + 1);
+			setEditGroup(undefined);
+		} catch {
+			setEditGroup({ ...editGroup, error: true });
+		}
+	};
+	const buckets = byStatus ? groupByStatus(groups, pinned) : [];
 	// Keep expansion when a search temporarily removes a project from the sidebar.
 	const [limits, setLimits] = useState<ReadonlyMap<string | undefined, number>>(new Map());
 	const setNormalLimit = useCallback((cwd: string | undefined, limit: number) => {
 		setLimits((current) => new Map(current).set(cwd, limit));
 	}, []);
 	const query = search.trim().toLowerCase();
-	const sessionList = (sessions: SessionSummary[], cwd?: string) => (
+	const sessionList = (sessions: SessionSummary[], cwd?: string, limitKey = cwd) => (
 		<SessionList
 			sessions={sessions}
 			cwd={cwd}
 			query={query}
-			normalLimit={limits.get(cwd)}
-			setNormalLimit={setNormalLimit}
+			normalLimit={limits.get(limitKey)}
+			setNormalLimit={limitKey === cwd ? setNormalLimit : (_, limit) => setNormalLimit(limitKey, limit)}
 		/>
 	);
 	const [renamingCwd, setRenamingCwd] = useState<string>();
@@ -437,7 +498,8 @@ export function Sidebar() {
 	const pendingDelete = useRef<string | undefined>(undefined);
 
 	const collapsed = useSidebar((s) => s.collapsed);
-	const width = useSidebar((s) => s.width);
+	const savedWidth = useSidebar((s) => s.width);
+	const width = narrow ? "min(20rem,88vw)" : savedWidth;
 	const resizing = useSidebar((s) => s.resizing);
 	const desktopUpdate = useDesktop((s) => s.update);
 	const setUpdateDialogOpen = useDesktop((s) => s.setUpdateDialogOpen);
@@ -452,54 +514,51 @@ export function Sidebar() {
 
 	return (
 		<>
+			{narrow && !collapsed && (
+				<button
+					type="button"
+					aria-label={t("sidebar.collapse", { shortcut: shortcutLabels.toggleSidebar })}
+					className="fixed inset-0 z-30 bg-black/20"
+					onClick={dismissDrawer}
+				/>
+			)}
 			<aside
+				onKeyDown={(e) => {
+					if (narrow && e.key === "Escape" && !e.defaultPrevented && !(e.target instanceof HTMLInputElement))
+						dismissDrawer();
+				}}
 				inert={collapsed}
 				style={{ width: collapsed ? 0 : width }}
 				className={cn(
 					"window-sidebar shrink-0 overflow-hidden bg-sidebar text-sidebar-foreground",
+					narrow && "fixed inset-y-0 left-0 z-30 shadow-xl",
 					!resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
 				)}
 			>
 				{/* Keeps its width while the sidebar slides shut, so the content does not reflow. */}
 				<div style={{ width }} className="flex h-full flex-col">
-					<div className="window-sidebar-header flex h-12 shrink-0 items-center justify-end px-3">
-						<div className="flex items-center">
-							<Tooltip>
-								<TooltipTrigger asChild>
-									<Button
-										variant="ghost"
-										size="icon-sm"
-										aria-label={t("common.addProject")}
-										onClick={() => void promptAddProject()}
-										disabled={!environment}
-									>
-										<FolderPlus />
-									</Button>
-								</TooltipTrigger>
-								<TooltipContent>{t("common.addProject")}</TooltipContent>
-							</Tooltip>
-							<Tooltip>
-								<TooltipTrigger asChild>
-									<Button
-										variant="ghost"
-										size="icon-sm"
-										aria-label={t("common.newSession")}
-										onClick={() => void newSession()}
-										disabled={!environment}
-									>
-										<SquarePen />
-									</Button>
-								</TooltipTrigger>
-								<TooltipContent>
-									{t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
-								</TooltipContent>
-							</Tooltip>
-						</div>
+					<div className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3">
+						<Mark className="size-5 text-primary" />
+						<span className="text-[16px] font-semibold tracking-tight">Argonium</span>
 					</div>
-
-					<div className="px-2.5 pb-2.5">
+					<div className="px-3 pt-3 pb-4">
+						<button
+							type="button"
+							className="mb-1 flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+							aria-label={t("common.newSession")}
+							title={t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
+							onClick={() => {
+								dismissDrawer();
+								void newSession();
+							}}
+							disabled={!environment}
+						>
+							<SquarePen className="size-4 text-primary" />
+							{t("common.newSession")}
+							<kbd className="ml-auto text-xs font-normal text-muted-foreground">{shortcutLabels.newSession}</kbd>
+						</button>
 						<div className="relative flex items-center">
-							<Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground/70" />
+							<Search className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
 							<input
 								type="text"
 								aria-label={t("sidebar.search")}
@@ -509,7 +568,7 @@ export function Sidebar() {
 								onKeyDown={(e) => {
 									if (!e.nativeEvent.isComposing && e.key === "Escape") useApp.setState({ search: "" });
 								}}
-								className="h-8 w-full rounded-lg bg-sidebar-accent/45 py-1 pr-7 pl-8 text-sm text-sidebar-foreground outline-none transition-colors placeholder:text-muted-foreground/70 hover:bg-sidebar-accent/65 focus:bg-sidebar-accent/75 focus:ring-1 focus:ring-sidebar-border"
+								className="h-9 w-full rounded-lg py-1 pr-7 pl-9 text-sm text-sidebar-foreground outline-none transition-colors placeholder:text-muted-foreground hover:bg-sidebar-accent/65 focus:bg-sidebar-accent/75 focus:ring-1 focus:ring-sidebar-border"
 							/>
 							{search && (
 								<button
@@ -523,7 +582,55 @@ export function Sidebar() {
 							)}
 						</div>
 					</div>
-					<nav className="flex-1 overflow-y-auto px-2 pb-2">
+					<div className="mx-5 mb-2 flex items-center gap-5 border-b border-sidebar-border">
+						{[false, true].map((mode) => (
+							<button
+								key={String(mode)}
+								type="button"
+								aria-pressed={byStatus === mode}
+								onClick={() => setByStatus(mode)}
+								className={cn(
+									"border-b-2 border-transparent py-2 text-[13px] font-medium text-muted-foreground hover:text-foreground",
+									byStatus === mode && "border-primary text-primary",
+								)}
+							>
+								{t(mode ? "sidebar.byStatus" : "sidebar.projectsTitle")}
+							</button>
+						))}
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="ml-auto text-muted-foreground"
+							aria-label={t("common.addProject")}
+							title={t("common.addProject")}
+							onClick={() => void promptAddProject()}
+							disabled={!environment}
+						>
+							<FolderPlus />
+						</Button>
+					</div>
+					<nav key={String(byStatus)} className="flex-1 overflow-y-auto px-3 pb-2">
+						{byStatus &&
+							buckets.map(({ id, sessions }) => (
+								<section key={id} className="mb-3">
+									<h3 className="flex items-center gap-2 px-2 py-1 text-xs font-medium text-muted-foreground">
+										<span
+											className={cn(
+												"size-1.5 rounded-full bg-muted-foreground/40",
+												id === "needsInput" && "bg-amber-500",
+												id === "running" && "bg-emerald-500",
+												id === "failed" && "bg-destructive",
+											)}
+										/>
+										{t(`sidebar.status.${id}`)}
+										<span className="ml-auto tabular-nums text-muted-foreground/70">{sessions.length}</span>
+									</h3>
+									{sessionList(sessions, undefined, `status:${id}`)}
+								</section>
+							))}
+						{byStatus && !buckets.length && groups.length > 0 && (
+							<p className="py-5 text-center text-xs text-muted-foreground">{t("sidebar.noSessions")}</p>
+						)}
 						{groups.length === 0 && pinned.length === 0 && (
 							<div className="flex flex-col items-center px-2 py-6 text-center text-sm text-muted-foreground">
 								{search ? (
@@ -545,115 +652,178 @@ export function Sidebar() {
 								)}
 							</div>
 						)}
-						{pinned.length > 0 && (
+						{!byStatus && pinned.length > 0 && (
 							<section className="mb-3" aria-label={t("sidebar.pinnedTitle")}>
 								<h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">{t("sidebar.pinnedTitle")}</h3>
 								{sessionList(pinned)}
 							</section>
 						)}
-						{pinned.length > 0 && groups.length > 0 && (
+						{!byStatus && pinned.length > 0 && groups.length > 0 && (
 							<h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">{t("sidebar.projectsTitle")}</h3>
 						)}
-						{groups.map((group) => {
-							const folderless = group.cwd === FOLDERLESS;
-							const GroupIcon = folderless ? MessageSquare : FolderOpen;
-							const displayName = group.name?.trim() || projectTitle(group.cwd);
-							return (
-								<section key={group.cwd} className="mb-4">
-									{renamingCwd === group.cwd ? (
-										<div className="flex items-center gap-1.5 py-0.5 pr-1 pl-2">
-											<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
-											<ProjectNameInput
-												cwd={group.cwd}
-												initialName={group.name}
-												close={() => setRenamingCwd(undefined)}
-											/>
-										</div>
-									) : (
-										<ContextMenu>
-											<ContextMenuTrigger asChild>
-												<div className="group/project flex items-center justify-between rounded-md py-1 pr-1 pl-2 data-[state=open]:bg-sidebar-accent/60">
-													<span
-														className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground/90"
-														title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
-													>
-														<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
-														<span className="truncate">{displayName}</span>
-														{group.pinned && <Pin className="size-3 shrink-0 text-muted-foreground" />}
-													</span>
-													<Button
-														variant="ghost"
-														size="icon-xs"
-														aria-label={t("sidebar.newInProject", { path: displayName })}
-														className="opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100"
-														onClick={() => void newSession(group.cwd)}
-													>
-														<Plus />
-													</Button>
-												</div>
-											</ContextMenuTrigger>
-											<ContextMenuContent
-												onCloseAutoFocus={(e) => {
-													if (pendingDelete.current === group.cwd) {
+						{!byStatus &&
+							projectSections(groups, labels).map(({ group, heading }) => {
+								const folderless = group.cwd === FOLDERLESS;
+								const GroupIcon = folderless ? MessageSquare : FolderOpen;
+								const displayName = group.name?.trim() || projectTitle(group.cwd);
+								return (
+									<section key={group.cwd} className="mb-4">
+										{heading && (
+											<h3 className="mx-2 mb-1 truncate border-t pt-2 text-xs font-semibold" title={heading}>
+												{heading}
+											</h3>
+										)}
+										{renamingCwd === group.cwd ? (
+											<div className="flex items-center gap-1.5 py-0.5 pr-1 pl-2">
+												<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
+												<ProjectNameInput
+													cwd={group.cwd}
+													initialName={group.name}
+													close={() => setRenamingCwd(undefined)}
+												/>
+											</div>
+										) : (
+											<ContextMenu>
+												<ContextMenuTrigger asChild>
+													<div className="group/project flex items-center justify-between rounded-md py-1 pr-1 pl-2 data-[state=open]:bg-sidebar-accent/60">
+														<span
+															className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-foreground/85"
+															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
+														>
+															<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
+															<span className="truncate">{displayName}</span>
+															{group.pinned && <Pin className="size-3 shrink-0 text-muted-foreground" />}
+														</span>
+														<Button
+															variant="ghost"
+															size="icon-xs"
+															aria-label={t("sidebar.newInProject", { path: displayName })}
+															className="opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100"
+															onClick={() => {
+																dismissDrawer();
+																void newSession(group.cwd);
+															}}
+														>
+															<Plus />
+														</Button>
+													</div>
+												</ContextMenuTrigger>
+												<ContextMenuContent
+													onCloseAutoFocus={(e) => {
+														if (pendingGroup.current === group.cwd) {
+															e.preventDefault();
+															pendingGroup.current = undefined;
+															setEditGroup({ key: groupKey, cwd: group.cwd, name: labels.get(group.cwd) ?? "" });
+															return;
+														}
+														if (pendingDelete.current === group.cwd) {
+															e.preventDefault();
+															pendingDelete.current = undefined;
+															setDeletingCwd(group.cwd);
+															return;
+														}
+														if (pendingRename.current !== group.cwd) return;
 														e.preventDefault();
-														pendingDelete.current = undefined;
-														setDeletingCwd(group.cwd);
-														return;
-													}
-													if (pendingRename.current !== group.cwd) return;
-													e.preventDefault();
-													pendingRename.current = undefined;
-													setRenamingCwd(group.cwd);
-												}}
-											>
-												<ContextMenuItem onSelect={() => void newSession(group.cwd)}>
-													{t("sidebar.newSession")}
-												</ContextMenuItem>
-												{/* "No folder" is not a project: nothing to rename, configure, pin, hide or remove. */}
-												{!folderless && (
-													<>
-														<ContextMenuItem
-															onSelect={() => {
-																pendingRename.current = group.cwd;
-															}}
-														>
-															{t("sidebar.renameProject")}
-														</ContextMenuItem>
-														<ContextMenuItem onSelect={() => openSettings("general", group.cwd)}>
-															{t("sidebar.projectSettings")}
-														</ContextMenuItem>
-														<ContextMenuSeparator />
-														<ContextMenuItem
-															onSelect={() => void updateProject({ cwd: group.cwd, pinned: !group.pinned })}
-														>
-															{group.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
-														</ContextMenuItem>
-														<ContextMenuSeparator />
-														<ContextMenuItem onSelect={() => void removeProject(group.cwd)}>
-															{t("sidebar.removeProject")}
-														</ContextMenuItem>
-														<ContextMenuItem
-															variant="destructive"
-															disabled={!sessions.some((s) => targetOf(s) === group.cwd && s.sessionPath)}
-															onSelect={() => {
-																pendingDelete.current = group.cwd;
-															}}
-														>
-															{t("sidebar.deleteSessions")}
-														</ContextMenuItem>
-													</>
-												)}
-											</ContextMenuContent>
-										</ContextMenu>
-									)}
-									{group.sessions.length === 0 && !pinned.some((session) => session.cwd === group.cwd) && (
-										<p className="py-1 pr-2 pl-7.5 text-xs text-muted-foreground/70">{t("sidebar.noSessions")}</p>
-									)}
-									{sessionList(group.sessions, group.cwd)}
-								</section>
-							);
-						})}
+														pendingRename.current = undefined;
+														setRenamingCwd(group.cwd);
+													}}
+												>
+													<ContextMenuItem
+														onSelect={() => {
+															dismissDrawer();
+															void newSession(group.cwd);
+														}}
+													>
+														{t("sidebar.newSession")}
+													</ContextMenuItem>
+													{/* "No folder" is not a project: nothing to rename, configure, pin, hide or remove. */}
+													{!folderless && (
+														<>
+															<ContextMenuItem
+																onSelect={() => {
+																	pendingRename.current = group.cwd;
+																}}
+															>
+																{t("sidebar.renameProject")}
+															</ContextMenuItem>
+															<ContextMenuItem
+																onSelect={() => {
+																	pendingGroup.current = group.cwd;
+																}}
+															>
+																{t("sidebar.groupProject")}
+															</ContextMenuItem>
+															<ContextMenuItem onSelect={() => openSettings("general", group.cwd)}>
+																{t("sidebar.projectSettings")}
+															</ContextMenuItem>
+															<ContextMenuSeparator />
+															<ContextMenuItem
+																onSelect={() => void updateProject({ cwd: group.cwd, pinned: !group.pinned })}
+															>
+																{group.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
+															</ContextMenuItem>
+															<ContextMenuSeparator />
+															<ContextMenuItem onSelect={() => void removeProject(group.cwd)}>
+																{t("sidebar.removeProject")}
+															</ContextMenuItem>
+															<ContextMenuItem
+																variant="destructive"
+																disabled={!sessions.some((s) => targetOf(s) === group.cwd && s.sessionPath)}
+																onSelect={() => {
+																	pendingDelete.current = group.cwd;
+																}}
+															>
+																{t("sidebar.deleteSessions")}
+															</ContextMenuItem>
+														</>
+													)}
+												</ContextMenuContent>
+											</ContextMenu>
+										)}
+										{group.sessions.length === 0 && !pinned.some((session) => session.cwd === group.cwd) && (
+											<p className="py-1 pr-2 pl-7.5 text-xs text-muted-foreground/70">{t("sidebar.noSessions")}</p>
+										)}
+										{sessionList(group.sessions, group.cwd)}
+									</section>
+								);
+							})}
 					</nav>
+					<Dialog open={editGroup?.key === groupKey} onOpenChange={(open) => !open && setEditGroup(undefined)}>
+						<DialogContent className="sm:max-w-sm">
+							<DialogHeader>
+								<DialogTitle>{t("sidebar.groupProject")}</DialogTitle>
+								<DialogDescription>{t("sidebar.groupHint")}</DialogDescription>
+							</DialogHeader>
+							<form
+								className="space-y-4"
+								onSubmit={(e) => {
+									e.preventDefault();
+									saveGroup();
+								}}
+							>
+								<Input
+									autoFocus
+									list="project-groups"
+									maxLength={60}
+									aria-label={t("sidebar.groupProject")}
+									value={editGroup?.name ?? ""}
+									onChange={(e) => editGroup && setEditGroup({ ...editGroup, name: e.target.value })}
+								/>
+								<datalist id="project-groups">
+									{[...new Set(labels.values())].map((name) => (
+										<option value={name} key={name} />
+									))}
+								</datalist>
+								{editGroup?.error && <p className="text-xs text-destructive">{t("sidebar.groupError")}</p>}
+								<DialogFooter>
+									<Button type="button" variant="outline" onClick={() => setEditGroup(undefined)}>
+										{t("common.cancel")}
+									</Button>
+									<Button type="submit">{t("editor.save")}</Button>
+								</DialogFooter>
+							</form>
+						</DialogContent>
+					</Dialog>
 					<DeleteProjectSessionsDialog cwd={deletingCwd} close={() => setDeletingCwd(undefined)} />
 
 					<DesktopUpdateBanner />
@@ -699,7 +869,7 @@ export function Sidebar() {
 					</div>
 				</div>
 			</aside>
-			<SidebarResizeHandle />
+			{!narrow && <SidebarResizeHandle />}
 		</>
 	);
 }

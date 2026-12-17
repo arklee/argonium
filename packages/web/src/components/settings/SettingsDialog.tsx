@@ -1,5 +1,6 @@
 import type {
 	Capability,
+	ModelRef,
 	PermissionRule,
 	PiSettings,
 	ProjectPiSettings,
@@ -17,6 +18,7 @@ import {
 	Info,
 	KeyRound,
 	type LucideIcon,
+	MessageSquareText,
 	MonitorSmartphone,
 	Palette,
 	Puzzle,
@@ -72,7 +74,7 @@ import {
 import { basename, displayPath, thinkingPreferenceLabel } from "@/lib/format";
 import { setThemePreference, type ThemePreference, useThemePreference } from "@/lib/theme";
 import { canSaveMax, thinkingOptions } from "@/lib/thinking-options";
-import { setTurnFoldMode, type TurnFoldMode, useTurnFoldMode } from "@/lib/transcript/fold-mode";
+import { levels, setToolLevel, useToolLevel } from "@/lib/transcript/tool-level";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import type { SlotIcon } from "@/slots/registry";
@@ -87,6 +89,7 @@ type FixedSectionId =
 	| "general"
 	| "presets"
 	| "appearance"
+	| "conversation"
 	| "accounts"
 	| "plugins"
 	| "permissions"
@@ -106,6 +109,7 @@ const FIXED_SECTIONS: {
 }[] = [
 	{ id: "general", order: 10, icon: SlidersHorizontal, component: GeneralSection },
 	{ id: "appearance", order: 20, icon: Palette, component: AppearanceSection },
+	{ id: "conversation", order: 25, icon: MessageSquareText, component: ToolSettings },
 	{ id: "accounts", order: 30, icon: KeyRound, component: ProvidersSection },
 	{ id: "plugins", order: 40, icon: Store, component: PluginsSection, requires: "plugins" },
 	{ id: "presets", order: 50, icon: Blocks, component: PresetsSection, requires: "presets" },
@@ -639,7 +643,7 @@ function AppearanceSection() {
 	const { t } = useTranslation();
 	const [preference, setPreference] = useState(getLanguagePreference);
 	const theme = useThemePreference();
-	const turnFold = useTurnFoldMode();
+
 	return (
 		<>
 			<Group title={t("settings.general.appearance")}>
@@ -668,18 +672,6 @@ function AppearanceSection() {
 							{ value: "dark", label: t("settings.general.themeDark") },
 						]}
 						onChange={setThemePreference}
-					/>
-				</Row>
-				<Row label={t("settings.general.turnFold")} description={t("settings.general.turnFoldDescription")}>
-					<Choice<TurnFoldMode>
-						ariaLabel={t("settings.general.turnFold")}
-						value={turnFold}
-						options={[
-							{ value: "never", label: t("settings.general.turnFoldNever") },
-							{ value: "nextMessage", label: t("settings.general.turnFoldNextMessage") },
-							{ value: "complete", label: t("settings.general.turnFoldComplete") },
-						]}
-						onChange={setTurnFoldMode}
 					/>
 				</Row>
 				{FONT_ROLES.map((role) => (
@@ -737,6 +729,72 @@ function LinuxWindowGroup() {
 					}
 				/>
 			</Row>
+		</Group>
+	);
+}
+
+function ToolSettings() {
+	const { t } = useTranslation();
+	const level = useToolLevel();
+	const policy = useSettings((s) => s.settings?.argon.toolDescriptions);
+	const update = useSettings((s) => s.updateArgon);
+	const active = useApp((s) => (s.activeSessionId ? s.sessionStates[s.activeSessionId]?.model : undefined));
+	const fallback = useSettings((s) => s.settings?.pi.defaultModel);
+	const [selected, setSelected] = useState<ModelRef>();
+	const model = selected ?? active ?? fallback;
+	const overrides = policy?.overrides ?? [];
+	const matching = (item: ModelRef) => item.provider === model?.provider && item.id === model?.id;
+	const override = overrides.find(matching);
+	const change = (value: "inherit" | "always" | "never") => {
+		if (!model) return;
+		const filtered = overrides.filter((item) => !matching(item));
+		if (value !== "inherit") filtered.push({ provider: model.provider, id: model.id, enabled: value === "always" });
+		void update({ toolDescriptions: { enabled: policy?.enabled ?? true, overrides: filtered } });
+	};
+	return (
+		<Group title={t("tools.preferences")}>
+			<Row label={t("tools.detailLevel")} description={t("tools.detailHint")}>
+				<Choice
+					ariaLabel={t("tools.detailLevel")}
+					value={level}
+					options={levels.map((value) => ({ value, label: t(`tools.${value}`) }))}
+					onChange={setToolLevel}
+				/>
+			</Row>
+			{policy && (
+				<>
+					<Row label={t("tools.descriptionSetting")} description={t("tools.descriptionHelp")}>
+						<Switch
+							checked={policy.enabled}
+							aria-label={t("tools.descriptionSetting")}
+							onCheckedChange={(enabled) => void update({ toolDescriptions: { enabled, overrides } })}
+						/>
+					</Row>
+					<Row label={t("tools.modelSetting")} description={t("tools.modelHint")}>
+						<div className="flex flex-col items-end gap-1.5">
+							<ModelCombobox
+								value={model}
+								onChange={setSelected}
+								placeholder={t("tools.chooseModel")}
+								manageProviders={false}
+								className="max-w-56"
+							/>
+							{model && (
+								<Choice
+									value={!override ? "inherit" : override.enabled ? "always" : "never"}
+									ariaLabel={t("tools.modelSetting")}
+									options={[
+										{ value: "inherit", label: t("tools.inherit") },
+										{ value: "always", label: t("tools.always") },
+										{ value: "never", label: t("tools.never") },
+									]}
+									onChange={change}
+								/>
+							)}
+						</div>
+					</Row>
+				</>
+			)}
 		</Group>
 	);
 }

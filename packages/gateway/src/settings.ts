@@ -33,6 +33,7 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 		defaultProjectTrust: "trusted",
 	};
 	const argonDefaults: ArgonSettings = {
+		toolDescriptions: { enabled: true, overrides: [] },
 		gptApplyPatch: false,
 		openaiFeatures: "off",
 		// ARGONIUM_PERMISSION=auto is the starting point; a mode chosen in a client replaces it.

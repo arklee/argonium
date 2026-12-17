@@ -96,8 +96,25 @@ export function wrapFileHref(href: string): string | undefined {
 	return link.kind === "file" ? FILE_LINK_PREFIX + encodeURIComponent(link.target) : undefined;
 }
 
+export function isWrappedFileLink(href: string) {
+	return href.startsWith(FILE_LINK_PREFIX);
+}
+
 export function fileLinkTarget(href: string): string | undefined {
-	return href.startsWith(FILE_LINK_PREFIX) ? decodeURIComponent(href.slice(FILE_LINK_PREFIX.length)) : undefined;
+	if (!href.startsWith(FILE_LINK_PREFIX)) return;
+	try {
+		const target = decodeURIComponent(href.slice(FILE_LINK_PREFIX.length));
+		// A sender can type the sentinel URL directly. Validate the encoded path
+		// too, since the gateway decodes it while resolving a display target.
+		const decoded = decodeURIComponent(target).trim();
+		if (/\p{Cc}/u.test(target) || /\p{Cc}/u.test(decoded) || /^[\\/]{2}/.test(decoded)) return;
+		if (/^file:\/\//i.test(decoded) && !/^file:\/\/(?:localhost)?\/(?![\\/])/i.test(decoded)) return;
+		if (classifyMarkdownLink(decoded).kind !== "file") return;
+		const link = classifyMarkdownLink(target);
+		return link.kind === "file" ? link.target : undefined;
+	} catch {
+		return;
+	}
 }
 
 /** Strips `file://`, `#...` anchors, and trailing `:line[:col]` so `FileIcon` can resolve the extension. */

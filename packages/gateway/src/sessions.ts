@@ -277,6 +277,10 @@ export class SessionRegistry {
 				loaded: session !== undefined,
 				running: session?.running ?? false,
 				...(session?.state.lastRunOutcome ? { lastRunOutcome: session.state.lastRunOutcome } : {}),
+				...(session && (session.state.retry || (!session.running && session.state.queue.pending))
+					? { waiting: true }
+					: {}),
+				...(session && lastRunAborted(session.view) ? { stopped: true } : {}),
 				...(session && session.state.pendingInteractions.length > 0 ? { awaitingInput: true } : {}),
 				...(record.archived ? { archived: true } : {}),
 				...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
@@ -326,7 +330,7 @@ export class SessionRegistry {
 				type: "input",
 				content,
 				requestId: clientMessageId,
-				...(steer ? { whenBusy: "steer" as const } : {}),
+				...(steer ? { whenBusy: "steer" as const, onAbort: "keep" as const } : {}),
 				// Who wrote it travels with the entry itself, so it holds through forks, rewinds and restarts.
 				...(author ? { entry: { kind: USER_ENTRY, data: { author } } } : {}),
 			},
@@ -506,6 +510,18 @@ export class SessionRegistry {
 			record.jobsQuiet = true;
 		});
 		await session.conversation.abort(context);
+	}
+
+	async sendPending(id: string, submissionId: string, runId: string | null) {
+		await this.open(id);
+		const status = await this.engine.sendPending(id, submissionId, runId);
+		if (status === "sent" && this.engine.sessions()[id]?.jobsQuiet) {
+			await this.engine.updateSession(id, (record) => {
+				delete record.jobsQuiet;
+			});
+			await this.engine.subagents.takeHeld(id);
+		}
+		return status;
 	}
 
 	async steerSubagent(id: string, target: string, text: string, clientMessageId: string) {

@@ -333,7 +333,6 @@ export function AskCard({
 								placeholder={prompt.placeholder ?? t("ask.text")}
 								onChange={(event) => update(prompt.id, { customAnswer: event.target.value })}
 								className="min-h-20 rounded-lg text-sm"
-								autoFocus
 							/>
 						</div>
 					)}

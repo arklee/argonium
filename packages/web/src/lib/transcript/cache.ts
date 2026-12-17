@@ -1,9 +1,8 @@
 import type { CacheSnapshot } from "virtua";
+import { clearDisclosures } from "./disclosure";
 import type { ReadingPosition } from "./reading-position";
 
 interface ViewCache {
-	turns: Map<string, boolean>;
-	groups: Map<string, boolean>;
 	heights?: CacheSnapshot;
 }
 const views = new Map<string, ViewCache>();
@@ -23,8 +22,8 @@ export function rememberPosition(id: string, view: ViewCache, position: ReadingP
 
 /** A controlled view owns its cache. Its source id can never collide with an Argon session id. */
 export function transcriptCache(id?: string): ViewCache {
-	if (id === undefined) return { turns: new Map(), groups: new Map() };
-	const view = views.get(id) ?? { turns: new Map<string, boolean>(), groups: new Map<string, boolean>() };
+	if (id === undefined) return {};
+	const view: ViewCache = views.get(id) ?? {};
 	views.delete(id);
 	views.set(id, view);
 	if (views.size > 20) views.delete(views.keys().next().value!);
@@ -33,6 +32,7 @@ export function transcriptCache(id?: string): ViewCache {
 
 /** Confirmed deletion only; omit id on backend change. Late unmounts write to the detached view. */
 export function clearTranscriptCache(id?: string) {
+	clearDisclosures(id);
 	if (id === undefined) {
 		views.clear();
 		positions.clear();

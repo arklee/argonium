@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { copyJson } from "@earendil-works/chord/json";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
@@ -19,7 +20,9 @@ import {
 	defineTool,
 	Harness,
 	hook,
+	InboxDoc,
 	type JsonObject,
+	LiveDoc,
 	section,
 	ToolTask,
 } from "@earendil-works/pi-durable";
@@ -49,7 +52,7 @@ import {
 } from "./interactive-tools.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { needsApproval, readOnlyCommand, suggestRule, wantsOut } from "./permissions.ts";
-import { type DurableView, JOB_ENTRY, type PendingApproval } from "./project.ts";
+import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 import {
@@ -62,6 +65,7 @@ import {
 	subagentPrompt,
 	subagentSessionId,
 } from "./subagents.ts";
+import { configureToolDescriptions } from "./tool-descriptions.ts";
 import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
 
 export const context = BACKGROUND_CONTEXT;
@@ -161,7 +165,8 @@ export interface Engine {
 	/** Change a session's mode; calls already waiting that the new mode lets through run. */
 	setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
 	conversation(id: string): Promise<Conversation | undefined>;
-	/** Withdraw the inputs queued behind a session's running work. */
+	/** Interrupt a specific run for one queued input. */
+	sendPending(id: string, submissionId: string, runId: string | null): Promise<"sent" | "stale" | "busy">;
 	withdraw(submissionIds: readonly unknown[]): Promise<void>;
 	/** Watch one conversation's whole transcript; `listener` gets the first value, then every later one. */
 	watch(conversation: Conversation, listener: (view: DurableView) => void): Promise<() => Promise<void>>;
@@ -215,6 +220,7 @@ export const sessionIdOf = (conversationId: number | string) => `c${conversation
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const models = await setupModels(config.providerEnv, config.home);
 	const settings = openSettings(config);
+	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
 	models.preferred = () => {
 		const model = settings.pi.defaultModel;
 		return model ? { provider: model.provider, modelId: model.id } : undefined;
@@ -923,6 +929,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		}
 	};
 
+	// Concurrent clicks (including another device) must not interrupt the replacement run.
+	const delivering = new Set<string>();
 	return {
 		models,
 		settings,
@@ -1088,6 +1096,53 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			await releaseAllowed(id);
 		},
 		conversation: conversationOf,
+		async sendPending(id, submissionId, runId) {
+			if (delivering.has(id)) return "busy";
+			if (index[id]?.parent) return "stale";
+			delivering.add(id);
+			try {
+				const chat = await required(id);
+				// Reserve in the same transaction as the identity check. A post-tools
+				// boundary cannot consume a follow-up in the run we are about to stop.
+				// If the final boundary wins, it places it in a DIFFERENT task.
+				const claim = await harness.commit(async (tx) => {
+					const { run } = await tx.doc(LiveDoc, chat.id);
+					if ((run ? String(run.taskId) : null) !== runId) return;
+					const { items } = await tx.doc(InboxDoc, chat.id);
+					const target = items.find((item) => String(item.id) === submissionId);
+					if (!target || target.mode === "write" || target.entry?.kind !== USER_ENTRY) return;
+					target.mode = "followUp";
+					return { task: run?.taskId };
+				}, context);
+				if (!claim) return "stale";
+				if (claim.task !== undefined) {
+					// Conversation.abort would also withdraw other queued inputs.
+					await harness.abortTask(claim.task, context);
+					await harness.waitForTask(claim.task, context);
+				}
+				return await harness.commit(async (tx) => {
+					const { run } = await tx.doc(LiveDoc, chat.id);
+					const { items } = await tx.doc(InboxDoc, chat.id);
+					const position = items.findIndex((item) => String(item.id) === submissionId);
+					if (position < 0 || index[id]?.deleted || index[id]?.conversationId !== chat.id) return "stale" as const;
+					const item = items[position]!;
+					if (item.mode === "write") return "stale" as const;
+					item.mode = "steer";
+					if (run) return "busy" as const;
+					// Continue consumes the existing inbox submission, including its images,
+					// author and requestId. Never recreate it from the text preview.
+					if (position > 0) {
+						const first = copyJson(item) as typeof item;
+						items.splice(position, 1);
+						items.unshift(first);
+					}
+					await chat.admit(tx, { type: "continue" });
+					return "sent" as const;
+				}, context);
+			} finally {
+				delivering.delete(id);
+			}
+		},
 		async withdraw(submissionIds) {
 			for (const submissionId of submissionIds) {
 				const submission = await harness.submission(submissionId as never, context);
