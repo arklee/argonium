@@ -186,6 +186,7 @@ export type Capability =
 	| "sessions.contextBreakdown"
 	| "sessions.liveHttp"
 	| "codex.exec"
+	| "jobs.inspect"
 	| "codex.process"
 	| "sessions.skills"
 	| "sessions.reloadResources"
@@ -2051,6 +2052,21 @@ export interface GoalState {
 	budget?: number;
 }
 
+/** Session shell jobs. Output is fetched separately and never advances the agent's cursor. */
+export interface SessionJob {
+	id: string;
+	command: string;
+	cwd: string;
+	toolCallId?: string;
+	startedAt: number;
+	endedAt?: number;
+	tty: boolean;
+	background: boolean;
+	status: "running" | "stopped" | "failed" | "exited";
+	exitCode?: number;
+	error?: string;
+}
+
 /** Full, self-contained state of one loaded session. Clients rebuild from it after (re)connect. */
 export interface SessionState {
 	sessionId: string;
@@ -2128,6 +2144,8 @@ export interface SessionState {
 	subagents?: SubagentRecord[];
 	/** Running background commands of this session on every branch, oldest first ("codex.process"). */
 	processes?: BackgroundProcess[];
+	/** Live shell commands and recent background jobs (jobs.inspect). */
+	jobs?: SessionJob[];
 	/** Absent when Plan Mode is not available in this session (feature off at creation, subagent, older backend). */
 	planMode?: PlanModeState;
 }
@@ -2261,6 +2279,7 @@ export type SessionEvent =
 	| { type: "context_usage_changed"; usage?: ContextUsageInfo }
 	| { type: "branches_changed"; userBranches: (BranchPoint | null)[] }
 	/** Insert or replace `state.subagents` entry by id ("subagents.async"). */
+	| { type: "jobs_changed"; jobs: SessionJob[] }
 	| { type: "subagent_changed"; subagent: SubagentRecord }
 	/** Replace the whole state (used after operations that rebuild history, e.g. compaction). */
 	| { type: "reset"; state: SessionState };
@@ -2997,6 +3016,12 @@ export interface Methods {
 	"sessions.undoEdits": {
 		params: { sessionId: string; editIds: string[] };
 		result: { restored: string[]; skipped: string[] };
+	};
+	"sessions.backgroundJob": { params: { sessionId: string; jobId: string }; result: { moved: boolean } };
+	/** Independent byte offset into the retained output. Data is base64 to preserve split UTF-8 sequences. */
+	"sessions.jobLog": {
+		params: { sessionId: string; jobId: string; offset?: number };
+		result: { from: number; next: number; bytes: number; data: string; ended: boolean };
 	};
 	"sessions.stopProcess": { params: { sessionId: string; processId: number }; result: Record<string, never> };
 	/**

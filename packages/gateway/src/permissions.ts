@@ -198,6 +198,8 @@ export function needsApproval(
 	sandboxed = false,
 ): boolean {
 	if (mode === "full-access" || READ_ONLY_TOOLS.has(call.name)) return false;
+	// Input can run new commands in a previously approved, possibly unsandboxed shell.
+	if (call.name === "job_input") return true;
 	if (rules.some((rule) => rule.tool === call.name && rule.command === undefined)) return false;
 	const command = commandOf(call);
 	if (command !== undefined) {
@@ -227,6 +229,7 @@ export function needsApproval(
  * apart: nothing shorter than the command itself would describe it, and it would never match again.
  */
 export function suggestRule(call: ToolCallCheck): PermissionRule | undefined {
+	if (call.name === "job_input") return;
 	const command = commandOf(call);
 	if (command === undefined) return SHELL_TOOLS.has(call.name) ? undefined : { tool: call.name };
 	const words = commandParts(command)?.find((part) => !readsOnly(part));

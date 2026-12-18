@@ -161,6 +161,7 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 		events.push(target.retry ? { type: "retry_started", ...target.retry } : { type: "retry_ended" });
 	}
 
+	if (!wireEqual(previous.jobs, target.jobs)) events.push({ type: "jobs_changed", jobs: target.jobs ?? [] });
 	for (const subagent of target.subagents ?? []) {
 		const before = previous.subagents?.find((other) => other.id === subagent.id);
 		if (!wireEqual(before, subagent)) events.push({ type: "subagent_changed", subagent });

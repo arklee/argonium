@@ -387,6 +387,8 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 				});
 			return { ...state, extensionStates };
 		}
+		case "jobs_changed":
+			return { ...state, jobs: event.jobs.length ? event.jobs : undefined };
 		case "subagent_changed": {
 			const list = state.subagents ?? [];
 			const index = list.findIndex((record) => record.id === event.subagent.id);

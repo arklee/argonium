@@ -349,6 +349,89 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 	await killGateway();
 }
 
+async function verifyJobs() {
+	await startGateway();
+	const a = new Mirror("jobs");
+	const b = new Mirror("observer");
+	await a.create(home);
+	await b.open(a.state.sessionPath!);
+	const sessionId = a.state.sessionId;
+	const call = (name: string, args: object) => `!!${name} ${JSON.stringify(args)}`;
+	const mode = (mode: "full-access" | "workspace-write" | "read-only") =>
+		a.client.request("sessions.setPermissionMode", { sessionId, mode });
+	await mode("full-access");
+	await a.prompt(call("bash", { command: "echo ready; read answer; echo accepted-$answer; exit 7", tty: true }), "tty");
+	await b.until("foreground", () => !!b.state.jobs?.some((j) => !j.background && j.tty), 8000);
+	const jobId = b.state.jobs![0]!.id;
+	const moved = await b.client.request("sessions.backgroundJob", { sessionId, jobId });
+	await a.until("detached", () => !!a.state.jobs?.find((j) => j.id === jobId && j.background) && a.idle(), 8000);
+	const log = () => b.client.request("sessions.jobLog", { sessionId, jobId, offset: 0 });
+	let frame = await log();
+	for (let i = 0; i < 50 && !frame.bytes; i++) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		frame = await log();
+	}
+	check(
+		"任务：另一客户端让前台 PTY 原地转后台，并独立读取日志",
+		moved.moved && !frame.ended && Buffer.from(frame.data, "base64").toString().includes("ready"),
+	);
+	const other = new Mirror("other");
+	await other.create(home);
+	const inaccessible = await other.client.request("sessions.jobLog", { sessionId: other.state.sessionId, jobId }).then(
+		() => false,
+		() => true,
+	);
+	other.client.close();
+	check("任务：跨会话不可读取任务日志", inaccessible);
+	const input = (chars: string) => call("job_input", { job_id: jobId, chars: `${chars}\n` });
+	await mode("read-only");
+	await a.prompt(input("forbidden"), "deny-input");
+	await a.until(
+		"input denied",
+		() =>
+			a.idle() &&
+			Object.values(a.state.tools).some((t) => t.name === "job_input" && t.output?.includes("writable session")),
+		8000,
+	);
+	await mode("workspace-write");
+	await a.prompt(input("yes"), "input");
+	await a.until("input approval", () => a.state.pendingInteractions.length > 0, 8000);
+	await a.respond("allow");
+	await b.until("exit", () => b.state.jobs?.[0]?.status === "failed" && b.idle(), 8000);
+	const text = Buffer.from((await log()).data, "base64").toString();
+	check(
+		"任务：只读拒绝输入，切回工作区后逐次审批，非零退出可回看",
+		!text.includes("forbidden") && text.includes("accepted-yes") && b.state.jobs?.[0]?.exitCode === 7,
+	);
+	await a.until(
+		"notice",
+		() => a.idle() && a.state.items.some((i) => i.kind === "notice" && i.title.includes(jobId)),
+		8000,
+	);
+	await mode("full-access");
+	await a.prompt(call("bash", { command: "sleep 3; echo claimed", run_in_background: true }), "wait");
+	await a.until(
+		"waiting job",
+		() => a.idle() && !!a.state.jobs?.some((j) => j.status === "running" && j.background),
+		8000,
+	);
+	const waiting = a.state.jobs!.find((j) => j.status === "running")!.id;
+	await a.prompt(call("job_output", { job_id: waiting, wait_seconds: 10 }), "claim");
+	await a.until(
+		"wait result",
+		() =>
+			a.idle() && Object.values(a.state.tools).some((t) => t.name === "job_output" && t.output?.includes("claimed")),
+		10000,
+	);
+	check(
+		"任务：显式等待拿到结果，不重复通知",
+		!a.state.items.some((i) => i.kind === "notice" && i.title.includes(waiting)),
+	);
+	a.client.close();
+	b.client.close();
+	await killGateway();
+}
+
 async function main() {
 	await startGateway();
 	let a = new Mirror("A");
@@ -1737,7 +1820,10 @@ async function main() {
 	r.client.close();
 	await killGateway();
 
-	if (process.platform !== "win32") await verifyExternal();
+	if (process.platform !== "win32") {
+		await verifyExternal();
+		await verifyJobs();
+	}
 
 	// ---- sandbox (where this machine has one) ----
 	await startGateway({ ARGONIUM_SANDBOX: "auto" });

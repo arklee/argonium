@@ -1,5 +1,5 @@
 /**
- * The shell as the model sees it: `bash` and the job tools. All four are thin views of the JobManager, so a command
+ * The shell as the model sees it: `bash` and the job tools. All five are thin views of the JobManager, so a command
  * that outlives its wait is not killed: it goes on as a background job, and its end is told to the session.
  *
  * Results are plain text with fixed markers (`[exit code: N]`, `[still running ...]`), which say what to do next.
@@ -12,6 +12,7 @@ import type { ExecPolicy } from "./policy.ts";
 import { sandboxVerdict } from "./sandbox.ts";
 
 export const JOB_OUTPUT = "job_output";
+export const JOB_INPUT = "job_input";
 export const JOB_KILL = "job_kill";
 export const JOB_LIST = "job_list";
 /** Tools that only look at jobs: they never need approval and are fine while planning. */
@@ -108,6 +109,12 @@ export function createShellTools(host: ShellHost) {
 				description: `Seconds to wait before the command goes on in the background. Default ${DEFAULT_WAIT_SECONDS}.`,
 			}),
 		),
+		tty: opt(
+			bool({
+				description:
+					"Allocate a PTY for interactive programs. Defaults to false. Use with run_in_background to send input.",
+			}),
+		),
 		run_in_background: opt(bool({ description: "Start the command as a background job and return at once." })),
 		...(host.sandboxed()
 			? {
@@ -133,7 +140,7 @@ export function createShellTools(host: ShellHost) {
 		description: [
 			"Run a bash command in the working directory and return its combined stdout and stderr, then `[exit code: N]`.",
 			`A command still running after \`timeout\` seconds (default ${DEFAULT_WAIT_SECONDS}) is not stopped: it becomes a background job, and you are told when it ends. Set \`run_in_background\` for dev servers, watchers and other commands that do not end by themselves, or to keep working during a long build or test run; do not use \`&\` or \`nohup\` for that.`,
-			`Read a job's new output with ${JOB_OUTPUT}, stop it with ${JOB_KILL}. Commands cannot be given input: use flags that make them non-interactive.`,
+			`Read a job's new output with ${JOB_OUTPUT}, stop it with ${JOB_KILL}. Prefer non-interactive flags. For a REPL use tty: true with run_in_background: true and send keystrokes with ${JOB_INPUT}.`,
 			"Long output is cut to its end; the result says where the whole of it is.",
 			...(host.sandboxed() ? [SANDBOX_NOTE] : []),
 		].join("\n"),
@@ -154,6 +161,9 @@ export function createShellTools(host: ShellHost) {
 				policy,
 				shellPath: host.shellPath(),
 				callId: api.callId,
+				owner: String(api.conversationId),
+				displayCommand: args.command,
+				tty: args.tty,
 			});
 			// Output shows as it comes; the Harness keeps the end of it within the tool's limits.
 			const stop = host.jobs.follow(job.id, (text) => api.output(text));
@@ -162,9 +172,10 @@ export function createShellTools(host: ShellHost) {
 			try {
 				// A background command that fails at once (a typo, a missing program) should say so here, not in a later notice.
 				const wait = args.run_in_background ? 1000 : (args.timeout ?? DEFAULT_WAIT_SECONDS) * 1000;
-				await host.jobs.wait(job.id, wait, ctx.abortSignal);
+				await host.jobs.wait(job.id, wait, ctx.abortSignal, "foreground");
+				const moved = host.jobs.requested(job.id);
 				let now = host.jobs.get(job.id) ?? job;
-				if (!now.end && ctx.abortSignal?.aborted && !args.run_in_background) {
+				if (!now.end && ctx.abortSignal?.aborted && !args.run_in_background && !moved) {
 					// The user stopped the turn while it waited on this command: the command goes with it.
 					host.jobs.kill(job.id, "abort");
 					await host.jobs.wait(job.id, 2000);
@@ -190,13 +201,17 @@ export function createShellTools(host: ShellHost) {
 						},
 					};
 				}
+				const beforeNotice = api.retainedOutput().text;
 				host.jobs.markBackground(job.id);
 				say(
-					args.run_in_background
+					args.run_in_background || moved
 						? `[running in the background as job ${job.id}]`
 						: `[still running after ${seconds(now)}s; moved to background job ${job.id}]`,
 				);
 				say(`You will be told when it ends. ${JOB_OUTPUT} reads its new output, ${JOB_KILL} stops it.`);
+				if (args.tty) say(`Interactive PTY: ${JOB_INPUT} sends literal characters. Include a newline to submit.`);
+				else if (/(?:\[[yn]\/[yn]\]|\(yes\/no\)|password:|press (?:any key|enter))\s*[:?]?\s*$/i.test(beforeNotice))
+					say("This command may be waiting for input. Stop it and retry with non-interactive flags or tty: true.");
 				return {
 					details: { jobId: job.id, background: true, exitCode: null },
 					structuredOutput: { output: api.retainedOutput().text, jobId: job.id, background: true },
@@ -218,13 +233,38 @@ export function createShellTools(host: ShellHost) {
 		async execute(args, api, ctx) {
 			const job = owned(api.conversationId, args.job_id);
 			if (!job) return unknownJob(args.job_id);
-			if (args.wait_seconds) await host.jobs.wait(job.id, args.wait_seconds * 1000, ctx.abortSignal);
+			if (args.wait_seconds) await host.jobs.wait(job.id, args.wait_seconds * 1000, ctx.abortSignal, "output");
 			const now = host.jobs.get(job.id) ?? job;
 			const tail = now.end ? describeEnd(now.end) : `[still running, ${seconds(now)}s so far]`;
 			return { output: [{ type: "text", text: report(now, host.jobs.read(job.id), tail) || tail }] };
 		},
 	});
 
+	const jobInput = defineTool({
+		name: JOB_INPUT,
+		description:
+			"Send literal text or control characters to your running background PTY (bash with tty: true). Include a newline to submit. Read the response with job_output. Do not send secrets.",
+		parameters: obj({ job_id: str({ minLength: 1 }), chars: str({ minLength: 1 }) }),
+		async execute(args, api) {
+			const job = owned(api.conversationId, args.job_id);
+			if (!job || job.owner !== String(api.conversationId)) return unknownJob(args.job_id);
+			const session = host.session(api.conversationId);
+			if (session.planning || session.policy.mode === "read-only")
+				return {
+					isError: true,
+					output: [{ type: "text" as const, text: "Terminal input is disabled in read-only and Plan Mode." }],
+				};
+			try {
+				host.jobs.input(job.id, args.chars);
+				return { output: [{ type: "text" as const, text: `Input sent to job ${job.id}.` }] };
+			} catch (error) {
+				return {
+					isError: true,
+					output: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }],
+				};
+			}
+		},
+	});
 	const jobKill = defineTool({
 		name: JOB_KILL,
 		description: "Stop a background job and everything it started.",
@@ -249,13 +289,13 @@ export function createShellTools(host: ShellHost) {
 			const jobs = host.jobs.list(sessionId).filter((job) => job.background);
 			const lines = jobs.map(
 				(job) =>
-					`${job.id}  ${job.end ? describeEnd(job.end) : `[running, ${seconds(job)}s]`}  ${job.command.split("\n").at(-1)?.slice(0, 120)}`,
+					`${job.id}  ${job.tty ? "[tty] " : ""}${job.end ? describeEnd(job.end) : `[running, ${seconds(job)}s]`}  ${job.command.split("\n").at(-1)?.slice(0, 120)}`,
 			);
 			return { output: [{ type: "text", text: lines.join("\n") || "No background jobs." }] };
 		},
 	});
 
-	return [bash, jobOutput, jobKill, jobList];
+	return [bash, jobOutput, jobInput, jobKill, jobList];
 }
 
 /** What a session is told when a job it left running ends. */

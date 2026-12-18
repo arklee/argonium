@@ -40,7 +40,7 @@ import { EditUndo } from "./edit-undo.ts";
 import { JobManager } from "./exec/jobs.ts";
 import { canRead, policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
-import { createShellTools, endNotice } from "./exec/tools.ts";
+import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
 import {
 	ASK,
@@ -783,6 +783,21 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						}
 					}
 
+					if (call.name === JOB_INPUT) {
+						const job = jobs.get((call.arguments as { job_id: string }).job_id);
+						if (
+							modeOf(sessionId) === "read-only" ||
+							!job?.tty ||
+							job.sessionId !== sessionId ||
+							job.owner !== String(api.conversationId) ||
+							job.end ||
+							!job.background
+						) {
+							settle();
+							return { block: "Input requires your own running background PTY in a writable session." };
+						}
+					}
+
 					// The file tools run inside the gateway, where no sandbox reaches: the same policy is checked here.
 					const filePath = (call.arguments as { path?: unknown } | undefined)?.path;
 					if (
@@ -1026,7 +1041,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	jobs.onEnd((job) => {
 		// The model is owed the end of a job it was told would go on; not one it stopped itself, or that went with its
 		// session. One the user stopped, or that ends after the user stopped the reply, does not set the model off.
-		if (!job.background) return;
+		if (!job.background || jobs.hasOutputWaiter(job.id)) return;
 		const byUser = job.end?.kind === "killed" && job.end.by === "user";
 		if (job.end?.kind === "killed" && !byUser) return;
 		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet);

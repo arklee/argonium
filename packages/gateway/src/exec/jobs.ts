@@ -6,12 +6,14 @@
  * shutdown every job is stopped, and after a crash `reconcile` stops what the dead gateway left behind.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { ExecPolicy } from "./policy.ts";
 import { processIdentity, recoverGroup, signalGroup } from "./process-group.ts";
+import { loadTerminalSpawn, type TerminalSpawn } from "./pty.ts";
 import type { Sandbox } from "./sandbox.ts";
 
 /** Kept in memory per job; the whole output is in the job's log file. */
@@ -45,6 +47,8 @@ export interface JobInfo {
 	startedAt: number;
 	endedAt?: number;
 	end?: JobEnd;
+	/** Suppress short foreground commands in the task dock. Once visible, keep their final state. */
+	visible?: boolean;
 	/** The model was told this job went on without it: its end is worth telling too. */
 	background: boolean;
 	/** The file every byte of output goes to. */
@@ -55,11 +59,18 @@ export interface JobInfo {
 	sandboxed: boolean;
 	/** The tool call that started it, for clients to show it there. */
 	callId?: string;
+	tty?: boolean;
+	owner?: string;
+	displayCommand?: string;
 }
 
 interface Job extends JobInfo {
+	pty?: ReturnType<TerminalSpawn>;
+	detachRequested?: boolean;
+	outputWaiters?: number;
 	identity?: string;
-	child?: ChildProcess;
+	pid?: number;
+	reveal?: ReturnType<typeof setTimeout>;
 	ring: Buffer;
 	/** Bytes dropped from the front of `ring`. */
 	dropped: number;
@@ -132,17 +143,25 @@ export class JobManager {
 		shellPath?: string;
 		env?: Record<string, string>;
 		callId?: string;
+		tty?: boolean;
+		owner?: string;
+		displayCommand?: string;
 	}): JobInfo {
 		const running = this.list(options.sessionId).filter((job) => !job.end).length;
 		if (running >= MAX_RUNNING_PER_SESSION)
 			throw new Error(
 				`${running} jobs are already running in this session. Stop one with job_kill before starting another.`,
 			);
-		const id = randomBytes(3).toString("hex");
+		let id: string;
+		do id = randomBytes(3).toString("hex");
+		while (this.jobs.has(id) || existsSync(join(this.dir, `${id}.log`)));
 		const job: Job = {
 			id,
 			sessionId: options.sessionId,
 			command: options.command,
+			tty: options.tty === true,
+			owner: options.owner,
+			displayCommand: options.displayCommand,
 			cwd: options.cwd,
 			startedAt: Date.now(),
 			background: false,
@@ -164,35 +183,65 @@ export class JobManager {
 			job.sandboxed = confined.sandboxed;
 			const [program, ...args] = confined.argv;
 			// Its own process group, so the whole tree can be stopped at once.
-			const child = spawn(program!, args, {
-				cwd: options.cwd,
-				env: { ...process.env, ...NON_INTERACTIVE_ENV, ...options.env },
-				stdio: ["ignore", "pipe", "pipe"],
-				detached: process.platform !== "win32",
-			});
-			job.child = child;
-			if (child.pid) this.identify(job, child.pid);
-			const take = (chunk: Buffer) => this.output(job, chunk);
-			child.stdout?.on("data", take);
-			child.stderr?.on("data", take);
-			child.on("error", (error) => this.finish(job, { kind: "failed", message: error.message }));
-			child.on("close", (exitCode, signal) =>
+			const onExit = (exitCode: number | null, signal?: string | null) =>
 				this.finish(
 					job,
 					job.killedBy
 						? { kind: "killed", by: job.killedBy }
 						: { kind: "exited", exitCode, ...(signal ? { signal } : {}) },
-				),
-			);
+				);
+			if (job.tty) {
+				const startPty = loadTerminalSpawn();
+				if (!startPty) throw new Error("PTY unavailable. Retry without tty for a non-interactive command.");
+				const pty = startPty(program!, args, {
+					cwd: options.cwd,
+					env: { ...process.env, ...options.env, TERM: "xterm-256color" },
+					cols: 100,
+					rows: 30,
+					name: "xterm-256color",
+				});
+				job.pty = pty;
+				job.pid = pty.pid;
+				pty.onData((text) => this.output(job, Buffer.from(text)));
+				pty.onExit(({ exitCode, signal }) => onExit(signal ? null : exitCode, signal ? String(signal) : undefined));
+				pty.on?.("error", (error) => {
+					const code = (error as NodeJS.ErrnoException)?.code;
+					if (process.platform !== "win32" && (code === "EIO" || code === "EAGAIN")) return;
+					if (job.end) return;
+					this.kill(job.id, "session");
+					this.finish(job, { kind: "failed", message: "Terminal I/O error" });
+				});
+			} else {
+				const child = spawn(program!, args, {
+					cwd: options.cwd,
+					env: { ...process.env, ...NON_INTERACTIVE_ENV, ...options.env },
+					stdio: ["ignore", "pipe", "pipe"],
+					detached: process.platform !== "win32",
+				});
+				job.pid = child.pid;
+
+				const take = (chunk: Buffer) => this.output(job, chunk);
+				child.stdout?.on("data", take);
+				child.stderr?.on("data", take);
+				child.on("error", (error) => this.finish(job, { kind: "failed", message: error.message }));
+				child.on("close", onExit);
+			}
+			if (job.pid) this.identify(job, job.pid);
 		} catch (error) {
 			this.finish(job, { kind: "failed", message: error instanceof Error ? error.message : String(error) });
 		}
 		this.persist();
-		this.changed(job.sessionId);
+		if (!job.end)
+			job.reveal = setTimeout(() => {
+				if (job.end || job.background) return;
+				job.visible = true;
+				this.changed(job.sessionId);
+			}, 500);
 		return infoOf(job);
 	}
 
 	private output(job: Job, chunk: Buffer) {
+		if (job.end) return;
 		job.bytes += chunk.length;
 		try {
 			appendFileSync(job.logPath, chunk);
@@ -207,7 +256,7 @@ export class JobManager {
 		}
 		if (job.follower) {
 			job.cursor = job.bytes;
-			job.follower(chunk.toString("utf8"));
+			job.follower(modelOutput(job, chunk.toString("utf8")));
 		}
 		this.wake(job);
 	}
@@ -216,7 +265,9 @@ export class JobManager {
 		if (job.end) return;
 		job.end = end;
 		job.endedAt = Date.now();
-		job.child = undefined;
+		clearTimeout(job.reveal);
+		job.pid = undefined;
+		job.pty = undefined;
 		this.persist();
 		this.wake(job);
 		this.prune(job.sessionId);
@@ -229,12 +280,16 @@ export class JobManager {
 	}
 
 	/** Resolves when the job has ended, `ms` passed, or `signal` fired, whichever is first. Ends nothing. */
-	wait(id: string, ms: number, signal?: AbortSignal): Promise<void> {
+	wait(id: string, ms: number, signal?: AbortSignal, reason: "end" | "foreground" | "output" = "end"): Promise<void> {
 		const job = this.jobs.get(id);
-		if (!job || job.end || ms <= 0 || signal?.aborted) return Promise.resolve();
+		if (!job || job.end || ms <= 0 || signal?.aborted || (reason === "foreground" && job.detachRequested))
+			return Promise.resolve();
+		if (reason === "output") job.outputWaiters = (job.outputWaiters ?? 0) + 1;
 		return new Promise((resolve) => {
 			const done = () => {
-				if (job.end === undefined && !expired && !signal?.aborted) return;
+				if (job.end === undefined && !expired && !signal?.aborted && !(reason === "foreground" && job.detachRequested))
+					return;
+				if (reason === "output" && !job.end) job.outputWaiters = (job.outputWaiters ?? 1) - 1;
 				clearTimeout(timer);
 				job.waiters.delete(done);
 				signal?.removeEventListener("abort", done);
@@ -270,7 +325,45 @@ export class JobManager {
 		const text = job.ring.subarray(from - job.dropped).toString("utf8");
 		const skippedBytes = from - job.cursor;
 		job.cursor = job.bytes;
-		return { text, skippedBytes };
+		return { text: modelOutput(job, text), skippedBytes };
+	}
+
+	/** Release only the original bash wait. The tool decides whether it observed an exit or detached. */
+	requestBackground(id: string) {
+		const job = this.jobs.get(id);
+		if (!job || job.end || job.background || job.detachRequested) return false;
+		job.detachRequested = true;
+		this.wake(job);
+		return true;
+	}
+	requested(id: string) {
+		return !!this.jobs.get(id)?.detachRequested;
+	}
+	hasOutputWaiter(id: string) {
+		return !!this.jobs.get(id)?.outputWaiters;
+	}
+
+	input(id: string, chars: string) {
+		const job = this.jobs.get(id);
+		if (!job?.pty || !job.background || job.end || job.killedBy)
+			throw new Error("Input needs a live background job started with tty: true.");
+		if (!chars || Buffer.byteLength(chars) > 65536) throw new Error("Send between 1 and 65536 bytes.");
+		job.pty.write(chars);
+	}
+
+	/** Independent byte cursors for viewers. Clients decode chunks with a streaming UTF-8 decoder. */
+	observe(id: string, sessionId: string, offset?: number) {
+		const job = this.jobs.get(id);
+		if (!job || job.sessionId !== sessionId) return;
+		const start = Math.min(job.bytes, Math.max(job.dropped, offset ?? Math.max(0, job.bytes - 65536)));
+		const data = job.ring.subarray(start - job.dropped, start - job.dropped + 65536);
+		return {
+			from: start,
+			next: start + data.length,
+			bytes: job.bytes,
+			data: data.toString("base64"),
+			ended: !!job.end,
+		};
 	}
 
 	get(id: string): JobInfo | undefined {
@@ -285,7 +378,8 @@ export class JobManager {
 	/** The model was told the job goes on without it. */
 	markBackground(id: string) {
 		const job = this.jobs.get(id);
-		if (!job || job.background) return;
+		if (!job || job.end || job.background) return;
+		clearTimeout(job.reveal);
 		job.background = true;
 		this.changed(job.sessionId);
 	}
@@ -293,9 +387,10 @@ export class JobManager {
 	/** Stop a job's whole process tree. False when there is no such running job. */
 	kill(id: string, by: Extract<JobEnd, { kind: "killed" }>["by"]): boolean {
 		const job = this.jobs.get(id);
-		if (!job?.child?.pid || job.end) return false;
+		if (!job?.pid || job.end || job.killedBy) return false;
 		job.killedBy = by;
-		signalGroup(job.child.pid, "SIGKILL");
+		signalGroup(job.pid, "SIGKILL");
+		if (job.pty && process.platform === "win32") job.pty.kill();
 		return true;
 	}
 
@@ -357,11 +452,11 @@ export class JobManager {
 	private persist() {
 		const running: Persisted[] = [...this.external.values()];
 		for (const job of this.jobs.values()) {
-			if (job.end || !job.child?.pid) continue;
+			if (job.end || !job.pid) continue;
 			running.push({
 				id: job.id,
 				sessionId: job.sessionId,
-				pid: job.child.pid,
+				pid: job.pid,
 				identity: job.identity,
 				command: job.command,
 				startedAt: job.startedAt,
@@ -376,14 +471,22 @@ export class JobManager {
 	}
 }
 
+function modelOutput(job: Job, text: string) {
+	return job.tty ? stripVTControlCharacters(text).replaceAll("\r\n", "\n").replaceAll("\r", "\n") : text;
+}
+
 const infoOf = (job: Job): JobInfo => ({
 	id: job.id,
+	tty: job.tty,
+	owner: job.owner,
+	displayCommand: job.displayCommand,
 	sessionId: job.sessionId,
 	command: job.command,
 	cwd: job.cwd,
 	startedAt: job.startedAt,
 	...(job.endedAt === undefined ? {} : { endedAt: job.endedAt }),
 	...(job.end ? { end: job.end } : {}),
+	visible: job.visible,
 	background: job.background,
 	logPath: job.logPath,
 	bytes: job.bytes,

@@ -82,6 +82,22 @@ describe.skipIf(!sandbox.enforces)("commands are held to the policy", () => {
 		expect(free.now.sandboxed).toBe(false);
 	});
 
+	test("PTY input cannot bypass the command sandbox", async () => {
+		const job = jobs.start({
+			sessionId: "s",
+			command: `read line; echo "$line" > allowed; echo "$line" > ${join(outside, "pty-escaped")}`,
+			tty: true,
+			cwd: project,
+			policy: policy("workspace-write"),
+		});
+		jobs.markBackground(job.id);
+		jobs.input(job.id, "sandboxed\n");
+		await jobs.wait(job.id, 4000);
+		expect(jobs.get(job.id)?.sandboxed).toBe(true);
+		expect(readFileSync(join(project, "allowed"), "utf8")).toBe("sandboxed\n");
+		expect(existsSync(join(outside, "pty-escaped"))).toBe(false);
+	});
+
 	test("a policy holds for the life of the process it was started under", async () => {
 		const job = jobs.start({
 			sessionId: "s",

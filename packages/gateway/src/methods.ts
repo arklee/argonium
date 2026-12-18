@@ -32,6 +32,7 @@ export const CAPABILITIES: string[] = [
 	"devices",
 	"users",
 	"codex.process",
+	"jobs.inspect",
 	"subagents",
 	"subagents.manage",
 	"subagents.customize",
@@ -232,6 +233,18 @@ export function createHandler(options: {
 		}),
 		"subagents.deliver": async ({ sessionId }) => ({ delivered: await registry.deliverSubagents(sessionId) }),
 		"subagents.stop": async ({ sessionId, target }) => ({ stopped: await registry.stopSubagents(sessionId, target) }),
+		"sessions.backgroundJob": ({ sessionId, jobId }) => {
+			const job = engine.jobs.get(jobId);
+			if (!job || job.sessionId !== sessionId) throw new RequestError("not_found", "No such job in this session.");
+			return { moved: engine.jobs.requestBackground(jobId) };
+		},
+		"sessions.jobLog": ({ sessionId, jobId, offset }) => {
+			if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
+				throw new RequestError("bad_request", "Invalid byte offset.");
+			const frame = engine.jobs.observe(jobId, sessionId, offset);
+			if (!frame) throw new RequestError("not_found", "No such job in this session.");
+			return frame;
+		},
 		"sessions.stopProcess": async ({ sessionId, processId }) => {
 			await registry.stopProcess(sessionId, processId);
 			return empty;

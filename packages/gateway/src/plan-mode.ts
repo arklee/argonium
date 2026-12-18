@@ -27,6 +27,7 @@ export function readPlan(path: string): string | undefined {
 
 /** No file exception for read-only workers. Recheck this even when a parked approval resumes. */
 export function planModeVerdict(call: ToolCallCheck, cwd: string, planPath: string): string | undefined {
+	if (call.name === "job_input") return "Plan Mode does not allow terminal input.";
 	const input = (call.arguments ?? {}) as { path?: unknown; command?: unknown };
 	if (call.name === "read" || call.name === "edit" || call.name === "write") {
 		if (planPath && typeof input.path === "string" && resolve(cwd, input.path) === planPath) {

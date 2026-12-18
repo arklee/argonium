@@ -157,3 +157,74 @@ test.each(["different-process", undefined])("recovery never kills an unverified 
 	jobs.kill(job.id, "user");
 	await jobs.wait(job.id, 5000);
 });
+
+test("a user can detach the same process without releasing other waits or consuming its output", async () => {
+	const { jobs, start } = open();
+	const { id } = start("printf first; sleep 0.3; printf second");
+	const wait = jobs.wait(id, 5000, undefined, "foreground");
+	const end = jobs.wait(id, 5000, undefined, "output");
+	expect(jobs.requestBackground(id)).toBe(true);
+	expect(jobs.requestBackground(id)).toBe(false);
+	await wait;
+	jobs.markBackground(id);
+	expect(jobs.get(id)?.background).toBe(true);
+	expect(jobs.get(id)?.end).toBeUndefined();
+	expect(jobs.hasOutputWaiter(id)).toBe(true);
+	await end;
+	expect(jobs.requestBackground(id)).toBe(false);
+	expect(jobs.observe(id, "other")).toBeUndefined();
+	const frame = jobs.observe(id, "s1", 0)!;
+	expect(Buffer.from(frame.data, "base64").toString()).toBe("firstsecond");
+	expect(jobs.observe(id, "s1", frame.next)?.data).toBe("");
+	expect(jobs.read(id)?.text).toBe("firstsecond");
+	expect(jobs.read(id)?.text).toBe("");
+	expect(() => jobs.input(id, "test")).toThrow();
+});
+
+test("aborting an output wait preserves completion delivery", async () => {
+	const { jobs, start } = open();
+	const { id } = start("sleep 30");
+	const c = new AbortController();
+	const pending = jobs.wait(id, 5000, c.signal, "output");
+	c.abort();
+	await pending;
+	expect(jobs.hasOutputWaiter(id)).toBe(false);
+	expect(() => jobs.input(id, "test")).toThrow();
+	jobs.kill(id, "user");
+	await jobs.wait(id, 2000);
+});
+
+test("real PTY accepts input, preserves terminal output for viewers and strips escapes for the model", async () => {
+	const { jobs, home } = open();
+	const { id } = jobs.start({
+		sessionId: "s",
+		tty: true,
+		cwd: home,
+		policy: policyFor({ mode: "workspace-write", home, cwd: home }),
+		command: `test -t 0 && test -t 1 || exit 12; read line; printf '\\033[32manswer=%s\\033[0m\\n' "$line"`,
+	});
+	expect(() => jobs.input(id, "no")).toThrow();
+	jobs.markBackground(id);
+	jobs.input(id, "你好\n");
+	await jobs.wait(id, 3000);
+	expect(jobs.get(id)?.end).toEqual({ kind: "exited", exitCode: 0 });
+	const frame = jobs.observe(id, "s")!;
+	expect(Buffer.from(frame.data, "base64").toString()).toContain("\x1b[32manswer=你好");
+	expect(jobs.read(id)?.text).toContain("answer=你好\n");
+	expect(() => jobs.input(id, "no")).toThrow();
+});
+
+test("a PTY can be stopped while blocked on input", async () => {
+	const { jobs, home } = open();
+	const { id } = jobs.start({
+		sessionId: "s",
+		tty: true,
+		cwd: home,
+		policy: policyFor({ mode: "workspace-write", home, cwd: home }),
+		command: "read line",
+	});
+	jobs.markBackground(id);
+	expect(jobs.kill(id, "user")).toBe(true);
+	await jobs.wait(id, 3000);
+	expect(jobs.get(id)?.end).toEqual({ kind: "killed", by: "user" });
+});

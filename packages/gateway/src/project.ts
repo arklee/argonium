@@ -410,19 +410,34 @@ export function projectSession(
 	// A background job shows on the call that started it and, while it runs, in the session's list of processes,
 	// where it can be stopped whatever the transcript shows.
 	const processes: NonNullable<SessionState["processes"]> = [];
+	const jobs: NonNullable<SessionState["jobs"]> = [];
 	for (const job of meta.jobs?.() ?? []) {
+		if (!job.visible && !job.background) continue;
+		const status = !job.end
+			? "running"
+			: job.end.kind === "killed"
+				? "stopped"
+				: job.end.kind === "exited" && job.end.exitCode === 0
+					? "exited"
+					: "failed";
+		jobs.push({
+			id: job.id,
+			command: job.displayCommand ?? job.command,
+			cwd: job.cwd,
+			toolCallId: job.callId,
+			startedAt: job.startedAt,
+			endedAt: job.endedAt,
+			tty: !!job.tty,
+			background: job.background,
+			status,
+			...(job.end?.kind === "exited" && job.end.exitCode !== null ? { exitCode: job.end.exitCode } : {}),
+			...(job.end?.kind === "failed" ? { error: job.end.message } : {}),
+		});
 		if (!job.background) continue;
 		const id = processIdOf(job.id);
 		const callId = job.callId ?? "";
 		const tool = tools[callId];
 		if (tool) {
-			const status = !job.end
-				? "running"
-				: job.end.kind === "exited"
-					? "exited"
-					: job.end.kind === "killed"
-						? "stopped"
-						: "failed";
 			tools[callId] = {
 				...tool,
 				process: {
@@ -443,6 +458,7 @@ export function projectSession(
 				startedAt: job.startedAt,
 			});
 	}
+	if (jobs.length) state.jobs = jobs;
 	if (processes.length > 0) state.processes = processes;
 	const subagents = meta.subagents?.();
 	if (subagents?.length) state.subagents = subagents;
@@ -583,6 +599,18 @@ export function toolDisplay(name: string, args: unknown): ToolDisplay | undefine
 			title: "bash",
 			command: input.command,
 			...(input.run_in_background === true ? { background: true } : {}),
+		};
+	if (
+		["job_input", "job_output", "job_kill"].includes(name) &&
+		typeof input.job_id === "string" &&
+		/^[a-f0-9]{6}$/.test(input.job_id)
+	)
+		return {
+			kind: "process",
+			title: name,
+			action: name === "job_input" ? "write" : name === "job_kill" ? "stop" : "poll",
+			processId: processIdOf(input.job_id),
+			...(typeof input.chars === "string" ? { input: input.chars } : {}),
 		};
 	if (name === "Agent" && typeof input.prompt === "string")
 		return {
