@@ -320,8 +320,8 @@ function tokenMatches(candidate: string, token: string): boolean {
 	return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The desktop app serves the web client to itself from this origin; no website can have it. */
-const DESKTOP_ORIGIN = "argonium://app";
+// Embedded desktop assets. Tauri uses a custom protocol on macOS/Linux and a virtual host on Windows.
+const DESKTOP_ORIGINS = new Set(["argonium://app", "tauri://localhost", "http://tauri.localhost"]);
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -338,7 +338,7 @@ function hostAllowed(request: IncomingMessage, config: GatewayConfig): boolean {
  */
 function originAllowed(request: IncomingMessage, config: GatewayConfig): boolean {
 	const origin = request.headers.origin;
-	if (!origin || origin === DESKTOP_ORIGIN) return true;
+	if (!origin || DESKTOP_ORIGINS.has(origin)) return true;
 	if (config.allowedOrigins.includes(origin)) return true;
 	try {
 		return new URL(origin).host === request.headers.host;

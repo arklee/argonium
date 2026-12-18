@@ -7,40 +7,24 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleGateway } from "./bundle-gateway.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const run = (command, args, options = {}) => execFileSync(command, args, { stdio: "inherit", cwd: root, ...options });
 const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
-run("npm", ["run", "build", "-w", "@argonium/web"]);
+if (process.env.npm_execpath) run(process.execPath, [process.env.npm_execpath, "run", "build", "-w", "@argonium/web"]);
+else run("npm", ["run", "build", "-w", "@argonium/web"]);
 
 const name = `argonium-gateway-${version}-${process.platform}-${process.arch}`;
 const out = join(root, "dist", name);
 rmSync(out, { recursive: true, force: true });
-mkdirSync(join(out, "gateway"), { recursive: true });
+bundleGateway(root, out);
 mkdirSync(join(out, "bin"), { recursive: true });
 
-run(join(root, "node_modules/.bin/esbuild"), [
-	join(root, "packages/gateway/src/cli.ts"),
-	"--bundle",
-	"--platform=node",
-	"--format=esm",
-	"--target=node22",
-	`--outfile=${join(out, "gateway/gateway.mjs")}`,
-	// A native module: shipped next to the bundle.
-	"--external:@lydell/node-pty",
-	"--banner:js=import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
-	"--log-level=warning",
-]);
-const pty = join(root, "node_modules/@lydell");
-for (const module of ["node-pty", `node-pty-${process.platform}-${process.arch}`]) {
-	if (!existsSync(join(pty, module)))
-		throw new Error(`Missing ${module}: the terminal's native module for this platform is not installed.`);
-	cpSync(join(pty, module), join(out, "gateway/node_modules/@lydell", module), { recursive: true });
-}
 // The gateway finds the web client in ../web/dist from its own file.
 cpSync(join(root, "packages/web/dist"), join(out, "web/dist"), { recursive: true });
 

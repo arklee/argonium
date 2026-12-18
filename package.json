@@ -22,13 +22,19 @@
 		"lint": "biome check .",
 		"format": "biome check --write .",
 		"argonium": "npm run cli -w @argonium/gateway --",
-		"desktop": "npm run build -w @argonium/web && npm run start -w @argonium/desktop",
-		"package:desktop": "npm run package -w @argonium/desktop",
+		"desktop": "node packages/desktop-tauri/run.mjs desktop",
+		"client": "node packages/desktop-tauri/run.mjs client",
+		"desktop:electron": "npm run build -w @argonium/web && npm run start -w @argonium/desktop",
+		"package:desktop": "node packages/desktop-tauri/run.mjs desktop --package",
+		"package:client": "node packages/desktop-tauri/run.mjs client --package",
+		"smoke:desktop:mac": "node packages/desktop-tauri/smoke.mjs",
+		"package:electron": "npm run package -w @argonium/desktop",
 		"package:gateway": "node scripts/package-gateway.mjs",
 		"relay": "npm run start -w @argonium/relay"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.4.0",
+		"esbuild": "^0.28.2",
 		"typescript": "^5.9.0"
 	}
 }

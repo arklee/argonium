@@ -1,6 +1,6 @@
 # Argonium
 
-Argonium 从 Argon 演变而来。现在，常驻的 Node.js 网关通过 Pi Durable 运行编程助手，持有对话、工具和工作目录。浏览器和 Electron 桌面窗口运行同一套 Web 客户端。关掉一个客户端后，仍在运行的网关可以继续工作，其他设备可以接着看、接着答。
+Argonium 从 Argon 演变而来。现在，常驻的 Node.js 网关通过 Pi Durable 运行编程助手，持有对话、工具和工作目录。浏览器和 Tauri 桌面窗口运行同一套 Web 客户端。关掉一个客户端后，仍在运行的网关可以继续工作，其他设备可以接着看、接着答。
 
 ## 从哪里读
 
@@ -33,8 +33,8 @@ npm run dev
 | ------------------------------- | -------------------------------------------------------------------------------------------- |
 | `npm run build`                 | 类型检查并构建 Web 到 `packages/web/dist`。网关启动时可发现并托管它。                        |
 | `npm run argonium -- serve`     | 单独启动网关。另开终端执行 `npm run argonium -- pair` 可给所有者的设备配对。默认只监听本机。 |
-| `npm run desktop`               | 构建 Web 后启动 Electron。默认探测本机网关，必要时拉起子进程。                               |
+| `npm run desktop`               | 启动 Tauri 完整版，探测本机网关，必要时启动随包网关。纯客户端用 `npm run client`。                               |
 | `npm run typecheck`、`npm test` | 运行各工作区已定义的类型检查、单元和组件测试。                                               |
 | `npm run verify`                | 用临时数据目录和脚本模型验证网关。占用本机端口 `7993`，会启动、强制停止并重启测试用网关。    |
 
-独立网关包、桌面包和可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。
+桌面端另需 Rust 和系统依赖。三种发行包、Electron 回退和验收步骤见[桌面端](docs/desktop-tauri.md)。可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。

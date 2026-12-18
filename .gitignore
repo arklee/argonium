@@ -4,3 +4,7 @@ data
 .claude
 
 /.env
+
+/packages/desktop-tauri/src-tauri/target/
+/packages/desktop-tauri/src-tauri/gen/
+/packages/desktop-tauri/src-tauri/runtime/
