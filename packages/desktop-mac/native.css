@@ -1,0 +1,38 @@
+/* One continuous material underneath the page. The opaque workspace masks it even during sidebar animation. */
+:root:not([data-material="solid"]) body:has(.window-workspace) {
+	background: transparent;
+}
+:root:not([data-material="solid"]) .window-workspace {
+	background: var(--background);
+}
+/* Cut an inset, rounded opening into the opaque page without syncing DOM geometry over IPC. */
+:root:not([data-material="solid"]) .window-sidebar:not(.fixed) {
+	position: relative;
+	background: transparent;
+	--muted-foreground: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
+	--sidebar-accent: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+	--sidebar-border: color-mix(in srgb, var(--sidebar-foreground) 18%, transparent);
+}
+:root:not([data-material="solid"]) .window-sidebar:not(.fixed)::before {
+	content: "";
+	position: absolute;
+	inset: 6px 4px 6px 6px;
+	border-radius: 18px;
+	background: color-mix(in srgb, var(--sidebar) 50%, transparent);
+	box-shadow:
+		0 0 0 16px var(--background),
+		inset 0 1px 0 #ffffff36,
+		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, transparent);
+	pointer-events: none;
+}
+:root:not([data-material="solid"]) .window-sidebar:not(.fixed) > div {
+	position: relative;
+	padding: 0 4px 6px;
+}
+:root:not([data-material="solid"]) .window-sidebar.fixed {
+	background: color-mix(in srgb, var(--sidebar) 88%, transparent);
+	backdrop-filter: blur(24px);
+}
+:root:not([data-material="solid"]) .window-sidebar-header {
+	letter-spacing: -0.01em;
+}
