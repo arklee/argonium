@@ -8,7 +8,7 @@ import {
 	type SubagentRecord,
 } from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { routeMention } from "@/lib/subagent-mentions";
+import { instanceMention, routeMention } from "@/lib/subagent-mentions";
 import { nativeSubagentOwner, useNativeLinks } from "@/lib/subagents";
 import { isOwnerAvailable, useSlots } from "@/slots/registry";
 import { useApp } from "@/stores/app";
@@ -143,6 +143,29 @@ it("keeps selection and pending drafts with the owner through moves and transien
 	});
 	expect(views.useSelection.getState().selected.size).toBe(0);
 	stop();
+	instance.dispose();
+});
+
+it("only offers external continuation after a round with a resumable session", () => {
+	const { instance, views, scope } = setup();
+	instance.commit();
+	const row: SubagentRecord = {
+		...record,
+		sessionPath: undefined,
+		sessionId: undefined,
+		external: { task: "test", transport: "acp", resumable: true },
+	};
+	const active = nativeItems(views, scope, [row], true)[0]!;
+	expect(active.stop).toBeDefined();
+	expect(active.steer).toBeUndefined();
+	expect(active.transcript).toBeUndefined();
+	const done = { ...row, status: "completed" as const };
+	expect(nativeItems(views, scope, [done], true)[0]?.steer).toBeDefined();
+	expect(nativeItems(views, scope, [done], true, false)[0]?.steer).toBeUndefined();
+	expect(nativeItems(views, scope, [row], true, false)[0]?.stop).toBeDefined();
+	expect(
+		nativeItems(views, scope, [{ ...done, external: { ...row.external!, resumable: false } }], true)[0]?.steer,
+	).toBeUndefined();
 	instance.dispose();
 });
 
@@ -342,5 +365,40 @@ it("keeps ordinary prompts, file references, images and disabled or replaced men
 		kind: "prompt",
 		text: "@unknown task",
 	});
+	instance.dispose();
+});
+
+it("keeps legacy instance handles reachable without stealing the new-task mention", () => {
+	expect(instanceMention({ ...record, handle: "explore" }, new Set())).toBe(record.id);
+	expect(instanceMention(record, new Set(["bravo"]))).toBe(record.id);
+	expect(instanceMention({ ...record, handle: "explore-1" }, new Set(["explore"]))).toBe("explore-1");
+});
+
+it("blocks both external types and existing sessions in restricted modes while keeping native delegation", async () => {
+	const { client, request, instance } = setup();
+	request.mockResolvedValue({ agents: [{ name: "codex", transport: "cli" }, { name: "explore" }] });
+	const active = {
+		...session,
+		subagents: [
+			{
+				...record,
+				handle: "codex-1",
+				agent: "codex",
+				external: { transport: "cli" as const, task: "x", resumable: true },
+			},
+		],
+	};
+	for (const state of [
+		{ ...active, planMode: { active: true, planPath: "p" } },
+		{ ...active, permissionMode: "read-only" as const },
+	]) {
+		for (const target of ["codex", "codex-1", record.id])
+			expect(await routeMention(client, state, `@${target} task`, undefined, 0)).toEqual({ kind: "blocked" });
+		expect(await routeMention(client, state, "@explore task", undefined, 0)).toEqual({
+			kind: "mention",
+			target: "explore",
+		});
+	}
+	expect(await routeMention(client, active, "@codex task", undefined, 0)).toEqual({ kind: "mention", target: "codex" });
 	instance.dispose();
 });

@@ -421,11 +421,20 @@ export function SubagentsPanel({
 			</div>
 			{children ?? (
 				<div className="min-h-0 flex-1 space-y-2 overflow-auto p-4 text-sm whitespace-pre-wrap wrap-anywhere">
+					{selected.external && (
+						<>
+							<div className="text-xs font-medium text-muted-foreground">
+								{selected.agentDisplayName} · {selected.external.transport.toUpperCase()} ·{" "}
+								{t("subagents.externalTask")}
+							</div>
+							<div className="mb-4 rounded-lg bg-muted/60 p-3">{selected.external.task}</div>
+						</>
+					)}
 					<div className="text-xs text-muted-foreground">
 						{selected.activity || t(`subagents.status.${selected.status}`)}
 					</div>
 					{selected.error && <div className="text-destructive">{selected.error}</div>}
-					<div>{selected.resultPreview || selected.description}</div>
+					<div>{selected.external ? selected.external.report : selected.resultPreview || selected.description}</div>
 				</div>
 			)}
 			{selected.steer && (

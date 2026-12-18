@@ -27,6 +27,7 @@ export interface SubagentViewItem
 		Partial<
 			Pick<
 				SubagentRecord,
+				| "external"
 				| "mode"
 				| "round"
 				| "delivery"

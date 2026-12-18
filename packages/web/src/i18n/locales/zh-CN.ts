@@ -1305,6 +1305,9 @@ export const zhCN = {
 			removeClears: "下面这些设置指向它，会被清除：",
 		},
 		subagents: {
+			localTitle: "网关上的外部代理",
+			localHint:
+				"用 @名称 分派任务。每轮确认后，代理使用本机账号在 Argonium 沙箱外运行。只传递任务说明，代理可以读写工作区文件。",
 			runTitle: "运行",
 			maxConcurrent: "后台并发上限",
 			maxConcurrentDesc: "每个会话同时运行的子代理数量。超出时会告诉模型自己做或稍后再派。",
@@ -2989,6 +2992,9 @@ export const zhCN = {
 		toBackground: "转到后台",
 		toBackgroundHint: "让它继续运行，主 agent 不再等待；结束后结果会自动送回",
 		continue: "发送",
+		externalBlocked: "只读或规划模式下不能调用外部代理。",
+		externalTask: "本轮任务",
+		externalHint: "{{agent}} · 确认后只发送任务说明",
 		newSubagent: "新子代理",
 		continuePlaceholder: "继续和这个子代理对话…",
 		fromSubagent: "来自子代理 @{{name}}",

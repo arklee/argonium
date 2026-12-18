@@ -114,7 +114,11 @@ export class LoadedSession {
 				subagents: () =>
 					this.engine.subagents
 						.list(this.id)
-						.map((record) => ({ ...record, sessionPath: sessionPathOf(subagentSessionId(this.id, record.id)) })),
+						.map((record) =>
+							record.external
+								? record
+								: { ...record, sessionPath: sessionPathOf(subagentSessionId(this.id, record.id)) },
+						),
 				branchPoints: (userMessages) => branchPoints(this.record.branches, this.record.conversationId, userMessages),
 			},
 			approvals,

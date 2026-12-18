@@ -173,6 +173,7 @@ export function nativeItems(
 	scope: SessionScope,
 	records: readonly SubagentRecord[],
 	writable: boolean,
+	externalAllowed = true,
 ): ViewItem[] {
 	const { client } = views.bindings;
 	const sessionId = scope.owner.id;
@@ -195,7 +196,12 @@ export function nativeItems(
 		}
 		if (record.mode === "foreground" && record.status === "running")
 			item.background = () => views.background(sessionId, record, scope);
-		if (!isActiveSubagent(record.status) && !record.sessionPath) return item;
+		if (
+			record.external
+				? !externalAllowed || isActiveSubagent(record.status) || !record.external.resumable
+				: !isActiveSubagent(record.status) && !record.sessionPath
+		)
+			return item;
 		item.steer = (text) =>
 			views.run(
 				sessionId,

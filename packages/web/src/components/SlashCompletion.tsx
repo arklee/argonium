@@ -5,7 +5,7 @@ import { usePluginMentionSuggestions } from "@/gui/adapters/composer";
 import { t as translate } from "@/i18n";
 import { ARGON_COMMANDS } from "@/lib/builtin-commands";
 import { type ComposerEdit, editedText, mentionAtCursor, type Suggestion, textEdit } from "@/lib/composer-completion";
-import { canMention } from "@/lib/subagent-mentions";
+import { canMention, canRunExternal, instanceMention } from "@/lib/subagent-mentions";
 import { isActiveSubagent, useAsyncSubagents } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
@@ -219,6 +219,7 @@ function useMentionSuggestions(sessionId: string, text: string, cursor: number):
 	);
 	const match = useMemo(() => mentionAtCursor(text, cursor), [text, cursor]);
 	const wanted = asyncSubagents && eligible && !!match?.atStart;
+	const externalAllowed = useApp((s) => canRunExternal(s.sessionStates[sessionId]));
 	const records = useApp((s) => s.sessionStates[sessionId]?.subagents);
 	const cwd = useApp((s) => s.sessionStates[sessionId]?.cwd);
 	const [types, setTypes] = useState<{ sessionId: string; agents: SubagentInfo[] }>();
@@ -226,7 +227,7 @@ function useMentionSuggestions(sessionId: string, text: string, cursor: number):
 		if (!wanted) return;
 		let cancelled = false;
 		getClient()
-			.request("subagents.list", { cwd })
+			.request("subagents.list", { cwd, enabledOnly: true })
 			.then(({ agents }) => {
 				if (!cancelled) setTypes({ sessionId, agents });
 			})
@@ -243,37 +244,51 @@ function useMentionSuggestions(sessionId: string, text: string, cursor: number):
 		const matches = (name: string) => name.toLowerCase().startsWith(query);
 		const seen = new Set<string>();
 		const out: Suggestion[] = [];
+		const agents = types?.sessionId === sessionId ? types.agents : [];
+		const names = new Set(agents.map((agent) => agent.name.toLowerCase()));
 		const ordered = [...(records ?? [])].sort(
 			(a, b) => Number(isActiveSubagent(b.status)) - Number(isActiveSubagent(a.status)) || b.createdAt - a.createdAt,
 		);
 		for (const record of ordered) {
-			const key = record.handle.toLowerCase();
-			if (seen.has(key) || !matches(record.handle)) continue;
+			if (
+				record.external &&
+				(!externalAllowed ||
+					isActiveSubagent(record.status) ||
+					!record.external.resumable ||
+					!agents.some((type) => type.name === record.agent && type.transport === record.external?.transport))
+			)
+				continue;
+			const handle = instanceMention(record, names);
+			const key = handle.toLowerCase();
+			if (seen.has(key) || (!matches(handle) && !matches(record.handle))) continue;
 			seen.add(key);
 			out.push({
 				key: `subagent:${record.id}`,
-				label: `@${record.handle}`,
-				description: record.description,
+				label: `@${handle}`,
+				description: handle === record.handle ? record.description : `${record.handle} · ${record.description}`,
 				badge: translate(`subagents.status.${record.status}`),
 				kind: "mention",
-				edit: match.edit(record.handle),
+				edit: match.edit(handle),
 			});
 		}
-		for (const agent of types && types.sessionId === sessionId ? types.agents : []) {
+		for (const agent of agents) {
+			if (agent.transport && !externalAllowed) continue;
 			const key = agent.name.toLowerCase();
 			if (seen.has(key) || !matches(agent.name)) continue;
 			seen.add(key);
 			out.push({
 				key: `agent:${agent.name}`,
 				label: `@${agent.name}`,
-				description: agent.description,
-				badge: translate("subagents.newSubagent"),
+				description: agent.transport
+					? translate("subagents.externalHint", { agent: agent.displayName ?? agent.name })
+					: agent.description,
+				badge: agent.transport?.toUpperCase() ?? translate("subagents.newSubagent"),
 				kind: "mention",
 				edit: match.edit(agent.name),
 			});
 		}
 		return out.slice(0, 20);
-	}, [wanted, match, records, types, sessionId]);
+	}, [wanted, match, records, types, sessionId, externalAllowed]);
 }
 
 export function SlashCompletionMenu({

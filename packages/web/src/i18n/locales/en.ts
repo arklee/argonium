@@ -1331,6 +1331,9 @@ export const en = {
 			removeClears: "These settings name it and will be cleared:",
 		},
 		subagents: {
+			localTitle: "Local agents on the gateway",
+			localHint:
+				"Use @name to delegate a task. Each round asks for approval and runs outside the Argonium sandbox with the local account. Only the task is sent. The agent can read and change workspace files.",
 			runTitle: "Running",
 			maxConcurrent: "Background limit",
 			maxConcurrentDesc:
@@ -3067,6 +3070,9 @@ export const en = {
 		toBackground: "Run in background",
 		toBackgroundHint: "Keep it running and let the main agent continue; its result arrives when it finishes",
 		continue: "Send",
+		externalBlocked: "External agents are unavailable in read-only or Plan Mode.",
+		externalTask: "Task",
+		externalHint: "{{agent}} · Send only the task after approval",
 		newSubagent: "New subagent",
 		continuePlaceholder: "Continue with this subagent…",
 		fromSubagent: "Requested by subagent @{{name}}",

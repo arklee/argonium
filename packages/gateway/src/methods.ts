@@ -128,8 +128,8 @@ export function createHandler(options: {
 
 	const attach = (client: ClientConnection, sessionId: string) => void client.attached.add(sessionId);
 
-	const listAgents = (cwd: string | undefined) => ({
-		agents: engine.agentTypes(cwd, true).map(agentInfo),
+	const listAgents = (cwd: string | undefined, enabledOnly = false) => ({
+		agents: engine.agentTypes(cwd, !enabledOnly).map(agentInfo),
 		customize: engine.customAgents(),
 		agentsDir: agentsDirOf(config.home),
 	});
@@ -372,6 +372,7 @@ export function createHandler(options: {
 		"settings.get": () => ({ pi: settingsOf().pi, resources: [], argon: settingsOf().argon }),
 		"settings.update": async ({ pi, argon }) => {
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
+			engine.recheckExternalApprovals();
 			// A new default permission mode shows in every session that follows it.
 			await registry.refreshAll();
 			return empty;
@@ -444,7 +445,7 @@ export function createHandler(options: {
 			return empty;
 		},
 		// Types in a project's folder are listed with the project; a person's own are the gateway's (admin-only to change).
-		"subagents.list": ({ cwd }) => listAgents(cwd),
+		"subagents.list": ({ cwd, enabledOnly }) => listAgents(cwd, enabledOnly),
 		"subagents.setCustomize": async ({ enabled, cwd }) => {
 			engine.settings.update({ argon: { subagents: { ...engine.settings.argon.subagents, customize: enabled } } });
 			// The built-in types become files to edit; ones already there are left as they are.

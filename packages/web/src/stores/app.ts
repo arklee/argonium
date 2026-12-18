@@ -1112,6 +1112,7 @@ export const useApp = create<AppState>((set, get) => ({
 					images?.length ?? 0,
 				);
 				if (c !== client || c.connection !== connection) throw new Error(t("notifications.connectToSend"));
+				if (routed.kind === "blocked") throw new Error(t("subagents.externalBlocked"));
 				if (routed.kind === "mention") {
 					if (
 						!canMention(get().sessionStates[sessionId]) ||

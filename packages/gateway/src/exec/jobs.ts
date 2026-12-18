@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExecPolicy } from "./policy.ts";
+import { processIdentity, recoverGroup, signalGroup } from "./process-group.ts";
 import type { Sandbox } from "./sandbox.ts";
 
 /** Kept in memory per job; the whole output is in the job's log file. */
@@ -57,6 +58,7 @@ export interface JobInfo {
 }
 
 interface Job extends JobInfo {
+	identity?: string;
 	child?: ChildProcess;
 	ring: Buffer;
 	/** Bytes dropped from the front of `ring`. */
@@ -76,6 +78,8 @@ export interface JobRead {
 }
 
 interface Persisted {
+	identity?: string;
+	external?: boolean;
 	id: string;
 	sessionId: string;
 	pid: number;
@@ -85,6 +89,7 @@ interface Persisted {
 
 export class JobManager {
 	private readonly jobs = new Map<string, Job>();
+	private readonly external = new Map<number, Persisted>();
 	private readonly dir: string;
 	private readonly indexFile: string;
 	private readonly endListeners = new Set<(job: JobInfo) => void>();
@@ -103,17 +108,20 @@ export class JobManager {
 	 * After a start: stop the process groups a gateway that died left behind, and say which sessions lost a job. Their
 	 * handles are gone with the old process, so they cannot be taken over, only ended.
 	 */
-	reconcile(): Persisted[] {
+	async reconcile(): Promise<Persisted[]> {
 		if (!existsSync(this.indexFile)) return [];
 		let left: Persisted[] = [];
 		try {
-			left = JSON.parse(readFileSync(this.indexFile, "utf8")) as Persisted[];
+			const entries = JSON.parse(readFileSync(this.indexFile, "utf8"));
+			if (Array.isArray(entries))
+				left = entries.filter((item) => item && typeof item.command === "string" && typeof item.sessionId === "string");
 		} catch {
 			left = [];
 		}
-		for (const job of left) killGroup(job.pid);
+		await Promise.all(left.map((job) => recoverGroup(job.pid, job.identity)));
 		rmSync(this.indexFile, { force: true });
-		return left;
+		// Subagents deliver their own interruption notice.
+		return left.filter((job) => !job.external);
 	}
 
 	start(options: {
@@ -163,6 +171,7 @@ export class JobManager {
 				detached: process.platform !== "win32",
 			});
 			job.child = child;
+			if (child.pid) this.identify(job, child.pid);
 			const take = (chunk: Buffer) => this.output(job, chunk);
 			child.stdout?.on("data", take);
 			child.stderr?.on("data", take);
@@ -286,7 +295,7 @@ export class JobManager {
 		const job = this.jobs.get(id);
 		if (!job?.child?.pid || job.end) return false;
 		job.killedBy = by;
-		killGroup(job.child.pid);
+		signalGroup(job.child.pid, "SIGKILL");
 		return true;
 	}
 
@@ -322,14 +331,38 @@ export class JobManager {
 		}
 	}
 
+	private identify(record: Job | Persisted, pid: number) {
+		const identity = processIdentity(pid);
+		if (identity instanceof Promise) {
+			void identity.then((value) => {
+				if (!value || (this.external.get(pid) !== record && this.jobs.get(record.id) !== record)) return;
+				record.identity = value;
+				this.persist();
+			});
+		} else record.identity = identity;
+	}
+
+	/** External agents own their I/O and lifecycle. Share only crash cleanup with shell jobs. */
+	trackExternal(sessionId: string, id: string, command: string, pid: number) {
+		const record = { id, sessionId, command, pid, external: true, startedAt: Date.now() };
+		this.external.set(pid, record);
+		this.identify(record, pid);
+		this.persist();
+		return () => {
+			this.external.delete(pid);
+			this.persist();
+		};
+	}
+
 	private persist() {
-		const running: Persisted[] = [];
+		const running: Persisted[] = [...this.external.values()];
 		for (const job of this.jobs.values()) {
 			if (job.end || !job.child?.pid) continue;
 			running.push({
 				id: job.id,
 				sessionId: job.sessionId,
 				pid: job.child.pid,
+				identity: job.identity,
 				command: job.command,
 				startedAt: job.startedAt,
 			});
@@ -361,12 +394,3 @@ const infoOf = (job: Job): JobInfo => ({
 /** Clients name a job by number; ids are six hex digits. */
 export const processIdOf = (jobId: string) => Number.parseInt(jobId, 16);
 export const jobIdOf = (processId: number) => processId.toString(16).padStart(6, "0");
-
-function killGroup(pid: number) {
-	try {
-		if (process.platform === "win32") spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
-		else process.kill(-pid, "SIGKILL");
-	} catch {
-		// Already gone.
-	}
-}

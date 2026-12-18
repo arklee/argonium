@@ -49,7 +49,7 @@
 | 创建与归属 | [bash](../packages/gateway/src/exec/tools.ts) → [JobManager](../packages/gateway/src/exec/jobs.ts)，以会话 ID 管理。子代理命令也映射到父会话。 | [Agent 工具](../packages/gateway/src/engine.ts) 或 `subagents.mention` → [单独的 Durable 对话](../packages/gateway/src/subagents.ts)，父索引持有记录。 | [terminal.create](../packages/gateway/src/workspace/index.ts) → [TerminalManager](../packages/gateway/src/workspace/terminals.ts)，以目录和终端 ID 管理。 |
 | 如何观察   | 前台输出进入工具调用，转后台后用 `job_output` 读取、`job_list` 查看，运行项进入 `SessionState.processes`。                                     | 父会话有 `subagents` 摘要，子对话可打开阅读。支持插话、续跑、移到后台和交付暂留的报告。                                                                | `terminal.attach` 返回缓冲和序号，后续接收单独的 `terminal_event`。                                                                                       |
 | 停止       | 模型可 `job_kill`，用户可 `sessions.stopProcess`。前台等待中中止回复通常会停止命令，已转后台的继续。                                           | `subagents.stop` 可单独停止。前台等待被取消有停止逻辑，后台工作可继续。                                                                                | 收起、切会话或关闭标签只断开订阅。用户确认终止后才发 `terminal.close`，详见[工作区](web.md#同一目录的两个会话会共享什么)。                                |
-| 网关重启   | 根据 `jobs/running.json` 尝试清理遗留进程组，向会话写中断提示，不接管旧进程。                                                                  | `harness.resume()` 和 `subagents.resume()` 继续跟踪未完成对话和报告。                                                                                  | `terminals/` 的历史恢复为 `exited`，无法继续输入到旧进程。                                                                                                |
+| 网关重启   | 核对 `jobs/running.json` 中的进程身份后尝试清理遗留进程组，向会话写中断提示，不接管旧进程。                                                    | 内置子代理继续跟踪未完成对话和报告。外部任务标为中断，不自动重跑。                                                                                     | `terminals/` 的历史恢复为 `exited`，无法继续输入到旧进程。                                                                                                |
 
 **等待和唤醒。** `bash` 默认等 120 秒，`timeout` 最多 600 秒，超过后转后台。`run_in_background` 先等约 1 秒看是否立即退出。每会话最多 16 个运行中的作业。输出有内存尾部缓冲、`jobs/<id>.log`、工具返回裁剪等多层处理。进程条和工具上的 `process.output` 不能替代连续终端日志。
 
@@ -59,10 +59,21 @@
 
 ## 子代理的分支和工作树
 
+`@类型名` 新建任务，`@实例名` 给已有任务发消息。例如 `@explore` 新建的首个实例默认为 `@explore-1`。旧会话中与类型同名的实例可用 `@实例ID` 访问，补全菜单会自动使用 ID。
+
 - [类型发现](../packages/gateway/src/agents.ts)默认提供可修改的 `general-purpose` 和只读的 `explore`。开启自定义后依次读取网关的 `agents/`、项目的 `.argonium/agents/`，后者的同名 Markdown 定义优先。设置中的类型模型、禁用名单等也受自定义开关影响。
 - `Agent` 默认后台运行。默认每会话最多同时运行 8 个，每轮默认限 60 个模型回合，触限先要求收尾。前台结果直接返回，后台结果可通知父会话。子代理不能再启动子代理。即使继承了父对话的工具清单，执行前仍要检查子代理类型允许调用的工具。
 - 成功继承上下文时，从包含该次调用的消息之前分叉，沿用原对话的工作位置。此时即便同时要求独立工作树也会给出未创建的说明。没有可分叉位置时可退回独立对话。
 - 可修改文件的独立子代理请求 `isolation: "worktree"` 时，[worktrees.ts](../packages/gateway/src/worktrees.ts) 从仓库 HEAD 在 `.argonium/worktrees/` 创建工作树和分支，不包含主目录未提交的内容。失败会回到原项目目录并说明。结束时若既没有改动也没有新提交，网关会尝试清理。否则保留工作树供检查，不自动合并。
+
+## 调用网关机器上的外部代理
+
+在消息开头输入 `@codex 检查未提交的改动`、`@claude 分析测试失败原因` 或 `@agy 检查布局`。主模型也可以通过 `Agent` 的 `subagent_type` 指定同名代理。类型名每次新建任务。继续上一轮时用详情里的输入框或 `@codex-1` 等实例名。
+
+- **发现**　[网关启动时](../packages/gateway/src/external-agents.ts)按 PATH 顺序检查可执行文件，也查找 `~/.local/bin` 等常见目录。跨目录优先查找 `codex-acp`、`claude-agent-acp`，找不到时分别回退到 `codex exec --json`、`claude -p`。Antigravity 使用 `agy acp --stdio`。Windows 仅查找 exe。先在网关机器安装并登录对应程序。已有的同名 Markdown 类型优先。可以在设置的「子代理」中逐个关闭，或设 `ARGONIUM_EXTERNAL_AGENTS=off` 并重启网关。
+- **上下文**　新任务只传任务说明，在父会话目录运行，能看到未提交的改动。外部程序使用自己的账号、项目指令、工具与模型。续聊需要外部程序返回会话 ID，ACP 还要支持 `session/load`。不会导入父对话。内置代理的继承、工作树、回合上限和运行中插话选项不适用。
+- **授权**　即使完全访问模式，每轮也先展示任务和程序路径，单次批准后在 Argonium 沙箱外运行。程序可能修改文件或把代码发给自己的模型服务。ACP 请求的单次许可会再次询问。CLI 的内部工具由其自身策略管理。只读与规划模式下不能启动或续聊。切换到这两种模式会自动拒绝待审批的启动和 ACP 工具请求，也会拒绝后续请求。已启动的程序仍可能继续运行，可在面板中停止。
+- **回报**　共享并发限制、前后台、停止和结果回传。详情显示当前任务、活动摘要和本轮报告，最多保留 128,000 个字符。正常结束时先关闭输入流，让程序保存会话，超时才逐级终止。网关正常关闭和崩溃恢复都会将未完成的外部任务标为中断，通知父会话，不自动重跑。重启时只清理能核实进程身份的残留进程组。已写入的文件保留。
 
 ## 提供方和模型
 

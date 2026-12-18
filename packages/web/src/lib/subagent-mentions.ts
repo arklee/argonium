@@ -1,4 +1,4 @@
-import type { AgentClient, SessionState } from "@argonium/shared";
+import type { AgentClient, SessionState, SubagentRecord } from "@argonium/shared";
 
 export function canMention(state: SessionState | undefined): boolean {
 	return (
@@ -10,7 +10,17 @@ export function canMention(state: SessionState | undefined): boolean {
 	);
 }
 
-type MentionRoute = { kind: "mention"; target: string } | { kind: "prompt"; text: string };
+export function canRunExternal(state: SessionState | undefined): boolean {
+	return !!state && !state.readOnly && !state.planMode?.active && state.permissionMode !== "read-only";
+}
+
+/** Old sessions may have an instance named after a type, which the gateway always treats as a new task. */
+export function instanceMention(record: SubagentRecord, types: Set<string>) {
+	const key = record.handle.toLowerCase();
+	return key === "main" || key === record.agent.toLowerCase() || types.has(key) ? record.id : record.handle;
+}
+
+type MentionRoute = { kind: "blocked" } | { kind: "mention"; target: string } | { kind: "prompt"; text: string };
 
 /**
  * A leading `@target message` goes straight to that subagent (`subagents.mention`) when target is an
@@ -34,7 +44,9 @@ export async function routeMention(
 		// Background subagents: `@handle` reaches one of this session's subagents and `@type` starts one, even
 		// while the main agent runs (nothing waits on the parent).
 		if (imageCount > 0) return { kind: "prompt", text };
-		if (state.subagents?.some((record) => record.handle.toLowerCase() === key || record.id === token)) {
+		const instance = state.subagents?.find((record) => record.id === key || record.handle.toLowerCase() === key);
+		if (instance) {
+			if (instance.external && !canRunExternal(state)) return { kind: "blocked" };
 			return { kind: "mention", target: token };
 		}
 	} else if (streamingBehavior || imageCount > 0 || state.status !== "idle") {
@@ -51,7 +63,10 @@ export async function routeMention(
 	}
 	try {
 		const { agents } = await c.request("subagents.list", { cwd: state.cwd });
-		if (agents.some((agent) => agent.name.toLowerCase() === key)) return { kind: "mention", target: token };
+		const type = agents.find((agent) => agent.name.toLowerCase() === key);
+		// Never silently forward an external task to the parent when permissions forbid the requested target.
+		if (type?.transport && !canRunExternal(state)) return { kind: "blocked" };
+		if (type) return { kind: "mention", target: token };
 	} catch {
 		// Fall back to a normal prompt.
 	}

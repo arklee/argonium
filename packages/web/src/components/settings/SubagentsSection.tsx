@@ -98,7 +98,8 @@ export function SubagentsSection() {
 	const locked = customizeCapable && customize !== true;
 	const canManage = manageCapable && !locked;
 	const settings = useSettings((s) => s.settings);
-	const subagents = useSettings((s) => s.subagents);
+	const agents = useSettings((s) => s.subagents);
+	const subagents = agents?.filter((agent) => !agent.transport);
 	const cwd = useSettings((s) => s.cwd);
 	const updateArgon = useSettings((s) => s.updateArgon);
 	const refreshSubagents = useSettings((s) => s.refreshSubagents);
@@ -134,6 +135,7 @@ export function SubagentsSection() {
 		void updateArgon({ subagents: { ...runSettings, ...patch } });
 	};
 
+	const local = agents?.filter((agent) => agent.transport);
 	const setAgentEnabled = (agentName: string, enabled: boolean) => {
 		const key = agentName.toLowerCase();
 		const filtered = disabledList.filter((entry) => entry.toLowerCase() !== key);
@@ -169,6 +171,33 @@ export function SubagentsSection() {
 
 	return (
 		<>
+			{!!local?.length && (
+				<Group title={t("settings.subagents.localTitle")}>
+					<p className="py-2 text-xs leading-5 text-muted-foreground">{t("settings.subagents.localHint")}</p>
+					{local.map((agent) => {
+						const disabled = runSettings.disabledExternal ?? [];
+						return (
+							<Row
+								key={agent.name}
+								label={agent.displayName ?? agent.name}
+								description={`@${agent.name} · ${agent.transport?.toUpperCase()}`}
+							>
+								<Switch
+									aria-label={t("settings.subagents.toggleEnabled", { name: agent.name })}
+									checked={!disabled.includes(agent.name)}
+									onCheckedChange={(enabled) =>
+										patchRun({
+											disabledExternal: enabled
+												? disabled.filter((name) => name !== agent.name)
+												: [...disabled, agent.name],
+										})
+									}
+								/>
+							</Row>
+						);
+					})}
+				</Group>
+			)}
 			{customizeCapable && (
 				<Group title={t("settings.subagents.customizeTitle")}>
 					<Row label={t("settings.subagents.customize")} description={t("settings.subagents.customizeDesc")}>

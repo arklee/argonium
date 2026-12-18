@@ -102,6 +102,15 @@ describe("agent types", () => {
 		expect(discoverAgents(home, undefined, true)).toHaveLength(2);
 	});
 
+	it("round trips the native fork preference without accepting launch commands from a preset", () => {
+		const home = scratch();
+		saveAgent(home, { name: "review", description: "Review", systemPrompt: "Review", inheritContext: true });
+		const type = findAgent(discoverAgents(home, undefined, true), "review")!;
+		expect(agentInfo(type).inheritContext).toBe(true);
+		writeFileSync(join(home, "agents", "codex.md"), "---\ntransport: acp\nprogram: test\n---\n");
+		expect(findAgent(discoverAgents(home, undefined, true), "codex")?.transport).toBeUndefined();
+	});
+
 	it("reads no files while custom types are off, and exports the built-in ones unchanged", () => {
 		const home = scratch();
 		saveAgent(home, { name: "tester", description: "Runs tests", systemPrompt: "", maxTurns: 5 });

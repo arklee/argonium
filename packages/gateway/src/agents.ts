@@ -22,6 +22,9 @@ import { join } from "node:path";
 import type { SubagentInfo, SubagentPresetInput } from "@argonium/shared";
 
 export interface AgentDefinition {
+	/** Set only by gateway discovery, never by Markdown. */
+	transport?: "cli" | "acp";
+	inheritContext?: boolean;
 	name: string;
 	description: string;
 	source: "builtin" | "user" | "project";
@@ -122,6 +125,7 @@ function readDefinition(path: string, source: "user" | "project"): AgentDefiniti
 	const mode = textOf(fields.permissionMode);
 	if (mode && mode !== "read-only" && mode !== "default")
 		warnings.push(`permissionMode "${mode}" is not applied: a subagent works under its session's permissions.`);
+	const inherit = textOf(fields.inheritContext);
 	const displayName = textOf(fields.displayName);
 	const color = textOf(fields.color);
 	const tools = listOf(fields.tools);
@@ -132,6 +136,7 @@ function readDefinition(path: string, source: "user" | "project"): AgentDefiniti
 	return {
 		name,
 		description: description ?? name,
+		...(inherit === "true" || inherit === "false" ? { inheritContext: inherit === "true" } : {}),
 		source,
 		path,
 		...(displayName ? { displayName } : {}),
@@ -175,6 +180,7 @@ export function discoverAgents(home: string, cwd: string | undefined, customize:
 const oneLine = (value: string) => value.replace(/\s*\r?\n\s*/g, " ").trim();
 const fileOf = (agent: {
 	name: string;
+	inheritContext?: boolean;
 	description: string;
 	displayName?: string;
 	color?: string;
@@ -194,6 +200,7 @@ const fileOf = (agent: {
 		...(agent.tools?.length ? [`tools: ${agent.tools.join(", ")}`] : []),
 		...(agent.model?.trim() ? [`model: ${agent.model.trim()}`] : []),
 		...(agent.thinking ? [`thinking: ${agent.thinking}`] : []),
+		...(agent.inheritContext !== undefined ? [`inheritContext: ${agent.inheritContext}`] : []),
 		...(agent.maxTurns ? [`maxTurns: ${agent.maxTurns}`] : []),
 		...(agent.readOnly ? ["permissionMode: read-only"] : []),
 		...(agent.isolation ? [`isolation: ${agent.isolation}`] : []),
@@ -221,6 +228,8 @@ export function agentInfo(agent: AgentDefinition): SubagentInfo {
 		name: agent.name,
 		description: agent.description,
 		source: agent.source,
+		...(agent.transport ? { transport: agent.transport } : {}),
+		...(agent.inheritContext !== undefined ? { inheritContext: agent.inheritContext } : {}),
 		...(builtin ? { builtin: true } : {}),
 		...(shipped && agent.source !== "builtin" && fileOf(agent) !== fileOf(shipped) ? { modified: true } : {}),
 		...(agent.path ? { path: agent.path } : {}),
@@ -250,6 +259,7 @@ export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefin
 		fileOf({
 			name,
 			description: preset.description,
+			inheritContext: preset.inheritContext,
 			...(preset.displayName ? { displayName: preset.displayName } : {}),
 			...(preset.color ? { color: preset.color } : {}),
 			...(preset.tools ? { tools: preset.tools } : {}),

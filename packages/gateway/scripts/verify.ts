@@ -8,7 +8,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	applySessionEvent,
@@ -39,6 +39,7 @@ async function startGateway(extraEnv: Record<string, string> = {}) {
 			ARGONIUM_ENV_FILE: "/dev/null",
 			// The checks below are about asking; the sandbox has its own at the end.
 			ARGONIUM_SANDBOX: "off",
+			ARGONIUM_EXTERNAL_AGENTS: "off",
 			OPENAI_API_KEY: "",
 			...extraEnv,
 		},
@@ -56,10 +57,10 @@ async function startGateway(extraEnv: Record<string, string> = {}) {
 		});
 	});
 }
-async function killGateway() {
+async function killGateway(signal: NodeJS.Signals = "SIGKILL") {
 	const child = gateway!;
 	const exited = new Promise((resolve) => child.once("exit", resolve));
-	child.kill("SIGKILL");
+	child.kill(signal);
 	await exited;
 }
 
@@ -156,6 +157,197 @@ function check(name: string, ok: boolean, detail = "") {
 	console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
 }
 const short = (text: string) => text.slice(0, 60).replace(/\n/g, " ");
+
+/** No account, network or real agent: a local ACP fixture behind the same approval and RPC paths. */
+async function verifyExternal() {
+	const bin = join(home, "bin");
+	mkdirSync(bin, { recursive: true });
+	const program = join(bin, "codex-acp");
+	writeFileSync(
+		program,
+		`#!/usr/bin/env node
+const fs=require("node:fs");
+const send=message=>console.log(JSON.stringify({jsonrpc:"2.0",...message}));
+const sessionId="child-123";
+let loaded=false, pending;
+function report(id,text){
+	send({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+	send({id,result:{stopReason:"end_turn"}});
+}
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+	const {id,method,params,result}=JSON.parse(line);
+	if(method==="initialize")send({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}});
+	if(method==="session/new")send({id,result:{sessionId}});
+	if(method==="session/load"){loaded=params.sessionId===sessionId;send({id,result:{}});}
+	if(method==="session/prompt"){
+		const prompt=params.prompt[0].text;
+		if(prompt==="wait"){
+			fs.writeFileSync("external.pid",String(process.pid));
+			setTimeout(()=>process.exit(1),15000);
+		}else if(prompt==="ask"){
+			pending=id;
+			send({id:101,method:"session/request_permission",params:{sessionId,toolCall:{toolCallId:"t",title:"Write"},
+				options:[{kind:"reject_once",name:"Deny",optionId:"deny"},{kind:"allow_once",name:"Allow",optionId:"yes"}]}});
+		}else{
+			fs.appendFileSync("external.log",prompt+"\\n");
+			report(id,(loaded?"continued ":"new ")+prompt);
+		}
+	}
+	if(id===101 && result)report(pending,result.outcome.optionId || "cancelled");
+});
+`,
+		{ mode: 0o755 },
+	);
+	const env = { PATH: bin + delimiter + process.env.PATH, ARGONIUM_EXTERNAL_AGENTS: "on", ARGONIUM_FAUX_TPS: "300" };
+	await startGateway(env);
+	const client = new Mirror("external");
+	await client.create(home);
+	const sessionId = client.state.sessionId;
+	const mention = (target: string, text: string) =>
+		client.client.request("subagents.mention", {
+			sessionId,
+			target,
+			clientMessageId: text,
+			text: `@${target} ${text}`,
+		});
+	const last = () => client.state.subagents?.at(-1);
+	const log = join(home, "external.log");
+	const approve = async () => {
+		await client.until("external approval", () => client.state.pendingInteractions.length === 1);
+		const item = client.state.pendingInteractions[0]!;
+		if (
+			item.kind !== "tool_approval" ||
+			!item.onceOnly ||
+			!item.unsandboxed ||
+			(item.args as { program?: string }).program !== program
+		)
+			throw new Error("Unexpected external program or permissions");
+		await client.respond("allow");
+	};
+	await client.prompt(
+		'!!Agent {"prompt":"task only","subagent_type":"codex","run_in_background":false}',
+		"external-tool",
+	);
+	await client.until("external waiting", () => !!last()?.waitingApproval);
+	const before = !existsSync(log);
+	await approve();
+	await client.until("inline report", () => last()?.status === "completed" && client.idle());
+	check(
+		"外部代理：模型委派先审批，仅传任务，前台直接回报",
+		before &&
+			last()?.delivery === "inline" &&
+			last()?.external?.report === "new task only" &&
+			!last()?.sessionPath &&
+			!last()?.inheritContext &&
+			readFileSync(log, "utf8") === "task only\n",
+		JSON.stringify(last()?.external),
+	);
+	await mention(last()!.handle, "follow up");
+	await approve();
+	await client.until("continued report", () => last()?.round === 2 && last()?.status === "completed" && client.idle());
+	check(
+		"外部代理：@实例续聊，复用外部会话",
+		last()?.external?.report === "continued follow up" && client.state.subagents?.length === 1,
+	);
+	await mention("codex", "do not run");
+	await client.until("deny", () => !!last()?.waitingApproval);
+	await client.respond("deny");
+	await client.until("declined", () => last()?.status === "failed" && client.idle());
+	check("外部代理：拒绝后不启动进程", !readFileSync(log, "utf8").includes("do not run"));
+	await mention("codex", "pending");
+	await client.until("pending launch", () => !!last()?.waitingApproval);
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "read-only" });
+	await client.until("cleared launch", () => last()?.status === "failed" && !client.state.pendingInteractions.length);
+	check("外部代理：只读模式拒绝未批准的启动", !readFileSync(log, "utf8").includes("pending"));
+	const refused = await mention("codex", "read only").then(
+		() => false,
+		() => true,
+	);
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "workspace-write" });
+	await mention("codex", "ask");
+	await approve();
+	await client.until("ACP tool approval", () =>
+		client.state.pendingInteractions.some(
+			(item) => item.kind === "tool_approval" && !!(item.args as { tool?: unknown }).tool,
+		),
+	);
+	await client.client.request("sessions.setPlanMode", { sessionId, active: true });
+	await client.until(
+		"ACP tool rejected",
+		() => last()?.status === "completed" && !client.state.pendingInteractions.length,
+	);
+	check("外部代理：规划模式清理在途审批，单次拒绝仍能回报", last()?.external?.report === "deny");
+	const blocked = await mention("codex", "plan").then(
+		() => false,
+		() => true,
+	);
+	await client.client.request("sessions.setPlanMode", { sessionId, active: false });
+	check("外部代理：只读和计划模式阻止外部调用", refused && blocked);
+	await mention("codex", "stop before approval");
+	await client.until("stop waiting", () => !!last()?.waitingApproval);
+	await client.client.request("subagents.stop", { sessionId, target: last()!.id });
+	await client.until("stopped", () => last()?.status === "stopped" && !client.state.pendingInteractions.length);
+	check("外部代理：停止清除审批，不启动进程", !readFileSync(log, "utf8").includes("stop before approval"));
+	await mention("codex", "wait");
+	await approve();
+	const pidFile = join(home, "external.pid");
+	await client.until("live ACP", () => existsSync(pidFile) && !client.state.pendingInteractions.length);
+	const pid = Number(readFileSync(pidFile, "utf8"));
+	if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error("Invalid fixture pid");
+	const alive = () => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const started = alive();
+	await Promise.all([mention("codex", "one"), mention("codex", "two")]);
+	await client.until("two pending", () => client.state.pendingInteractions.length === 2);
+	check("外部代理：并发任务各有记录", client.state.subagents?.filter((item) => item.waitingApproval).length === 2);
+	const path = client.state.sessionPath!;
+	client.client.close();
+	await killGateway();
+	await startGateway(env);
+	const recovered = new Mirror("external-after-restart");
+	await recovered.open(path);
+	await recovered.until(
+		"interrupted",
+		() => !recovered.state.subagents?.some((item) => item.status === "running"),
+		5000,
+	);
+	await recovered.until("process cleanup", () => !alive(), 3000);
+	check("外部代理：重启清理遗留进程", started && !alive());
+	check(
+		"外部代理：重启标记中断，不重放外部任务",
+		recovered.state.subagents?.filter((item) => item.status === "interrupted").length === 3 &&
+			!recovered.state.pendingInteractions.length &&
+			readFileSync(log, "utf8") === "task only\nfollow up\n",
+	);
+	await recovered.client.request("subagents.mention", {
+		sessionId,
+		target: "codex",
+		text: "@codex shutdown",
+		clientMessageId: "shutdown",
+	});
+	await recovered.until("pending before shutdown", () => !!recovered.state.subagents?.at(-1)?.waitingApproval);
+	recovered.client.close();
+	await killGateway("SIGTERM");
+	await startGateway(env);
+	const afterClose = new Mirror("graceful");
+	await afterClose.open(path);
+	const interrupted = afterClose.state.subagents?.at(-1);
+	const notices = () =>
+		afterClose.state.items.filter(
+			(item) => item.kind === "notice" && item.title.includes(`[subagent ${interrupted?.handle} `),
+		);
+	// Previous input can still be queued when a client opens the session.
+	await afterClose.until("shutdown notice", () => afterClose.idle() && notices().length > 0);
+	check("外部代理：正常关机同样中断，回报只投递一次", interrupted?.status === "interrupted" && notices().length === 1);
+	afterClose.client.close();
+	await killGateway();
+}
 
 async function main() {
 	await startGateway();
@@ -933,6 +1125,7 @@ async function main() {
 			existsSync(join(home, "sub2.txt")) &&
 			h.state.pendingInteractions.length === 0 &&
 			h.state.subagents?.length === 3 &&
+			h.state.subagents[1]?.handle === "explore-1" &&
 			h.state.subagents.every((record) => record.mode === "foreground" && record.delivery === "inline"),
 		short(`${general?.output} | ${explore?.output}`),
 	);
@@ -1543,6 +1736,8 @@ async function main() {
 	);
 	r.client.close();
 	await killGateway();
+
+	if (process.platform !== "win32") await verifyExternal();
 
 	// ---- sandbox (where this machine has one) ----
 	await startGateway({ ARGONIUM_SANDBOX: "auto" });

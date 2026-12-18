@@ -3,6 +3,7 @@
  * Durable is experimental and its API moves between releases, so its types stop here and in project.ts.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
@@ -40,6 +41,7 @@ import { JobManager } from "./exec/jobs.ts";
 import { canRead, policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice } from "./exec/tools.ts";
+import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
 import {
 	ASK,
 	askPrompts,
@@ -60,9 +62,11 @@ import { RequestError } from "./server.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 import {
 	agentToolDescription,
+	approvalKey,
 	createSubagents,
 	describe as describeSubagent,
 	MAX_RUNNING,
+	perParent,
 	type StoredSubagent,
 	type Subagents,
 	subagentPrompt,
@@ -206,6 +210,7 @@ export interface Engine {
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
 	agentTypes(cwd: string | undefined, all?: boolean): AgentDefinition[];
 	customAgents(): boolean;
+	recheckExternalApprovals(): void;
 	/** The user's `@name text`: say it to the session's subagent of that name, or start one of that type with it. */
 	mentionSubagent(
 		sessionId: string,
@@ -229,6 +234,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		const model = settings.pi.defaultModel;
 		return model ? { provider: model.provider, modelId: model.id } : undefined;
 	};
+	const externalAnswers = new Map<string, (allow: boolean) => void>();
 	const pending = new Map<string, PendingApproval & { rawTaskId: unknown; sessionId: string }>();
 	const approvalListeners = new Set<(sessionId: string) => void>();
 	const subagentListeners = new Set<(sessionId: string) => void>();
@@ -242,7 +248,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const sandbox = openSandbox(config.sandbox);
 	const jobs = new JobManager(config.home, sandbox);
 	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
-	const lostJobs = jobs.reconcile();
+	const lostJobs = await jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
@@ -267,7 +273,77 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		return needsApproval(call, modeOf(sessionId), cwd ?? record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
 	};
 
+	const localAgents = config.providerEnv.ARGONIUM_EXTERNAL_AGENTS === "off" ? [] : discoverLocalAgents();
+	const allowsExternal = (id: string) =>
+		!!index[id] && !index[id]?.deleted && !index[id]?.parent && !index[id]?.planMode && modeOf(id) !== "read-only";
+	const recheckExternalApprovals = () => {
+		for (const [taskId, answer] of externalAnswers) {
+			const item = pending.get(taskId);
+			if (!item || !allowsExternal(item.sessionId)) answer(false);
+		}
+	};
+	const checkExternal = (sessionId: string, name: string, transport: ExternalTransport) => {
+		const session = index[sessionId];
+		if (!session || !allowsExternal(sessionId))
+			throw new Error("External agents require a writable main session outside Plan Mode.");
+		const local = localAgents.find((agent) => agent.name === name && agent.transport === transport);
+		if (!local || !agentTypes(session.cwd).some((agent) => agent.name === name && agent.transport === transport))
+			throw new Error(`External agent ${name} is unavailable or disabled.`);
+		return local;
+	};
 	const subagents: Subagents = createSubagents({
+		agentNames: (id) => agentTypes(index[id]?.cwd, true).map((agent) => agent.name),
+		checkExternal,
+		async runExternal(sessionId, record, signal, activity) {
+			const { transport, task } = record.external!;
+			const key = approvalKey(sessionId, record);
+			const agent = checkExternal(sessionId, record.agent, transport);
+			const cwd = index[sessionId]!.cwd;
+			const approve = (details: Record<string, unknown>) =>
+				new Promise<boolean>((resolve) => {
+					if (signal.aborted || !allowsExternal(sessionId)) return resolve(false);
+					const taskId = `external-${randomUUID()}`;
+					const cancel = () => finish(false);
+					const timer = setTimeout(cancel, DAY);
+					function finish(allow: boolean) {
+						clearTimeout(timer);
+						signal.removeEventListener("abort", cancel);
+						externalAnswers.delete(taskId);
+						pending.delete(taskId);
+						approvalsChanged(sessionId);
+						resolve(allow);
+					}
+					externalAnswers.set(taskId, finish);
+					signal.addEventListener("abort", cancel, { once: true });
+					pending.set(taskId, {
+						taskId,
+						rawTaskId: undefined,
+						sessionId,
+						callId: taskId,
+						subagent: key,
+						createdAt: Date.now(),
+						name: agent.displayName,
+						unsandboxed: true,
+						arguments: { workdir: cwd, program: agent.program, transport, ...details },
+					});
+					approvalsChanged(sessionId);
+				});
+			try {
+				if (!(await approve({ task, resume: !!record.externalSessionId }))) throw new Error("External task declined.");
+				checkExternal(sessionId, record.agent, transport);
+				return await runExternal(agent, {
+					cwd,
+					prompt: task,
+					resume: record.externalSessionId,
+					track: (pid) => jobs.trackExternal(sessionId, record.id, agent.name, pid),
+					signal,
+					activity,
+					approve,
+				});
+			} finally {
+				for (const item of pending.values()) if (item.subagent === key) externalAnswers.get(item.taskId)?.(false);
+			}
+		},
 		context,
 		create: async (sessionId, options) => {
 			const base = startingAgent((options.model as ModelChoice | undefined) ?? models.model, index[sessionId]!.cwd);
@@ -359,8 +435,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			if (!current) return;
 			const children = current.children ?? [];
 			const fresh = child && !children.some((other) => String(other.conversationId) === String(child.conversationId));
-			await writeRecord(sessionId, {
-				...current,
+			await patchRecord(sessionId, {
 				subagents: list,
 				...(child && fresh
 					? {
@@ -394,7 +469,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 		sessions: () => Object.keys(index).filter((id) => !index[id]!.deleted && !index[id]!.parent),
 		limit: () => {
-			const wanted = customAgents() ? settings.argon.subagents?.maxConcurrent : undefined;
+			const wanted = settings.argon.subagents?.maxConcurrent;
 			return typeof wanted === "number" && wanted >= 1 ? Math.floor(wanted) : MAX_RUNNING;
 		},
 		tell: (sessionId, text, wake, requestId, subagentId) =>
@@ -419,7 +494,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	/** The types that can be started; with `all`, also those turned off in Settings (which lists them to turn on). */
 	const agentTypes = (cwd: string | undefined, all = false) => {
 		const off = new Set(all ? [] : (subagentSettings().disabled ?? []).map((name) => name.toLowerCase()));
-		return discoverAgents(config.home, cwd, customAgents()).filter((agent) => !off.has(agent.name));
+		const types = discoverAgents(config.home, cwd, customAgents());
+		const available = types.filter((agent) => !off.has(agent.name));
+		const disabled = all ? [] : (settings.argon.subagents?.disabledExternal ?? []);
+		for (const agent of localAgents)
+			if (!findAgent(types, agent.name) && !disabled.includes(agent.name)) available.push(externalDefinition(agent));
+		return available;
 	};
 	/** Start a subagent of a type, for the model's call or the user's `@type`. */
 	const launch = (
@@ -443,11 +523,20 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		const type = findAgent(types, wanted.type);
 		if (!type)
 			throw new Error(`No agent type ${wanted.type}. There are: ${types.map((agent) => agent.name).join(", ")}.`);
+		if (type.transport) {
+			if (wanted.inherit || wanted.maxTurns || wanted.worktree)
+				throw new Error(
+					"External agents accept a self-contained task only. Omit inherit_context, max_turns and isolation.",
+				);
+			return subagents.start({ ...wanted, sessionId, agent: type });
+		}
 		// A type's own model, when this gateway has it; otherwise the model of the session that starts it.
 		// One that inherits the conversation runs on the model that conversation was held with.
 		const chosen = subagentSettings();
+		const inheritance = settings.argon.subagents?.inheritContext;
 		const inherit =
-			chosen.inheritContext === "always" || (chosen.inheritContext !== "never" && wanted.inherit === true);
+			!!wanted.toolCallId &&
+			(inheritance === "always" || (inheritance !== "never" && (wanted.inherit ?? type.inheritContext) === true));
 		// The model set for the type in Settings comes before the one in its file.
 		const set = chosen.models?.[type.name];
 		const named = set ? `${set.provider}/${set.id}` : type.model;
@@ -514,7 +603,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					type: args.subagent_type,
 					prompt: args.prompt,
 					model: parent.model,
-					inherit: args.inherit_context === true,
+					inherit: args.inherit_context,
 					toolCallId: api.callId,
 					background: args.run_in_background !== false,
 					...(args.description ? { description: args.description } : {}),
@@ -533,7 +622,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				);
 			// The record, not the argument: the user may have moved it to the background before a restart.
 			if (record.mode === "background") return started(record);
-			await subagents.settled(sessionId, record.id, ctx.abortSignal);
+			await subagents.settled(sessionId, record.id, "foreground", ctx.abortSignal);
 			const now = subagents.find(sessionId, record.id) ?? record;
 			if (!ctx.abortSignal?.aborted && now.status === "running" && now.mode === "background") return started(now);
 			if (ctx.abortSignal?.aborted) {
@@ -556,8 +645,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const record = subagents.find(sessionId, args.agent_id);
 			if (!record) return textResult(`No subagent ${args.agent_id} in this session.`, true);
 			if (args.wait && record.status === "running") {
-				subagents.expect(sessionId, record.id);
-				await subagents.settled(sessionId, record.id, ctx.abortSignal);
+				await subagents.settled(sessionId, record.id, "output", ctx.abortSignal);
 			}
 			return textResult(describeSubagent(subagents.find(sessionId, record.id) ?? record));
 		},
@@ -817,7 +905,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const childOf = (conversationId: unknown) => {
 		const key = String(conversationId);
 		for (const record of Object.values(index))
-			for (const subagent of record.subagents ?? []) if (String(subagent.conversationId) === key) return subagent;
+			for (const subagent of record.subagents ?? [])
+				if (!subagent.external && String(subagent.conversationId) === key) return subagent;
 		return undefined;
 	};
 	const subagentsExtension = defineExtension({
@@ -832,8 +921,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			section("agent-types", (input) => {
 				const child = childOf(input.conversationId);
 				if (child && !child.inheritContext) return undefined;
-				const cwd = index[sessionOfConversation(input.conversationId)]?.cwd;
-				return agentTypes(cwd)
+				const id = sessionOfConversation(input.conversationId);
+				return agentTypes(index[id]?.cwd)
+					.filter((agent) => !agent.transport || (!index[id]?.planMode && modeOf(id) !== "read-only"))
 					.map((agent) => `- ${agent.name}: ${agent.description}`)
 					.join("\n");
 			}),
@@ -883,12 +973,23 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
 	index = structuredClone(index);
 
+	// A simultaneous title, permission or branch update must not restore a stale subagent list.
+	const serializeRecord = perParent();
 	const writeRecord = async (id: string, record: SessionRecord) => {
 		await harness.commit(async (tx) => {
 			(await tx.doc(SessionIndex)).sessions[id] = record as unknown as JsonObject;
 		}, context);
 		index = { ...index, [id]: record };
 	};
+	const patchRecord = (id: string, patch: Partial<SessionRecord>) =>
+		serializeRecord(id, async () => {
+			const current = index[id];
+			if (!current) throw new Error(`No such session: ${id}`);
+			const next = { ...current, ...patch };
+			await writeRecord(id, next);
+			if (patch.permissionMode === "read-only" || patch.planMode || patch.deleted) recheckExternalApprovals();
+			return next;
+		});
 	/**
 	 * Something happened outside the conversation that the model should hear of: placed as a notice, not as a person's
 	 * message. With `wake` it is input the model answers; without, it is only written down, for the model to read when
@@ -975,7 +1076,13 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	/** Let through the waiting calls of a session that no longer need an answer. */
 	const releaseAllowed = async (sessionId: string) => {
 		for (const item of [...pending.values()]) {
-			if (item.sessionId === sessionId && !item.ask && !item.plan && !mustAsk(sessionId, item))
+			if (
+				!externalAnswers.has(item.taskId) &&
+				item.sessionId === sessionId &&
+				!item.ask &&
+				!item.plan &&
+				!mustAsk(sessionId, item)
+			)
 				await signal(item, true);
 		}
 	};
@@ -992,9 +1099,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
 		agentTypes,
 		customAgents,
+		recheckExternalApprovals,
 		async mentionSubagent(sessionId, target, text, key) {
-			// A type's name starts one of that type; any other name is one of the session's subagents. The first of a
-			// type is named after it, so the type wins: that one is reached by its id.
+			// Type names start a new task. Older, colliding handles remain addressable by id.
 			if (!findAgent(agentTypes(index[sessionId]!.cwd), target) && subagents.find(sessionId, target))
 				return { disposition: await subagents.steer(sessionId, target, text, key) };
 			const conversation = await harness.conversation(index[sessionId]!.conversationId as never, context);
@@ -1043,12 +1150,14 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 		sessions: () => index,
 		async updateSession(id, change) {
-			const current = index[id];
-			if (!current) return undefined;
-			const record = structuredClone(current);
-			change(record);
-			await writeRecord(id, record);
-			return record;
+			return serializeRecord(id, async () => {
+				const current = index[id];
+				if (!current) return undefined;
+				const record = structuredClone(current);
+				change(record);
+				await writeRecord(id, record);
+				return record;
+			});
 		},
 		async createSession(cwd, createdBy) {
 			const conversation = await harness.createConversation(
@@ -1092,19 +1201,14 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const source = index[id]!;
 			const conversation = await forkConversation(id, at, view);
 			const branch: Branch = { conversationId: conversation.id as never, parent: source.conversationId, at: ordinal };
-			const record: SessionRecord = {
-				...source,
+			return patchRecord(id, {
 				conversationId: conversation.id as never,
 				modifiedAt: Date.now(),
 				branches: [...(source.branches ?? []), branch],
-			};
-			await writeRecord(id, record);
-			return record;
+			});
 		},
 		async showBranch(id, conversationId) {
-			const record: SessionRecord = { ...index[id]!, conversationId };
-			await writeRecord(id, record);
-			return record;
+			return patchRecord(id, { conversationId });
 		},
 		async ask(choice, systemPrompt, text) {
 			const model = models.models.getModel(choice.provider, choice.modelId);
@@ -1144,7 +1248,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		async setPermissionMode(id, mode) {
 			const current = index[id];
 			if (!current) throw new Error(`No such session: ${id}`);
-			await writeRecord(id, { ...current, permissionMode: mode });
+			await patchRecord(id, { permissionMode: mode });
 			await releaseAllowed(id);
 		},
 		conversation: conversationOf,
@@ -1251,7 +1355,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const current = index[id];
 			if (!current || (current.planMode === true) === active) return;
 			if (active) mkdirSync(join(config.home, "plans"), { recursive: true });
-			await writeRecord(id, { ...current, planMode: active });
+			await patchRecord(id, { planMode: active });
 		},
 		async answerQuestion(taskId, response) {
 			const item = pending.get(taskId);
@@ -1263,14 +1367,13 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const approved = answer.plan !== "revise";
 			if (approved && !current?.planMode) return { result: "invalid" };
 			// The next model request must see the new mode as soon as the parked call resumes.
-			if (approved && current) await writeRecord(item.sessionId, { ...current, planMode: false });
+			if (approved && current) await patchRecord(item.sessionId, { planMode: false });
 			let result: ApprovalAnswer | undefined;
 			try {
 				result = await signal(item, true, answer);
 			} finally {
 				const latest = index[item.sessionId];
-				if (approved && result !== "delivered" && latest)
-					await writeRecord(item.sessionId, { ...latest, planMode: true });
+				if (approved && result !== "delivered" && latest) await patchRecord(item.sessionId, { planMode: true });
 			}
 			const fresh = answer.plan === "implement_fresh" && result === "delivered" ? item.plan : undefined;
 			return { result, ...(fresh ? { fresh } : {}) };
@@ -1279,6 +1382,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const item = pending.get(taskId);
 			if (!item) return "not_found";
 			if (item.ask || item.plan) return "invalid";
+			const answer = externalAnswers.get(taskId);
+			if (answer) {
+				if (rule || (decision !== "allow" && decision !== "deny")) return "invalid";
+				answer(decision === "allow" && allowsExternal(item.sessionId));
+				return "delivered";
+			}
 			const granted = item.suggestedRule;
 			const saving = decision === "allow_session" || decision === "allow_always";
 			if (
@@ -1295,11 +1404,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			if (result !== "delivered" || !saving || !granted) return result;
 			const current = index[item.sessionId];
 			if (decision === "allow_always") settings.addRule(granted);
-			else if (current) await writeRecord(item.sessionId, { ...current, grants: [...(current.grants ?? []), granted] });
+			else if (current) await patchRecord(item.sessionId, { grants: [...(current.grants ?? []), granted] });
 			await releaseAllowed(item.sessionId);
 			return result;
 		},
 		close: async () => {
+			await subagents.closeExternal();
 			jobs.dispose();
 			// A script cut off here is not ended: it goes on from its journal when the gateway is back.
 			await scriptVm.close();

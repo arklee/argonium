@@ -60,6 +60,8 @@ export type SubagentDelivery = "pending" | "held" | "delivered" | "read" | "inli
 
 /** One delegation owned by a parent session (`SessionState.subagents`). */
 export interface SubagentRecord {
+	/** External sessions have no Pi transcript path. Only the latest task and report are published. */
+	external?: { transport: "cli" | "acp"; resumable: boolean; task: string; report?: string };
 	/** Short id, unique within the parent session. */
 	id: string;
 	/** Name the user and the model address it by: the caller's `name`, otherwise the type numbered (`explore-2`). */

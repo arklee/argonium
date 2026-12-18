@@ -1510,7 +1510,7 @@ export interface PermissionRule {
 export interface SubagentSettings {
 	/**
 	 * Custom subagents switch (default false). Off: only the built-in agents are used, agent directories
-	 * (user and project) are not read, and every other field here is ignored (defaults apply). Turned on
+	 * (user and project) are not read, and run settings and disabledExternal still apply. Turned on
 	 * through `subagents.setCustomize`, which also exports the built-ins into the user agents directory.
 	 */
 	customize?: boolean;
@@ -1524,9 +1524,11 @@ export interface SubagentSettings {
 	models?: Record<string, ModelRef>;
 	/** Per-agent thinking level overrides, keyed by agent name. */
 	thinking?: Record<string, ThinkingLevel>;
+	/** Local programs disabled independently of Markdown customization. */
+	disabledExternal?: string[];
 	/** Disabled agent names (case-insensitive). */
 	disabled?: string[];
-	/** Background subagents running at once per parent session; more are queued (default 8). */
+	/** Background subagents running at once per parent session; more are refused (default 8). */
 	maxConcurrent?: number;
 	/**
 	 * Who decides whether a subagent starts from a fork of the parent's history: `model` (default; the
@@ -1539,6 +1541,8 @@ export interface SubagentSettings {
 export type SubagentSteerDisposition = "steered" | "queued" | "resumed";
 
 export interface SubagentInfo {
+	/** Runs a local program on the gateway instead of a Pi conversation. */
+	transport?: "cli" | "acp";
 	name: string;
 	description: string;
 	source: "builtin" | "user" | "project";
@@ -2651,7 +2655,7 @@ export interface Methods {
 	"sessions.list": { params: { cwd?: string; includeEmptyId?: string }; result: { sessions: SessionSummary[] } };
 	/** `customize` / `agentsDir` are set by backends with the "subagents.customize" capability. */
 	"subagents.list": {
-		params: { cwd?: string };
+		params: { cwd?: string; enabledOnly?: boolean };
 		result: { agents: SubagentInfo[]; customize?: boolean; agentsDir?: string };
 	};
 	/**

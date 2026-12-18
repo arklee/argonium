@@ -7,6 +7,7 @@ import { SubagentsSection } from "@/components/settings/SubagentsSection";
 import { SubagentDock } from "@/components/subagents/SubagentDock";
 import type { SubagentList } from "@/components/subagents/SubagentRow";
 import { t } from "@/i18n";
+import { canRunExternal } from "@/lib/subagent-mentions";
 import { isActiveSubagent, nativeSubagentOwner, useAsyncSubagents, useNativeLinks } from "@/lib/subagents";
 import {
 	isOwnerAvailable,
@@ -79,6 +80,7 @@ function NativeSource({ scope, views }: SourceProps) {
 	const { records, legacy, async } = useNativeData(sessionId);
 	const canWrite = useWritable(scope);
 	const writable = canWrite && async;
+	const externalAllowed = useApp((s) => canRunExternal(s.sessionStates[sessionId]));
 	const { client } = views.bindings;
 	const selected = views.useSelection((s) => s.selected.get(sessionId));
 	const old = !async && canWrite ? legacy?.find((item) => item.id === selected) : undefined;
@@ -86,8 +88,8 @@ function NativeSource({ scope, views }: SourceProps) {
 	const items = useMemo(() => {
 		if (running && old && legacy)
 			return legacy.map((item) => (item === old ? legacyControls(views, scope, item) : item));
-		return [...(legacy ?? []), ...nativeItems(views, scope, records ?? [], writable)];
-	}, [views, scope, records, legacy, writable, running, old]);
+		return [...(legacy ?? []), ...nativeItems(views, scope, records ?? [], writable, externalAllowed)];
+	}, [views, scope, records, legacy, writable, running, old, externalAllowed]);
 	return (
 		<View
 			scope={scope}

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -106,7 +106,7 @@ test("a gateway that died leaves no process behind", async () => {
 	const { pid } = (JSON.parse(readFileSync(join(home, "jobs", "running.json"), "utf8")) as { pid: number }[])[0]!;
 	expect(alive(pid)).toBe(true);
 	// The next gateway on the same home finds the record and ends the process group.
-	const lost = new JobManager(home).reconcile();
+	const lost = await new JobManager(home).reconcile();
 	expect(lost).toMatchObject([{ id: job.id, sessionId: "s1", command: "sleep 30" }]);
 	await jobs.wait(job.id, 5000);
 	await new Promise((resolve) => setTimeout(resolve, 100));
@@ -144,4 +144,16 @@ test("too many running jobs in one session are refused", () => {
 	for (let i = 0; i < 16; i++) start("sleep 30");
 	expect(() => start("sleep 30")).toThrow(/already running/);
 	expect(() => start("sleep 30", "other")).not.toThrow();
+});
+
+test.each(["different-process", undefined])("recovery never kills an unverified PID (%s)", async (identity) => {
+	const { home, start, jobs } = open();
+	const job = start("sleep 30");
+	const file = join(home, "jobs", "running.json");
+	const [stored] = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify([{ ...stored, identity }]));
+	await new JobManager(home).reconcile();
+	expect(alive(stored.pid)).toBe(true);
+	jobs.kill(job.id, "user");
+	await jobs.wait(job.id, 5000);
 });
