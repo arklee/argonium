@@ -12,7 +12,7 @@
 | `npm run desktop` | 保留原来的 Tauri 入口 |
 
 - ⌘⇧G 切换透明和实色侧栏，⌘⇧K 打开原生快速操作面板。菜单里的“网关”可切换本机和远端。默认只回收应用自己启动的子进程，选择关窗常驻后用 ⌘Q 退出。
-- 应用从包内加载 `argonium://app/`，复用浏览器版的 React、插件、会话和编辑器。与 Windows 原生版 共用 [host.js](../scripts/native-host.js)，各平台单独提供 native.css。侧栏内容和尺寸仍由 Web 控制。透明区域透出 AppKit 材质，macOS 26 起使用 NSGlassEffectView，较早系统使用 NSVisualEffectView，开启降低透明度时显示实色。
+- 应用从包内加载 `argonium://app/`，复用浏览器版的 React、插件、会话和编辑器。与 [Windows 原生版](desktop-windows.md) 共用 [host.js](../scripts/native-host.js)，各平台单独提供 native.css。侧栏内容和尺寸仍由 Web 控制。透明区域透出 AppKit 材质，macOS 26 起使用 NSGlassEffectView，较早系统使用 NSVisualEffectView，开启降低透明度时显示实色。
 - 文件桥限本机模式及受信主框架。远端仅使用 WebSocket 传输数据。应用内含 Node、Gateway 和 PTY。默认探测 127.0.0.1:7979，可用 ARGONIUM_PORT、ARGONIUM_HOME 指定本机端口和目录。
 - 初次演示可执行 `open "packages/desktop-mac/dist/Argonium Native.app" --args --preview-zh`，仅在本客户端未选语言时预设简体中文、One Dark 深色方案并略过本地外观向导。后端初始化流程照常。
 

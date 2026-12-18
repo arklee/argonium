@@ -321,7 +321,12 @@ function tokenMatches(candidate: string, token: string): boolean {
 }
 
 // Embedded desktop assets. Tauri uses a custom protocol on macOS/Linux and a virtual host on Windows.
-const DESKTOP_ORIGINS = new Set(["argonium://app", "tauri://localhost", "http://tauri.localhost"]);
+const DESKTOP_ORIGINS = new Set([
+	"argonium://app",
+	"tauri://localhost",
+	"http://tauri.localhost",
+	"http://argonium.localhost",
+]);
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 

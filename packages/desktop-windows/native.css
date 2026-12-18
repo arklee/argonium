@@ -1,0 +1,10 @@
+/* Mica is a single native backdrop behind the web content. Keep the workspace opaque. */
+:root[data-material="mica"] body:has(.window-workspace) {
+	background: transparent;
+}
+:root[data-material="mica"] .window-workspace {
+	background: linear-gradient(transparent 32px, var(--background) 64px);
+}
+:root[data-material="mica"] .window-sidebar:not(.fixed) {
+	background: color-mix(in srgb, var(--sidebar) 68%, transparent);
+}

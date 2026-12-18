@@ -37,4 +37,4 @@ npm run dev
 | `npm run typecheck`、`npm test` | 运行各工作区已定义的类型检查、单元和组件测试。                                               |
 | `npm run verify`                | 用临时数据目录和脚本模型验证网关。占用本机端口 `7993`，会启动、强制停止并重启测试用网关。    |
 
-桌面端另需 Rust 和系统依赖。三种发行包、Electron 回退和验收步骤见[桌面端](docs/desktop-tauri.md)。可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。
+原生预览见 [macOS](docs/desktop-mac.md) 和 [Windows](docs/desktop-windows.md)。默认的 Tauri 桌面端另需 Rust 和系统依赖。三种发行包、Electron 回退和验收步骤见[桌面端](docs/desktop-tauri.md)。可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。
