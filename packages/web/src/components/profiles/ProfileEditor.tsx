@@ -25,7 +25,16 @@ const TABS = ["workMode", "features", "tools", "prompt"] as const;
 export type Tab = (typeof TABS)[number];
 
 /** Tools the shell choice owns (decisions D62), listed under it rather than switched one by one. */
-const SHELL_TOOLS = new Set(["bash", "powershell", "job_output", "job_kill", "exec_command", "write_stdin"]);
+const SHELL_TOOLS = new Set([
+	"bash",
+	"powershell",
+	"job_output",
+	"job_input",
+	"job_list",
+	"job_kill",
+	"exec_command",
+	"write_stdin",
+]);
 
 /** Which draft fields each tab owns, for the "changed from preset" dots and per-tab reset. */
 const TAB_FIELDS: Record<Tab, (keyof AgentConfigDraft)[]> = {

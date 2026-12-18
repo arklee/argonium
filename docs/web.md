@@ -54,7 +54,7 @@
 4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。[待处理区](#审批问答与计划审阅)与消息输入框可以同时使用。
 5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
 
-[状态视图](../packages/web/src/lib/session-order.ts)重用已过滤的项目和置顶列表。[会话摘要](../packages/gateway/src/sessions.ts)有待响应交互时优先归入「等你处理」。重试中或无运行但仍有待发输入时归入「等待中」。运行中仅有插话时仍算「运行中」。其余按停止、失败、完成和空闲区分。只有摘要、缺少可靠结束信息时显示空闲。后台命令另看进程条。
+[状态视图](../packages/web/src/lib/session-order.ts)重用已过滤的项目和置顶列表。[会话摘要](../packages/gateway/src/sessions.ts)有待响应交互时优先归入「等你处理」。重试中或无运行但仍有待发输入时归入「等待中」。运行中仅有插话时仍算「运行中」。其余按停止、失败、完成和空闲区分。只有摘要、缺少可靠结束信息时显示空闲。后台命令另看[任务面板](#任务面板)。
 
 ### 正文、工具和差异
 
@@ -63,7 +63,7 @@
 - **正文。** 顺序追加时复用不变的轮次和行，工具更新可使相关轮次重算。回放替换历史时允许重建。[Markdown](../packages/web/src/components/Markdown.tsx) 保留 Streamdown 和安全链接处理。流式期间[按块切分](../packages/web/src/lib/transcript/stream-blocks.ts)保留以空行结束的稳定前缀，重新解析尾部。常见管线表格暂缓展示最后一行的残片，未闭合代码块先用纯文本，结束后完整解析。单个超长段落仍会产生解析成本。
 - **工具。** [网关投影](../packages/gateway/src/project.ts)提供工具语义与状态。[ProcessGroup](../packages/web/src/components/transcript/ProcessGroup.tsx) 展示连续调用的摘要与失败入口。[ToolCallCard](../packages/web/src/components/ToolCallCard.tsx) 展示单个操作和证据。[标题规则](../packages/web/src/lib/transcript/tool-title.ts)优先采用有效用途说明，审批时使用实际动作。脚本有子调用时按子调用计数，脚本自己的结果和错误仍可查。文件按路径去重，调用另计。内联媒体、子代理等仍可独立展示。
 
-- [进程条](../packages/web/src/components/ProcessBar.tsx)显示仍运行的后台命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)汇总成功的 `edit` 与 `write`。点文件跳到右栏差异，可[展开审阅](../packages/web/src/components/TurnReview.tsx)、逐行评论或切到工作区 Git 更改。仅 `edit` 支持有条件的撤销。[使用方式与限制](review-mode.md)
+- [任务入口](../packages/web/src/components/JobsPanel.tsx)显示运行中的命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)汇总成功的 `edit` 与 `write`。点文件跳到右栏差异，可[展开审阅](../packages/web/src/components/TurnReview.tsx)、逐行评论或切到工作区 Git 更改。仅 `edit` 支持有条件的撤销。[使用方式与限制](review-mode.md)
 
 [文件导航](../packages/web/src/gui/adapters/file-navigation.ts)由用户点击或快捷键触发。普通文件按目标复用标签，轮次差异和 Git 工作区共用一个审阅标签，可在[工具栏](../packages/web/src/components/ReviewToolbar.tsx)切换范围。链接经过[分类与解码检查](../packages/web/src/lib/file-links.ts)，文件仍由网关解析读取。工具事件、后台通知、内容刷新和审批卡不触发开关、替换标签或自动聚焦。`session_requested` 仅提示，点击后才切会话。切换会话会使之前的[工作区操作句柄](../packages/web/src/gui/adapters/workspace-command.ts)失效。
 
@@ -94,3 +94,11 @@
 **沿一次文件上传追踪。** [uploadFile](../packages/web/src/lib/upload.ts) 按能力选择整份上传或开始、分块、校验提交。[工作区处理器](../packages/gateway/src/workspace/index.ts) 管理网关上的上传文件。输入框将文件引用写进提示文本，图片则可随 `sessions.prompt` 单独传递。
 
 **沿一次外部变化追踪。** 文件树和 Git 分别有[目录刷新](../packages/web/src/lib/file-tree-refresh.ts)和[仓库刷新](../packages/web/src/lib/git-refresh.ts)。网关在创建、移动、删除、复制等处理器中调用 `changed`，普通 `fs.writeFile` 没有调用它。不能把 `fs_changed` 当作所有写入的完整日志。终端由 [terminal-session](../packages/web/src/lib/terminal-session.ts) 单独订阅和追赶输出。
+
+## 任务面板
+
+输入框上方的「任务」或右栏「＋ → 任务」打开当前会话的任务列表。前台命令运行约半秒后才显示，短命令直接看对话。可在这里转后台、停止进程、查看子代理、检查最近结束的命令及退出码。每会话保留最近 32 个已结束的作业，含不在面板显示的短命令。
+
+点命令打开独立的[输出标签](../packages/web/src/components/JobLog.tsx)。可复制输出，在当前对话中能找到原调用时可点「定位到对话」。关标签只停止查看。右栏不会随任务启动自动展开。
+
+当前打开的日志页按字节位置增量读取，最多回看内存中最近 256 KiB，超出窗口时提示截断。多个客户端和模型各自读取，不争用同一游标。PTY 页面只供查看，人工输入仍使用独立的终端标签。

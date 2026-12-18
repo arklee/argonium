@@ -1,7 +1,8 @@
-import { Activity, FileText, GitBranch, SquareTerminal } from "lucide-react";
+import { Activity, FileText, GitBranch, ListTodo, SquareTerminal } from "lucide-react";
 import { FileEditorMainView, FilesTab } from "@/components/FilePanel";
 import { GitTab } from "@/components/GitTab";
 import { SessionInspectorMainView, SessionInspectorTab } from "@/components/inspector/SessionInspectorPanel";
+import { JobsPanel } from "@/components/JobsPanel";
 import { TerminalTab } from "@/components/TerminalTab";
 import { canExpandEditor, fileNavigationService } from "@/gui/adapters/file-navigation";
 import { gitHistoryCommand, openTerminalCommand } from "@/gui/adapters/panel-commands";
@@ -46,6 +47,14 @@ export function registerBuiltinSlots(): void {
 		title: (t) => t("sidePanel.terminal"),
 		component: TerminalTab,
 		commands: { "terminal.open": openTerminalCommand },
+	});
+	registerSlot("sidePanel.tab", {
+		id: "jobs",
+		order: 35,
+		owner: { capability: "jobs.inspect" },
+		icon: ListTodo,
+		title: (t) => t("jobs.title"),
+		component: JobsPanel,
 	});
 	registerSlot("sidePanel.tab", {
 		id: "tree",

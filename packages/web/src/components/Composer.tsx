@@ -11,6 +11,7 @@ import { ContextMeter } from "@/components/ContextMeter";
 import { SessionContent } from "@/components/conversation/SessionContent";
 import { DictationButton } from "@/components/DictationButton";
 import { ExtensionWidgets } from "@/components/ExtensionWidgets";
+import { JobDock } from "@/components/JobsPanel";
 import { openMcpPanel } from "@/components/McpPanel";
 import { ProcessBar } from "@/components/ProcessBar";
 import { ModelPicker, PermissionPicker, ThinkingPicker } from "@/components/SessionControls";
@@ -61,6 +62,7 @@ export function Composer({ session }: { session: SessionState }) {
 	const abort = useApp((s) => s.abort);
 	const clearQueue = useApp((s) => s.clearQueue);
 	const sendPending = useApp((s) => s.sendPending);
+	const inspectJobs = useApp((s) => s.hasCapability("jobs.inspect"));
 	const pending = useApp((s) => s.hasCapability("sessions.sendPending")) ? session.queue.pending : undefined;
 	const compact = useApp((s) => s.compact);
 	const renameSession = useApp((s) => s.renameSession);
@@ -276,7 +278,11 @@ export function Composer({ session }: { session: SessionState }) {
 				className="pointer-events-none absolute inset-x-0 -top-6 h-6 bg-gradient-to-t from-background to-transparent"
 			/>
 			<div className="conversation-width pb-5 @max-md/panels:pb-3">
-				{session.processes && <ProcessBar sessionId={session.sessionId} processes={session.processes} />}
+				{inspectJobs ? (
+					<JobDock session={session} />
+				) : (
+					session.processes && <ProcessBar sessionId={session.sessionId} processes={session.processes} />
+				)}
 				{queued.length > 0 && (
 					<div className="mb-2 flex items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
 						<div className="min-w-0 flex-1 space-y-0.5">

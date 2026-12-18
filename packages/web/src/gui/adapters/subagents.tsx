@@ -153,6 +153,12 @@ function View({
 	const expanded = useSidePanel((s) => currentPage(s.mainViews, parent)?.tab === views.tab);
 	const busy = scope.useOwnerStatus() !== "idle";
 	const syncing = useApp((s) => s.syncingSessions[parent]);
+	const sharedDock = useApp(
+		(s) =>
+			views.tab === "subagents" &&
+			s.hasCapability("jobs.inspect") &&
+			s.sessionStates[parent]?.jobs?.some((job) => job.status === "running"),
+	);
 	const Conversation = useMemo(() => createConversation(views.bindings), [views]);
 	const showList = expanded && !main;
 	useEffect(() => {
@@ -178,7 +184,7 @@ function View({
 			if (!scope.signal.aborted) views.open(parent, id);
 		},
 	};
-	if (location === "dock") return <SubagentDock {...list} />;
+	if (location === "dock") return <SubagentDock {...list} sharedDock={sharedDock} />;
 	return (
 		<SubagentsPanel
 			list={list}

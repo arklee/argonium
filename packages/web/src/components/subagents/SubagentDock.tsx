@@ -9,9 +9,19 @@ import type { SubagentList } from "./SubagentRow";
  * Above the composer: one line saying how many subagents are active (the side panel's Subagents tab is where
  * they are listed and inspected), and results held for the next turn after the user stopped the parent.
  */
-export function SubagentDock({ records, open, busy, stopAll, deliver }: SubagentList) {
+export function SubagentDock({
+	records,
+	open,
+	busy,
+	stopAll,
+	deliver,
+	sharedDock,
+}: SubagentList & { sharedDock?: boolean }) {
 	const { t } = useTranslation();
-	const active = useMemo(() => records.filter((r) => isActiveSubagent(r.status)), [records]);
+	const active = useMemo(
+		() => (sharedDock ? [] : records.filter((r) => isActiveSubagent(r.status))),
+		[records, sharedDock],
+	);
 	const held = records.filter((r) => r.delivery === "held").length;
 	if (active.length === 0 && held === 0) return null;
 	const running = active.filter((r) => r.status === "running").length;

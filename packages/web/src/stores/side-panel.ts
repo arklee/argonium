@@ -26,6 +26,7 @@ export interface WorkspaceTab {
 	key: string;
 	slot: string;
 	fileKey?: string;
+	job?: { sessionId: string; id: string; title: string };
 	terminal?: TerminalLaunch;
 	/** One tab per session, shared by turn diffs and the Git view until closed. */
 	review?: { id: number };

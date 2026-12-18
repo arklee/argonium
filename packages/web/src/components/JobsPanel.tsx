@@ -1,0 +1,287 @@
+import type { SessionJob, SessionState } from "@argonium/shared";
+import {
+	ArrowDownToLine,
+	ArrowUpRight,
+	Bot,
+	CheckCircle2,
+	ChevronRight,
+	CircleAlert,
+	CircleStop,
+	ListTodo,
+	Loader2,
+	Square,
+	SquareTerminal,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { formatDuration } from "@/lib/format";
+import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
+import { cn } from "@/lib/utils";
+import { getClient, useApp } from "@/stores/app";
+import { useSidePanel } from "@/stores/side-panel";
+import { useTreeView } from "@/stores/tree-view";
+import { JobLog } from "./JobLog";
+
+function openLog(sessionId: string, job: SessionJob) {
+	useSidePanel.getState().selectTab({
+		key: `job:${sessionId}:${job.id}`,
+		slot: "jobs",
+		job: { sessionId, id: job.id, title: job.command.trim().split("\n")[0]?.slice(0, 64) || job.id },
+	});
+}
+
+const action =
+	"inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50";
+
+function Controls({ sessionId, job, compact = false }: { sessionId: string; job: SessionJob; compact?: boolean }) {
+	const { t } = useTranslation();
+	const [busy, setBusy] = useState(false);
+	const enabled = useApp(
+		(s) =>
+			s.connection?.status === "connected" && !s.syncingSessions[sessionId] && !s.sessionStates[sessionId]?.readOnly,
+	);
+	if (job.status !== "running") return null;
+	async function run(stop: boolean) {
+		setBusy(true);
+		try {
+			if (stop)
+				await getClient().request("sessions.stopProcess", { sessionId, processId: Number.parseInt(job.id, 16) });
+			else await getClient().request("sessions.backgroundJob", { sessionId, jobId: job.id });
+		} catch (error) {
+			toast.error(String(error));
+		} finally {
+			setBusy(false);
+		}
+	}
+	return (
+		<>
+			{!job.background && (
+				<button
+					type="button"
+					className={action}
+					disabled={!enabled || busy}
+					title={t("jobs.detach")}
+					aria-label={t("jobs.detach")}
+					onClick={() => void run(false)}
+				>
+					<ArrowDownToLine className="size-3.5" />
+					{!compact && t("jobs.detach")}
+				</button>
+			)}
+			<button
+				type="button"
+				className={cn(action, "hover:text-destructive")}
+				title={t("tools.stopProcess")}
+				aria-label={t("tools.stopProcess")}
+				disabled={!enabled || busy}
+				onClick={() => void run(true)}
+			>
+				<Square className="size-3 fill-current" />
+			</button>
+		</>
+	);
+}
+
+export function JobDock({ session }: { session: SessionState }) {
+	const { t } = useTranslation();
+	const live = session.jobs?.filter((j) => j.status === "running") ?? [];
+	const one = live.length === 1 ? live[0] : undefined;
+	const agents = session.subagents?.filter((r) => isActiveSubagent(r.status)).length ?? 0;
+	if (!live.length) return null;
+	return (
+		<div className="mb-2 flex min-w-0 items-center gap-1 rounded-xl border bg-muted/30 px-2 py-1 text-xs">
+			<button
+				type="button"
+				className="flex h-6 min-w-0 flex-1 items-center gap-2 pl-1 text-muted-foreground hover:text-foreground"
+				onClick={() => useSidePanel.getState().show("jobs")}
+			>
+				<ListTodo className="size-4 shrink-0 text-primary" />
+				<span className="shrink-0 font-medium">{t("jobs.title")}</span>
+				{agents > 0 && <span className="shrink-0">{t("jobs.agents", { count: agents })}</span>}
+				<span className="truncate">
+					{one ? <code>{one.command}</code> : t("jobs.commands", { count: live.length })}
+				</span>
+				<ChevronRight className="ml-auto size-3.5 shrink-0" />
+			</button>
+			{one && <Controls key={one.id} sessionId={session.sessionId} job={one} />}
+		</div>
+	);
+}
+
+function JobStatus({ job }: { job: SessionJob }) {
+	const { t } = useTranslation();
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (job.endedAt !== undefined) return;
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, [job.endedAt]);
+	return (
+		<span
+			className={cn(
+				"flex items-center gap-2 text-[11px] text-muted-foreground",
+				job.status === "failed" && "text-destructive",
+			)}
+		>
+			{job.status === "running" ? t(job.background ? "jobs.background" : "jobs.foreground") : t(`jobs.${job.status}`)}
+			{job.tty && <span className="font-mono">PTY</span>}
+			{job.exitCode !== undefined && <span>{t("tools.processExit", { code: String(job.exitCode) })}</span>}
+			<span className="tabular-nums">{formatDuration(Math.max(0, (job.endedAt ?? now) - job.startedAt))}</span>
+		</span>
+	);
+}
+
+function JobDetail({ session, job }: { session: SessionState; job: SessionJob }) {
+	const { t } = useTranslation();
+	const original =
+		job.toolCallId &&
+		session.items.find(
+			(item) =>
+				item.kind === "assistant" &&
+				item.blocks.some(
+					(b) =>
+						b.type === "toolCall" &&
+						b.toolCallId === (session.tools[job.toolCallId!]?.parentToolCallId ?? job.toolCallId),
+				),
+		);
+	return (
+		<div className="flex min-h-0 flex-1 flex-col">
+			<div className="space-y-2 border-b px-3 py-2.5">
+				<div className="flex items-center gap-1">
+					<button type="button" className={action} onClick={() => useSidePanel.getState().show("jobs")}>
+						<ListTodo className="size-3.5" />
+						{t("jobs.title")}
+					</button>
+					<span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
+					<span className="flex-1" />
+					<Controls sessionId={session.sessionId} job={job} />
+				</div>
+				<pre className="max-h-28 select-text overflow-auto rounded-md bg-muted/60 p-2 font-mono text-xs break-all whitespace-pre-wrap">
+					{job.command}
+				</pre>
+				<p className="select-text truncate text-xs text-muted-foreground" title={job.cwd}>
+					{job.cwd}
+				</p>
+				<div className="flex flex-wrap items-center justify-between gap-1">
+					<JobStatus job={job} />
+					{original && (
+						<button
+							type="button"
+							className={action}
+							onClick={() => useTreeView.getState().requestScrollChat(session.sessionId, [original.id])}
+						>
+							{t("jobs.locate")}
+							<ArrowUpRight className="size-3.5" />
+						</button>
+					)}
+				</div>
+				{job.error && <p className="text-xs text-destructive">{job.error}</p>}
+			</div>
+			<JobLog sessionId={session.sessionId} jobId={job.id} tty={job.tty} />
+		</div>
+	);
+}
+
+export function JobsPanel() {
+	const { t } = useTranslation();
+	const session = useApp((s) => (s.activeSessionId ? s.sessionStates[s.activeSessionId] : undefined));
+	const detail = useSidePanel((s) => s.tabs.find((x) => x.key === s.selected)?.job);
+	const links = useNativeLinks((s) => s.links);
+	if (!session) return null;
+	const jobs = session.jobs ?? [];
+	if (detail) {
+		const job = detail.sessionId === session.sessionId && jobs.find((j) => j.id === detail.id);
+		return job ? (
+			<JobDetail key={`${session.sessionId}:${job.id}`} session={session} job={job} />
+		) : (
+			<p className="p-4 text-sm text-muted-foreground">{t("jobs.gone")}</p>
+		);
+	}
+	const active = jobs.filter((j) => j.status === "running");
+	const recent = jobs.filter((j) => j.status !== "running").sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+	const agents = session.subagents?.filter((r) => isActiveSubagent(r.status) || r.delivery === "held") ?? [];
+	const header = "flex items-center gap-2 px-2 py-2 text-xs font-medium text-muted-foreground";
+	return (
+		<div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2">
+			{(session.subagents?.length ?? 0) > 0 && (
+				<section>
+					<button
+						type="button"
+						className={cn(header, "w-full rounded-lg hover:bg-muted")}
+						onClick={() => useSidePanel.getState().show("subagents")}
+					>
+						<Bot className="size-4" />
+						{t("sidePanel.subagents")} · {agents.length}
+						<ChevronRight className="ml-auto size-3.5" />
+					</button>
+					{agents.map((r) => (
+						<button
+							key={r.id}
+							type="button"
+							className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
+							onClick={() => links?.open(session.sessionId, r.id)}
+						>
+							<span className="truncate">@{r.handle}</span>
+							<span className="ml-auto shrink-0 text-xs text-muted-foreground">
+								{r.waitingApproval ? t("subagents.dock.waitingApproval") : t(`subagents.status.${r.status}`)}
+							</span>
+						</button>
+					))}
+				</section>
+			)}
+			{[active, recent].map(
+				(group, index) =>
+					group.length > 0 && (
+						<section key={index === 0 ? "live" : "recent"}>
+							<h3 className={header}>
+								<SquareTerminal className="size-4" />
+								{t(index === 0 ? "jobs.live" : "jobs.recent")} · {group.length}
+							</h3>
+							{group.map((job) => {
+								const Icon =
+									job.status === "running"
+										? Loader2
+										: job.status === "exited"
+											? CheckCircle2
+											: job.status === "failed"
+												? CircleAlert
+												: CircleStop;
+								return (
+									<div key={job.id} className="flex items-center rounded-lg pr-1 hover:bg-muted/60">
+										<button
+											type="button"
+											className="flex min-w-0 flex-1 items-start gap-2 px-2 py-2.5 text-left"
+											onClick={() => openLog(session.sessionId, job)}
+										>
+											<Icon
+												className={cn(
+													"mt-0.5 size-3.5 shrink-0 text-muted-foreground",
+													job.status === "running" && "animate-spin text-primary",
+													job.status === "failed" && "text-destructive",
+													job.status === "exited" && "text-emerald-600 dark:text-emerald-400",
+												)}
+											/>
+											<span className="min-w-0 space-y-1">
+												<code title={job.command} className="block truncate text-[13px]">
+													{job.command}
+												</code>
+												<JobStatus job={job} />
+											</span>
+										</button>
+										<Controls sessionId={session.sessionId} job={job} compact />
+									</div>
+								);
+							})}
+						</section>
+					),
+			)}
+			{!jobs.length && (
+				<div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-muted-foreground">
+					<SquareTerminal className="size-6 opacity-60" />
+					{t("jobs.empty")}
+				</div>
+			)}
+		</div>
+	);
+}

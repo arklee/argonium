@@ -106,14 +106,20 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 					{tabs.map((page) => {
 						const file = files.find((f) => f.key === page.fileKey);
 						const factory = factories.find((x) => x.id === page.slot);
-						const Icon = page.plan ? Compass : page.review ? FileDiff : page.terminal ? SquareTerminal : factory?.Icon;
+						const Icon = page.plan
+							? Compass
+							: page.review
+								? FileDiff
+								: page.terminal || page.job
+									? SquareTerminal
+									: factory?.Icon;
 						const label = file
 							? basename(fileLinkIconName(file.target, !file.literal))
 							: page.plan
 								? page.plan.interaction.title || t("planMode.proposedPlan")
 								: page.review
 									? t("sidePanel.review")
-									: (factory?.label ?? page.slot);
+									: (page.job?.title ?? factory?.label ?? page.slot);
 						const unsaved = file?.resolved && dirty.has(file.resolved);
 						const chosen = selected === page.key;
 						const close = () => (file ? requestClose([file]) : closeTab(page.key));

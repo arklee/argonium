@@ -4,6 +4,29 @@ type TranslationShape<T> = { [K in keyof T]: T[K] extends string ? string : Tran
 
 // Chinese uses only the _other plural form. The _one entries mirror the source catalog.
 export const zhCN = {
+	jobs: {
+		title: "任务",
+		agents: "{{count}} 个子代理",
+		commands: "{{count}} 条命令",
+		detach: "转入后台",
+		live: "运行中的命令",
+		recent: "最近结束",
+		foreground: "前台运行",
+		background: "后台运行",
+		stopped: "已停止",
+		exited: "已完成",
+		failed: "失败",
+		locate: "定位到对话",
+		gone: "任务已结束或日志已过期。",
+		empty: "暂无运行中的命令或最近结束的后台任务。",
+		copied: "已复制输出",
+		disconnected: "已断开连接",
+		readError: "无法读取输出",
+		tail: "仅显示最近的输出",
+		output: "输出",
+		retry: "重试",
+		noOutput: "暂无输出",
+	},
 	systemNotifications: {
 		title: "通知",
 		enabled: "在此设备上启用系统通知",
