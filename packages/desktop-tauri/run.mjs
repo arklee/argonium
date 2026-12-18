@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
+import { installNode } from "../../scripts/desktop-node.mjs";
 
 const here = import.meta.dirname;
 const root = resolve(here, "../..");
@@ -14,47 +14,10 @@ const runtime = join(here, "src-tauri/runtime");
 const [variant, ...args] = process.argv.slice(2);
 if (!["desktop", "client"].includes(variant)) throw new Error("Expected desktop or client");
 const full = variant === "desktop";
-const windows = process.platform === "win32";
 // rustup may have installed Cargo without editing a shell startup file.
 const cargoBin = join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "bin");
 process.env.PATH = [process.env.PATH, cargoBin].join(delimiter);
 const run = (bin, args, cwd = here) => execFileSync(bin, args, { cwd, stdio: "inherit" });
-
-// Use the upstream standalone binary, even on machines whose node links to Homebrew libraries.
-function installNode() {
-	const checksums = {
-		"darwin-arm64": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
-		"darwin-x64": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
-		"linux-arm64": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
-		"linux-x64": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
-		"win-arm64": "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f",
-		"win-x64": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
-	};
-	const target = `${windows ? "win" : process.platform}-${process.arch}`;
-	if (!checksums[target]) throw new Error(`No Node runtime for ${target}`);
-	const base = `node-v24.24.0-${target}`;
-	const name = base + (windows ? ".zip" : ".tar.gz");
-	const archive = join(dist, name);
-	if (!existsSync(archive))
-		run("curl", [
-			"-fSL",
-			"--retry",
-			"3",
-			"--remove-on-error",
-			"-o",
-			archive,
-			`https://nodejs.org/dist/v24.24.0/${name}`,
-		]);
-	if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== checksums[target]) {
-		rmSync(archive);
-		throw new Error("Node archive checksum mismatch");
-	}
-	run(
-		"tar",
-		["-xf", archive, "--strip-components", "1", `${base}/LICENSE`, base + (windows ? "/node.exe" : "/bin/node")],
-		runtime,
-	);
-}
 
 if (!args.includes("--skip-web")) {
 	if (process.env.npm_execpath)
@@ -67,7 +30,7 @@ cpSync(join(root, "packages/web/dist"), web, { recursive: true });
 if (full) {
 	rmSync(runtime, { recursive: true, force: true });
 	mkdirSync(runtime, { recursive: true });
-	installNode();
+	installNode(runtime, dist);
 	bundleGateway(root, runtime);
 	cpSync(web, join(runtime, "web/dist"), { recursive: true });
 }

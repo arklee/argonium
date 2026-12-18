@@ -2,8 +2,8 @@ import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
 
-// Both the standalone archive and desktop runtime ship exactly the host platform's terminal binary.
-export function bundleGateway(root, out) {
+// Both the standalone archive and desktop runtime ship exactly the target platform's terminal binary.
+export function bundleGateway(root, out, { platform = process.platform, arch = process.arch, nativeDir } = {}) {
 	mkdirSync(join(out, "gateway"), { recursive: true });
 	buildSync({
 		entryPoints: [join(root, "packages/gateway/src/cli.ts")],
@@ -19,9 +19,10 @@ export function bundleGateway(root, out) {
 		logLevel: "warning",
 	});
 	const pty = join(root, "node_modules/@lydell");
-	for (const module of ["node-pty", `node-pty-${process.platform}-${process.arch}`]) {
-		if (!existsSync(join(pty, module)))
+	for (const module of ["node-pty", `node-pty-${platform}-${arch}`]) {
+		const source = module !== "node-pty" && nativeDir ? nativeDir : join(pty, module);
+		if (!existsSync(source))
 			throw new Error(`Missing ${module}: the terminal's native module for this platform is not installed.`);
-		cpSync(join(pty, module), join(out, "gateway/node_modules/@lydell", module), { recursive: true });
+		cpSync(source, join(out, "gateway/node_modules/@lydell", module), { recursive: true });
 	}
 }
