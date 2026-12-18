@@ -85,9 +85,16 @@ export interface ModelSetup {
 	/** The type a provider is of. */
 	typeOf(id: string): string | undefined;
 	/** The models of a provider's type; none for a generic one. */
-	catalog(id: string): { id: string; name: string }[];
+	catalog(id: string): Pick<ModelInfo, "id" | "name" | "contextWindow" | "reasoning">[];
+	catalogForType(type: string): ReturnType<ModelSetup["catalog"]>;
 	/** What an OpenAI-compatible endpoint lists; with no key given, the saved provider's is used. */
-	discover(baseUrl: string, apiKey?: string, providerId?: string): Promise<{ id: string }[]>;
+	discover(
+		baseUrl: string,
+		apiKey?: string,
+		providerId?: string,
+		api?: string,
+		headers?: Record<string, string>,
+	): Promise<{ id: string }[]>;
 	/** Work out again which models are offered; call after a sign-in or sign-out. */
 	refresh(): Promise<void>;
 	/** Offered models or provider sign-in state changed. */
@@ -337,6 +344,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	function build(id: string, stored: StoredProvider): Provider {
 		const baseUrl = (stored.baseUrl ?? "").replace(/\/+$/, "");
 		const type = builtin.get(stored.type);
+		const hidden = new Set(stored.hidden ?? []);
+		const visible = (stored.models ?? []).filter((model) => !hidden.has(model.id));
 		if (type) {
 			const instance = asInstance(type, {
 				id,
@@ -345,11 +354,10 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 				...(stored.headers ? { headers: stored.headers } : {}),
 				...(stored.ambient ? { ambient: true } : {}),
 			});
-			const hidden = new Set(stored.hidden ?? []);
 			if (hidden.size === 0 && !stored.models?.length) return instance;
 			// Its own choice from the type's catalog, and models the catalog does not have.
 			const api = type.getModels()[0]?.api ?? "openai-completions";
-			const added = (stored.models ?? []).map(modelOf(id, baseUrl || type.baseUrl || "", api, stored.headers));
+			const added = visible.map(modelOf(id, baseUrl || type.baseUrl || "", api, stored.headers));
 			const own = (list: readonly { id: string }[]) => [
 				...list.filter((model) => !hidden.has(model.id) && !added.some((extra) => extra.id === model.id)),
 				...added,
@@ -371,7 +379,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			baseUrl,
 			// A local server needs no key: a generic provider can always be asked.
 			auth: { apiKey: { name: "API key", resolve: async () => ({ auth: { apiKey } }) } },
-			models: (stored.models ?? []).map(modelOf(id, baseUrl, api, stored.headers)),
+			models: visible.map(modelOf(id, baseUrl, api, stored.headers)),
 			api: {
 				"openai-completions": openAICompletionsApi(),
 				"openai-responses": openAIResponsesApi(),
@@ -386,7 +394,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	 * Running requests keep the provider they started with.
 	 */
 	async function refresh() {
-		const wanted = Object.entries(state.providers).filter(([, stored]) => stored.enabled);
+		const wanted = Object.entries(state.providers).filter(
+			([, stored]) => stored.enabled && (!stored.apiKey || Boolean(resolveKey(stored.apiKey))),
+		);
 		for (const provider of models.getProviders()) {
 			if (provider.id !== FAUX && !wanted.some(([id]) => id === provider.id)) models.deleteProvider(provider.id);
 		}
@@ -394,6 +404,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			try {
 				models.setProvider(build(id, stored) as never);
 			} catch (error) {
+				models.deleteProvider(id);
 				log(`provider ${id} is not usable:`, error instanceof Error ? error.message : error);
 			}
 		}
@@ -466,8 +477,19 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			if (!APIS.includes(change.api)) throw new Error(`Not a request format: ${change.api}`);
 			next.api = change.api;
 		}
-		if (change.models !== undefined) next.models = change.models;
-		if (change.hidden !== undefined && !generic) next.hidden = change.hidden;
+		if (change.models !== undefined) {
+			const seen = new Set<string>();
+			next.models = change.models.map((model) => {
+				const id = model.id.trim();
+				if (!id || seen.has(id)) throw new Error("Model IDs must be nonempty and unique within a provider.");
+				seen.add(id);
+				for (const n of [model.contextWindow, model.maxTokens])
+					if (n !== undefined && (!Number.isSafeInteger(n) || n <= 0))
+						throw new Error("Token limits must be positive integers.");
+				return { ...model, id };
+			});
+		}
+		if (change.hidden !== undefined) next.hidden = [...new Set(change.hidden)];
 		if (change.apiKey) {
 			if (generic) next.apiKey = change.apiKey;
 			else {
@@ -485,6 +507,13 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		return stored;
 	};
 
+	const catalogForType: ModelSetup["catalogForType"] = (type) =>
+		(builtin.get(type)?.getModels() ?? []).map(({ id, name, contextWindow, reasoning }) => ({
+			id,
+			name,
+			contextWindow,
+			reasoning,
+		}));
 	const setup: ModelSetup = {
 		models,
 		preferred: () => undefined,
@@ -501,8 +530,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		},
 		has: (choice) => offered.some((model) => model.provider === choice.provider && model.id === choice.modelId),
 		typeOf: (id) => state.providers[id]?.type,
-		catalog: (id) =>
-			(builtin.get(known(id).type)?.getModels() ?? []).map((model) => ({ id: model.id, name: model.name })),
+		catalog: (id) => catalogForType(known(id).type),
+		catalogForType,
 		types() {
 			const generic = Object.entries(GENERIC).map(
 				([id, type]): ProviderTypeInfo => ({
@@ -614,9 +643,27 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			await credentials.delete(id);
 			await refresh();
 		},
-		async discover(baseUrl, apiKey, providerId) {
-			const key = apiKey || resolveKey(providerId ? state.providers[providerId]?.apiKey : undefined) || "";
-			const ids = await listEndpointModels(baseUrl.replace(/\/+$/, ""), key, true);
+		async discover(baseUrl, apiKey, providerId, api, headers) {
+			const url = address(baseUrl, true);
+			const saved = providerId ? known(providerId) : undefined;
+			if (
+				saved?.headers &&
+				url !== saved.baseUrl &&
+				Object.entries(headers ?? {}).some(([key, value]) => saved.headers?.[key] === value)
+			)
+				throw new Error("Review and replace saved headers before fetching models at a different address.");
+			if (saved?.apiKey && !apiKey && url !== saved.baseUrl)
+				throw new Error("Enter a key for the new address before fetching models.");
+			const ref = apiKey || saved?.apiKey;
+			const key = resolveKey(ref);
+			if (ref && !key) throw new Error("The configured API key is unavailable.");
+			const ids = await listEndpointModels(
+				url,
+				key ?? "",
+				true,
+				api ?? saved?.api,
+				headers ?? (url === saved?.baseUrl ? saved?.headers : undefined),
+			);
 			return ids.map((id) => ({ id }));
 		},
 		refresh,
@@ -661,15 +708,31 @@ async function environmentProvider(env: Record<string, string | undefined>): Pro
 	};
 }
 
-async function listEndpointModels(baseUrl: string, apiKey: string, strict = false): Promise<string[]> {
+async function listEndpointModels(
+	baseUrl: string,
+	apiKey: string,
+	strict = false,
+	api?: string,
+	extra?: Record<string, string>,
+): Promise<string[]> {
 	try {
+		const headers = new Headers(extra);
+		if (api === "anthropic-messages") {
+			if (apiKey) headers.set("x-api-key", apiKey);
+			if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
+		} else if (api === "google-generative-ai") {
+			if (apiKey) headers.set("x-goog-api-key", apiKey);
+		} else if (apiKey) headers.set("authorization", `Bearer ${apiKey}`);
 		const response = await fetch(`${baseUrl}/models`, {
-			headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+			redirect: "error",
+			headers,
 			signal: AbortSignal.timeout(10_000),
 		});
 		if (!response.ok) throw new Error(`The endpoint answered HTTP ${response.status}.`);
-		const body = (await response.json()) as { data?: { id?: string }[] };
-		return (body.data ?? []).map((model) => model.id).filter((id): id is string => typeof id === "string");
+		const body = (await response.json()) as { data?: { id?: string }[]; models?: { name?: string }[] };
+		const ids = body.data?.map((m) => m.id) ?? body.models?.map((m) => m.name?.replace(/^models\//, ""));
+		if (!ids) throw new Error("The endpoint did not return a model list.");
+		return [...new Set(ids.flatMap((id) => (typeof id === "string" && id.trim() ? [id.trim()] : [])))];
 	} catch (error) {
 		if (strict) throw error;
 		log(`could not list models at ${new URL(baseUrl).host}:`, error instanceof Error ? error.message : error);

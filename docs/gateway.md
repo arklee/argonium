@@ -89,6 +89,6 @@
 2. **保存。** [models.ts](../packages/gateway/src/models.ts) 的 `ProvidersFile` 版本 2 用 ID 作键，`retired` 记录删除的 ID，`seen` 记录环境导入。旧的自定义项、登录过或改过地址的内置项迁移时尽量保留 ID。按原文件是否存在保留 `providers.v1.json`、`endpoints.v1.json`。这描述的是 Argonium 旧格式升级。
 3. **认证。** Pi 内置类型的凭据按实例写入 `auth.json`。通用实例的密钥或环境变量引用可在 `providers.json`，请求头也在配置中。两份文件都可能含敏感信息。[配置加载](../packages/gateway/src/config.ts)对提供方的取值优先级为进程环境、`gateway.env`、`ARGONIUM_ENV_FILE` 指向的文件。文件值没有整体注入进程环境，但模型命令本身会继承网关的进程环境。
 4. **登录和调用。** [AuthFlows](../packages/gateway/src/auth.ts) 管理交互式登录，`auth_flow` 与模型运行中的待决工具分开。同一类型不同实例的 OAuth 并行登录会被[处理器](../packages/gateway/src/methods.ts)拒绝。[asInstance](../packages/gateway/src/provider-instance.ts) 给 Pi 内置实现传入类型 ID，转换同实例历史，返回时再改回实例 ID。通用实例走 `createProvider`。
-5. **刷新和删除。** 提供方变化触发 `providers_changed`、刷新已加载会话及 Web 模型列表。删除前界面调 `providers.references` 列出相关设置，确认后调 `providers.remove`。网关清理已识别的默认模型、轮换列表、子代理和搜索模型设置，未重写全部对话或自定义类型文件。旧会话继续用已删除实例发消息可得到 `run:no_model`。
+5. **刷新和删除。** 提供方变化触发 `providers_changed`、刷新已加载会话及 Web 模型列表。删除前界面调 `providers.references` 列出相关设置和正在引用该实例的非空主会话数，确认后调 `providers.remove`。网关清理已识别的默认模型、轮换列表、子代理和搜索模型设置，未重写全部对话或自定义类型文件。旧会话继续用已删除实例发消息可得到 `run:no_model`。
 
-新会话优先用仍可选的默认模型，否则用列表首项。Pi 的 `getAvailable()` 没列出真实模型或设置 `ARGONIUM_FAUX=1` 时，网关会列出 `faux`。后一个开关不会移除真实模型。通用提供方的认证标志与实际列表存在一个[已验证的分歧](sources.md#额外复核)，真实订阅登录和续期仍待实测。
+新会话优先用仍可选的默认模型，否则用列表首项。Pi 的 `getAvailable()` 没列出真实模型或设置 `ARGONIUM_FAUX=1` 时，网关会列出 `faux`。后一个开关不会移除真实模型。兼容实例可省略密钥。显式引用的环境变量缺失时，网关会从可用列表中排除此实例。真实订阅登录和续期仍待实测。

@@ -246,3 +246,71 @@ describe("a provider's catalog", () => {
 		expect(() => setup.catalog("nope")).toThrow(/No such provider/);
 	});
 });
+
+describe("model selection by instance", () => {
+	it("keeps hidden generic models and their metadata through a restart without publishing missing credentials", async () => {
+		const dir = home();
+		const setup = await setupModels({}, dir);
+		const config = {
+			baseUrl: "http://127.0.0.1:12345",
+			models: [{ id: "same", contextWindow: 12345 }, { id: "other" }],
+		};
+		const first = await setup.add("openai-compatible", config);
+		const second = await setup.add("openai-compatible", { ...config, apiKey: "$TEST_MODEL_TOKEN" });
+		expect(setup.has({ provider: second, modelId: "same" })).toBe(false);
+		await setup.update(first, { hidden: ["same"] });
+		expect(setup.has({ provider: first, modelId: "same" })).toBe(false);
+		const next = await setupModels({ TEST_MODEL_TOKEN: "test" }, dir);
+		expect(next.has({ provider: second, modelId: "same" })).toBe(true);
+		expect(next.has({ provider: first, modelId: "same" })).toBe(false);
+		await next.update(first, { hidden: [] });
+		expect(next.info({ provider: first, modelId: "same" })?.contextWindow).toBe(12345);
+		await expect(next.update(first, { models: [{ id: "dup" }, { id: "dup" }] })).rejects.toThrow(/unique/);
+		expect(next.has({ provider: first, modelId: "same" })).toBe(true);
+	});
+	it("previews discovery with the correct credentials and never forwards saved keys to another address", async () => {
+		const calls: { headers: Record<string, unknown>; url: string }[] = [];
+		const server = createServer((req, res) => {
+			calls.push({ headers: req.headers, url: req.url ?? "" });
+			res.setHeader("content-type", "application/json");
+			if (req.url === "/redirect/models") {
+				res.writeHead(302, { location: "/models" });
+				res.end();
+				return;
+			}
+			res.end(
+				JSON.stringify(
+					req.headers["x-goog-api-key"]
+						? { models: [{ name: "models/gem" }] }
+						: { data: [{ id: "one" }, { id: " one " }, { id: "two" }, { id: "" }] },
+				),
+			);
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		try {
+			const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+			const setup = await setupModels({ TEST_MODEL_KEY: "secret" }, home());
+			const id = await setup.add("openai-compatible", {
+				baseUrl: base,
+				apiKey: "$TEST_MODEL_KEY",
+				headers: { "x-client": "one" },
+			});
+			expect(await setup.discover(`${base}/`, undefined, id)).toEqual([{ id: "one" }, { id: "two" }]);
+			expect(calls[0]?.headers).toMatchObject({ authorization: "Bearer secret", "x-client": "one" });
+			expect(setup.list().some((m) => m.provider === id)).toBe(false);
+			await expect(setup.discover(`${base}/other`, undefined, id)).rejects.toThrow(/new address/);
+			await expect(
+				setup.discover(`${base}/other`, "new-key", id, "openai-completions", { "x-client": "one" }),
+			).rejects.toThrow(/headers/);
+			await expect(setup.discover(base, "$MISSING", id)).rejects.toThrow(/unavailable/);
+			expect(calls).toHaveLength(1);
+			await setup.discover(base, "second", id, "anthropic-messages", { "x-client": "two" });
+			expect(calls[1]?.headers).toMatchObject({ "x-api-key": "second", "x-client": "two" });
+			expect(await setup.discover(base, "third", id, "google-generative-ai")).toEqual([{ id: "gem" }]);
+			await expect(setup.discover(`${base}/redirect`, "test")).rejects.toThrow();
+			expect(calls).toHaveLength(4);
+		} finally {
+			server.close();
+		}
+	});
+});

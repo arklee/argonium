@@ -1,6 +1,6 @@
-import type { ProviderChange, ProviderInfo, ProviderTypeInfo } from "@argonium/shared";
+import type { CustomModelConfig, ProviderChange, ProviderInfo, ProviderTypeInfo } from "@argonium/shared";
 import { ArrowLeft, ChevronRight, MoreHorizontal, Plus, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { FlowPanel } from "@/components/settings/AuthFlowPanel";
@@ -21,6 +21,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { getClient } from "@/stores/app";
 import { latestFlow, useSettings } from "@/stores/settings";
+import { useIsAdmin } from "@/stores/users";
+import { ProviderCatalog } from "./ProviderCatalog";
 
 /**
  * Providers: the ones that were added, each its own thing. What one is made from (OpenAI, Anthropic, an
@@ -43,15 +45,6 @@ const headersOf = (text: string) =>
 			.filter(([name, value]) => name && value)
 			.map(([name, value]) => [name!, value!]),
 	);
-const idsOf = (text: string) => [
-	...new Set(
-		text
-			.split(/[\n,]/)
-			.map((id) => id.trim())
-			.filter(Boolean),
-	),
-];
-
 export function ProvidersSection() {
 	const { t } = useTranslation();
 	const providers = useSettings((s) => s.providers);
@@ -60,18 +53,24 @@ export function ProvidersSection() {
 	const login = useSettings((s) => s.login);
 	const logout = useSettings((s) => s.logout);
 	const [types, setTypes] = useState<ProviderTypeInfo[]>([]);
-	const [adding, setAdding] = useState(false);
-	const [editing, setEditing] = useState<ProviderInfo>();
+	const admin = useIsAdmin();
+	const [query, setQuery] = useState("");
+	const [adding, setAdding] = useState<ProviderTypeInfo | true>();
+	const results = (providers ?? []).filter((p) =>
+		[p.name, p.id, p.typeName, p.config?.baseUrl].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
+	);
+	const [editing, setEditing] = useState<{ provider: ProviderInfo; connection: boolean }>();
 	const [removing, setRemoving] = useState<ProviderInfo>();
 	const [signingIn, setSigningIn] = useState<string>();
 
 	useEffect(() => {
 		void refresh();
+		if (!admin) return;
 		getClient()
 			.request("providers.types", {})
 			.then(({ types }) => setTypes(types))
 			.catch((error) => toast.error(message(error)));
-	}, [refresh]);
+	}, [refresh, admin]);
 
 	const setEnabled = async (provider: ProviderInfo, enabled: boolean) => {
 		try {
@@ -91,13 +90,28 @@ export function ProvidersSection() {
 			<Group
 				title={t("settings.providers.title")}
 				actions={
-					<Button size="xs" variant="secondary" onClick={() => setAdding(true)}>
-						<Plus />
-						{t("settings.providers.add")}
-					</Button>
+					admin && (
+						<Button size="xs" variant="secondary" onClick={() => setAdding(true)}>
+							<Plus />
+							{t("settings.providers.add")}
+						</Button>
+					)
 				}
 			>
-				{(providers ?? []).length === 0 && (
+				<div className="space-y-3 py-3">
+					{((providers?.length ?? 0) > 1 || query) && (
+						<Input
+							type="search"
+							placeholder={t("settings.providers.find")}
+							value={query}
+							onChange={(e) => setQuery(e.target.value)}
+						/>
+					)}
+				</div>
+				{query && results.length === 0 && (
+					<p className="py-6 text-center text-sm text-muted-foreground">{t("models.noMatch")}</p>
+				)}
+				{admin && providers?.length === 0 && (
 					<div className="py-8 text-center">
 						<p className="text-sm text-muted-foreground">{t("settings.providers.empty")}</p>
 						<Button className="mt-3" size="sm" onClick={() => setAdding(true)}>
@@ -106,7 +120,8 @@ export function ProvidersSection() {
 						</Button>
 					</div>
 				)}
-				{(providers ?? []).map((provider) => {
+				{results.map((provider) => {
+					const kind = types.find((t) => t.id === provider.type);
 					const flow = latestFlow(flows, provider.id);
 					const showFlow = flow && signingIn === provider.id && flow.status !== "succeeded";
 					const on = provider.enabled !== false;
@@ -147,55 +162,70 @@ export function ProvidersSection() {
 											.join(" · ")}
 									</div>
 								</div>
-								{on && !provider.auth.configured && provider.methods.length > 0 && (
-									<Button size="xs" variant="secondary" onClick={() => signIn(provider, provider.methods[0]!.type)}>
-										{t("settings.providers.signIn")}
-									</Button>
-								)}
-								<Switch
-									checked={on}
-									onCheckedChange={(checked) => void setEnabled(provider, checked)}
-									aria-label={t("settings.providers.enabled")}
-								/>
-								<DropdownMenu>
-									<DropdownMenuTrigger asChild>
-										<Button variant="ghost" size="icon-xs" aria-label={t("settings.accounts.more")}>
-											<MoreHorizontal />
-										</Button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="end" className="min-w-44">
-										<DropdownMenuItem onSelect={() => setEditing(provider)}>
-											{t("settings.providers.edit")}
-										</DropdownMenuItem>
-										{provider.methods.map((method) => (
-											<DropdownMenuItem key={method.type} onSelect={() => signIn(provider, method.type)}>
-												{method.type === "api_key"
-													? provider.stored === "api_key"
-														? t("settings.providers.changeKey")
-														: t("settings.providers.useKey")
-													: (method.label ?? t("settings.accounts.signInWith", { name: method.name }))}
-											</DropdownMenuItem>
-										))}
-										{provider.stored && provider.methods.length > 0 && (
-											<DropdownMenuItem onSelect={() => void logout(provider.id).then(refresh)}>
-												{t("settings.providers.signOut")}
-											</DropdownMenuItem>
+								{admin && (
+									<>
+										{on && !provider.auth.configured && provider.methods.length > 0 && (
+											<Button size="xs" variant="secondary" onClick={() => signIn(provider, provider.methods[0]!.type)}>
+												{t("settings.providers.signIn")}
+											</Button>
 										)}
-										<DropdownMenuSeparator />
-										<DropdownMenuItem variant="destructive" onSelect={() => setRemoving(provider)}>
-											{t("settings.providers.remove")}
-										</DropdownMenuItem>
-									</DropdownMenuContent>
-								</DropdownMenu>
+										<Button size="xs" variant="ghost" onClick={() => setEditing({ provider, connection: false })}>
+											{t("settings.providers.manage")}
+										</Button>
+										<Switch
+											checked={on}
+											onCheckedChange={(checked) => void setEnabled(provider, checked)}
+											aria-label={t("settings.providers.enabled")}
+										/>
+										<DropdownMenu>
+											<DropdownMenuTrigger asChild>
+												<Button variant="ghost" size="icon-xs" aria-label={t("settings.accounts.more")}>
+													<MoreHorizontal />
+												</Button>
+											</DropdownMenuTrigger>
+											<DropdownMenuContent align="end" className="min-w-44">
+												<DropdownMenuItem onSelect={() => setEditing({ provider, connection: true })}>
+													{t("settings.providers.edit")}
+												</DropdownMenuItem>
+												{kind && (
+													<DropdownMenuItem onSelect={() => setAdding(kind)}>
+														<Plus />
+														{t("settings.providers.another")}
+													</DropdownMenuItem>
+												)}
+												{provider.methods.map((method) => (
+													<DropdownMenuItem key={method.type} onSelect={() => signIn(provider, method.type)}>
+														{method.type === "api_key"
+															? provider.stored === "api_key"
+																? t("settings.providers.changeKey")
+																: t("settings.providers.useKey")
+															: (method.label ?? t("settings.accounts.signInWith", { name: method.name }))}
+													</DropdownMenuItem>
+												))}
+												{provider.stored && provider.methods.length > 0 && (
+													<DropdownMenuItem onSelect={() => void logout(provider.id).then(refresh)}>
+														{t("settings.providers.signOut")}
+													</DropdownMenuItem>
+												)}
+												<DropdownMenuSeparator />
+												<DropdownMenuItem variant="destructive" onSelect={() => setRemoving(provider)}>
+													{t("settings.providers.remove")}
+												</DropdownMenuItem>
+											</DropdownMenuContent>
+										</DropdownMenu>
+									</>
+								)}
 							</div>
 							{showFlow && <FlowPanel flow={flow} className="mt-3 ml-5" />}
 						</div>
 					);
 				})}
 			</Group>
-			<AddDialog open={adding} types={types} onClose={() => setAdding(false)} />
-			<EditDialog provider={editing} onClose={() => setEditing(undefined)} />
-			<RemoveDialog provider={removing} onClose={() => setRemoving(undefined)} />
+			{adding && (
+				<AddDialog initial={adding === true ? undefined : adding} types={types} onClose={() => setAdding(undefined)} />
+			)}
+			{editing && <EditDialog key={editing.provider.id} {...editing} onClose={() => setEditing(undefined)} />}
+			{removing && <RemoveDialog provider={removing} onClose={() => setRemoving(undefined)} />}
 		</>
 	);
 }
@@ -212,6 +242,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 
 /** The fields of a provider, for adding one and for changing one. */
 function ProviderFields({
+	type,
 	generic,
 	typeBaseUrl,
 	value,
@@ -219,123 +250,102 @@ function ProviderFields({
 	hasKey,
 	keyField,
 	providerId,
+	connection = true,
 }: {
+	type: string;
 	generic: boolean;
 	typeBaseUrl?: string;
 	value: FormState;
-	onChange(next: FormState): void;
+	onChange: Dispatch<SetStateAction<FormState>>;
 	hasKey: boolean;
 	keyField: boolean;
 	providerId?: string;
+	connection?: boolean;
 }) {
 	const { t } = useTranslation();
-	const [fetching, setFetching] = useState(false);
-	const set = (patch: Partial<FormState>) => onChange({ ...value, ...patch });
-	const fetchModels = async () => {
-		setFetching(true);
-		try {
-			const { models } = await getClient().request("providers.discoverModels", {
-				baseUrl: value.baseUrl.trim(),
-				api: value.api,
-				...(value.apiKey ? { apiKey: value.apiKey } : {}),
-				...(providerId ? { providerId } : {}),
-			});
-			set({ models: [...new Set([...idsOf(value.models), ...models.map((model) => model.id)])].join("\n") });
-		} catch (error) {
-			toast.error(message(error));
-		} finally {
-			setFetching(false);
-		}
-	};
+	const set = (patch: Partial<FormState>) => onChange((previous) => ({ ...previous, ...patch }));
 	return (
 		<div className="space-y-4">
-			<Field label={t("settings.providers.name")}>
-				<Input value={value.name} onChange={(e) => set({ name: e.target.value })} />
-			</Field>
-			<Field
-				label={t("settings.providers.baseUrl")}
-				hint={generic ? undefined : t("settings.providers.baseUrlHint", { url: typeBaseUrl ?? "" })}
-			>
-				<Input
-					value={value.baseUrl}
-					onChange={(e) => set({ baseUrl: e.target.value })}
-					placeholder={generic ? "https://example.com/v1" : typeBaseUrl}
-					spellCheck={false}
-				/>
-			</Field>
-			{generic && (
-				<Field label={t("settings.providers.api")}>
-					<Select value={value.api} onValueChange={(api) => set({ api })}>
-						<SelectTrigger className="w-full">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							{APIS.map((api) => (
-								<SelectItem key={api} value={api}>
-									{api}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
+			<details open={connection} className="space-y-3">
+				<summary className="cursor-pointer text-[13px] font-medium">{t("settings.providers.connection")}</summary>
+				<Field label={t("settings.providers.name")}>
+					<Input value={value.name} onChange={(e) => set({ name: e.target.value })} />
 				</Field>
-			)}
-			{keyField && (
-				<Field label={t("settings.providers.apiKey")} hint={hasKey ? t("settings.providers.apiKeyKeep") : undefined}>
+				<Field label={t("settings.providers.baseUrl")} hint={generic ? undefined : t("settings.providers.baseUrlHint")}>
 					<Input
-						type="password"
-						value={value.apiKey}
-						onChange={(e) => set({ apiKey: e.target.value })}
-						autoComplete="off"
-						placeholder={hasKey ? "••••••••" : undefined}
+						value={value.baseUrl}
+						onChange={(e) => set({ baseUrl: e.target.value })}
+						placeholder={generic ? "https://example.com/v1" : typeBaseUrl}
+						spellCheck={false}
 					/>
 				</Field>
-			)}
-			<Field
-				label={generic ? t("settings.providers.modelsField") : t("settings.providers.extraModels")}
-				hint={generic ? t("settings.providers.modelsHint") : t("settings.providers.extraModelsHint")}
-			>
-				<Textarea
-					value={value.models}
-					onChange={(e) => set({ models: e.target.value })}
-					rows={generic ? 4 : 2}
-					spellCheck={false}
-					className="font-mono text-[13px]"
-				/>
 				{generic && (
-					<Button
-						type="button"
-						size="xs"
-						variant="secondary"
-						disabled={fetching || !/^https?:\/\//.test(value.baseUrl.trim())}
-						onClick={() => void fetchModels()}
-					>
-						{fetching ? t("settings.providers.fetching") : t("settings.providers.fetchModels")}
-					</Button>
+					<Field label={t("settings.providers.api")}>
+						<Select value={value.api} onValueChange={(api) => set({ api })}>
+							<SelectTrigger className="w-full">
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent>
+								{APIS.map((api) => (
+									<SelectItem key={api} value={api}>
+										{api}
+									</SelectItem>
+								))}
+							</SelectContent>
+						</Select>
+					</Field>
 				)}
-			</Field>
-			<Field label={t("settings.providers.headers")} hint={t("settings.providers.headersHint")}>
-				<Textarea
-					value={value.headers}
-					onChange={(e) => set({ headers: e.target.value })}
-					rows={2}
-					spellCheck={false}
-					className="font-mono text-[13px]"
-				/>
-			</Field>
+				{keyField && (
+					<Field label={t("settings.providers.apiKey")} hint={hasKey ? t("settings.providers.apiKeyKeep") : undefined}>
+						<Input
+							type="password"
+							value={value.apiKey}
+							onChange={(e) => set({ apiKey: e.target.value })}
+							autoComplete="off"
+							placeholder={hasKey ? "••••••••" : undefined}
+						/>
+					</Field>
+				)}
+				<details open={!!value.headers}>
+					<summary className="cursor-pointer text-xs text-muted-foreground">{t("settings.providers.headers")}</summary>
+					<Textarea
+						value={value.headers}
+						onChange={(e) => set({ headers: e.target.value })}
+						rows={2}
+						spellCheck={false}
+						placeholder={t("settings.providers.headersHint")}
+						className="mt-2 font-mono text-xs"
+					/>
+				</details>
+			</details>
+			<ProviderCatalog
+				manual={value.manual}
+				setManual={(manual) => set({ manual })}
+				type={type}
+				providerId={providerId}
+				value={value}
+				onChange={set}
+				connection={
+					generic
+						? { baseUrl: value.baseUrl.trim(), api: value.api, apiKey: value.apiKey, headers: headersOf(value.headers) }
+						: undefined
+				}
+			/>
 		</div>
 	);
 }
 
 interface FormState {
+	manual: string;
 	name: string;
 	baseUrl: string;
 	api: string;
 	apiKey: string;
-	models: string;
+	models: CustomModelConfig[];
+	hidden: string[];
 	headers: string;
 }
-const changeOf = (form: FormState, generic: boolean, known: ProviderInfo | undefined): ProviderChange => {
-	const before = new Map((known?.config?.models ?? []).map((model) => [model.id, model]));
+const changeOf = (form: FormState, generic: boolean): ProviderChange => {
 	return {
 		name: form.name.trim(),
 		baseUrl: form.baseUrl.trim(),
@@ -343,33 +353,43 @@ const changeOf = (form: FormState, generic: boolean, known: ProviderInfo | undef
 		...(generic ? { api: form.api } : {}),
 		...(form.apiKey ? { apiKey: form.apiKey } : {}),
 		// What was set on a model before (its window, say) stays with it.
-		models: idsOf(form.models).map((id) => before.get(id) ?? { id }),
+		models: form.models,
+		hidden: form.hidden,
 	};
 };
 
-function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTypeInfo[]; onClose(): void }) {
+function AddDialog({
+	initial,
+	types,
+	onClose,
+}: {
+	initial?: ProviderTypeInfo;
+	types: ProviderTypeInfo[];
+	onClose(): void;
+}) {
 	const { t } = useTranslation();
 	const refresh = useSettings((s) => s.refreshProviders);
 	const login = useSettings((s) => s.login);
 	const flows = useSettings((s) => s.flows);
 	const providers = useSettings((s) => s.providers);
 	const [query, setQuery] = useState("");
-	const [type, setType] = useState<ProviderTypeInfo>();
-	const [form, setForm] = useState<FormState>({ name: "", baseUrl: "", api: "", apiKey: "", models: "", headers: "" });
+	const [type, setType] = useState(initial);
+	const blank = (kind?: ProviderTypeInfo): FormState => ({
+		name: kind?.name ?? "",
+		baseUrl: "",
+		api: kind?.api ?? APIS[0]!,
+		apiKey: "",
+		manual: "",
+		models: [],
+		hidden: [],
+		headers: "",
+	});
+	const [form, setForm] = useState(() => blank(initial));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	/** Added and now signing in: the dialog stays until that is over. */
 	const [added, setAdded] = useState<string>();
 
-	const reset = useCallback(() => {
-		setQuery("");
-		setType(undefined);
-		setError(undefined);
-		setAdded(undefined);
-	}, []);
-	useEffect(() => {
-		if (!open) reset();
-	}, [open, reset]);
 	const signedIn = added ? providers?.find((provider) => provider.id === added)?.auth.configured : false;
 	useEffect(() => {
 		if (signedIn) onClose();
@@ -381,7 +401,8 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 	}, [types, query]);
 	const choose = (kind: ProviderTypeInfo) => {
 		setType(kind);
-		setForm({ name: kind.name, baseUrl: "", api: kind.api ?? APIS[0]!, apiKey: "", models: "", headers: "" });
+		setForm(blank(kind));
+		setError(undefined);
 	};
 	const keyed = type ? type.generic || type.methods.some((method) => method.type === "api_key") : false;
 	const oauth = type?.methods.find((method) => method.type === "oauth");
@@ -393,7 +414,7 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 		try {
 			const { id } = await getClient().request("providers.add", {
 				type: type.id,
-				provider: changeOf(then ? { ...form, apiKey: "" } : form, type.generic, undefined),
+				provider: changeOf(then ? { ...form, apiKey: "" } : form, type.generic),
 			});
 			await refresh();
 			if (then) {
@@ -411,8 +432,8 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 		"flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none";
 
 	return (
-		<Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-			<DialogContent className="flex max-h-[min(680px,88vh)] flex-col gap-0 p-0 sm:max-w-lg">
+		<Dialog open onOpenChange={(next) => !next && onClose()}>
+			<DialogContent className="flex max-h-[min(760px,90vh)] flex-col gap-0 p-0 sm:max-w-lg">
 				{!type ? (
 					<>
 						<div className="space-y-1 px-5 pt-5 pb-3">
@@ -471,7 +492,7 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 							)}
 							<div className="min-w-0 space-y-1">
 								<DialogTitle>{t("settings.providers.addOf", { type: type.name })}</DialogTitle>
-								<DialogDescription>{t("settings.providers.addOfBody")}</DialogDescription>
+								<DialogDescription className="sr-only">{t("settings.providers.addOfBody")}</DialogDescription>
 							</div>
 						</div>
 						<div className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-4">
@@ -483,6 +504,8 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 								)
 							) : (
 								<ProviderFields
+									key={type.id}
+									type={type.id}
 									generic={type.generic}
 									typeBaseUrl={type.baseUrl}
 									value={form}
@@ -501,12 +524,19 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 							) : (
 								<>
 									{oauth && (
-										<Button variant="secondary" disabled={busy} onClick={() => void add("oauth")}>
+										<Button
+											variant="secondary"
+											disabled={!!form.manual.trim() || busy}
+											onClick={() => void add("oauth")}
+										>
 											{oauth.label ?? t("settings.accounts.signInWith", { name: oauth.name })}
 										</Button>
 									)}
 									{(keyed || !oauth) && (
-										<Button disabled={busy || (type.generic && !form.baseUrl.trim())} onClick={() => void add()}>
+										<Button
+											disabled={!!form.manual.trim() || busy || (type.generic && !form.baseUrl.trim())}
+											onClick={() => void add()}
+										>
 											{t("settings.providers.add")}
 										</Button>
 									)}
@@ -520,35 +550,30 @@ function AddDialog({ open, types, onClose }: { open: boolean; types: ProviderTyp
 	);
 }
 
-function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined; onClose(): void }) {
+function EditDialog({
+	provider,
+	connection,
+	onClose,
+}: {
+	provider: ProviderInfo;
+	connection: boolean;
+	onClose(): void;
+}) {
 	const { t } = useTranslation();
 	const refresh = useSettings((s) => s.refreshProviders);
-	const [form, setForm] = useState<FormState>({ name: "", baseUrl: "", api: "", apiKey: "", models: "", headers: "" });
+	const [form, setForm] = useState<FormState>(() => ({
+		name: provider.name,
+		baseUrl: provider.config?.baseUrl ?? "",
+		api: provider.config?.api ?? APIS[0]!,
+		apiKey: "",
+		manual: "",
+		models: provider.config?.models ?? [],
+		hidden: provider.hidden ?? [],
+		headers: headersText(provider.config?.headers),
+	}));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
-	const generic = provider ? provider.methods.length === 0 && provider.config?.api !== undefined : false;
-	const [catalog, setCatalog] = useState<{ id: string; name: string }[]>([]);
-	const [hidden, setHidden] = useState<Set<string>>(new Set());
-
-	useEffect(() => {
-		if (!provider) return;
-		setError(undefined);
-		setForm({
-			name: provider.name,
-			baseUrl: provider.config?.baseUrl ?? "",
-			api: provider.config?.api ?? APIS[0]!,
-			apiKey: "",
-			models: (provider.config?.models ?? []).map((model) => model.id).join("\n"),
-			headers: headersText(provider.config?.headers),
-		});
-		setHidden(new Set(provider.hidden ?? []));
-		setCatalog([]);
-		getClient()
-			.request("providers.catalog", { id: provider.id })
-			.then(({ models }) => setCatalog(models))
-			.catch(() => undefined);
-	}, [provider]);
-
+	const generic = provider.config?.api !== undefined;
 	const save = async () => {
 		if (!provider) return;
 		setBusy(true);
@@ -556,7 +581,7 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 		try {
 			await getClient().request("providers.update", {
 				id: provider.id,
-				provider: { ...changeOf(form, generic, provider), ...(generic ? {} : { hidden: [...hidden] }) },
+				provider: changeOf(form, generic),
 			});
 			await refresh();
 			onClose();
@@ -569,7 +594,7 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 
 	return (
 		<Dialog open={provider !== undefined} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="flex max-h-[min(680px,88vh)] flex-col gap-0 p-0 sm:max-w-lg">
+			<DialogContent className="flex max-h-[min(760px,90vh)] flex-col gap-0 p-0 sm:max-w-lg">
 				<div className="space-y-1 px-5 pt-5 pb-3">
 					<DialogTitle>{t("settings.providers.editTitle", { name: provider?.name ?? "" })}</DialogTitle>
 					<DialogDescription>
@@ -578,63 +603,22 @@ function EditDialog({ provider, onClose }: { provider: ProviderInfo | undefined;
 				</div>
 				<div className="min-h-0 flex-1 overflow-y-auto px-5 pt-2 pb-4">
 					<ProviderFields
+						type={provider.type ?? ""}
 						generic={generic}
 						value={form}
 						onChange={setForm}
 						hasKey={provider?.stored === "api_key" || provider?.auth.source === "environment"}
 						keyField={generic || Boolean(provider?.methods.some((method) => method.type === "api_key"))}
-						providerId={provider?.id}
+						providerId={provider.id}
+						connection={connection}
 					/>
-					{catalog.length > 0 && (
-						<div className="mt-4 space-y-1.5">
-							<div className="flex items-center justify-between">
-								<span className="text-[13px] font-medium">
-									{t("settings.providers.offered", {
-										shown: String(catalog.length - hidden.size),
-										total: String(catalog.length),
-									})}
-								</span>
-								<Button
-									type="button"
-									size="xs"
-									variant="ghost"
-									onClick={() => setHidden(hidden.size === 0 ? new Set(catalog.map((model) => model.id)) : new Set())}
-								>
-									{hidden.size === 0 ? t("settings.providers.offerNone") : t("settings.providers.offerAll")}
-								</Button>
-							</div>
-							<div className="max-h-48 overflow-y-auto rounded-md border px-1 py-1">
-								{catalog.map((model) => (
-									<label
-										key={model.id}
-										className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[13px] hover:bg-muted"
-									>
-										<input
-											type="checkbox"
-											checked={!hidden.has(model.id)}
-											onChange={(e) => {
-												const next = new Set(hidden);
-												if (e.target.checked) next.delete(model.id);
-												else next.add(model.id);
-												setHidden(next);
-											}}
-										/>
-										<span className="truncate">{model.name}</span>
-										<span className="ml-auto shrink-0 truncate font-mono text-[11px] text-muted-foreground">
-											{model.id}
-										</span>
-									</label>
-								))}
-							</div>
-						</div>
-					)}
 					{error && <p className="mt-3 text-xs whitespace-pre-wrap text-destructive">{error}</p>}
 				</div>
 				<div className="flex justify-end gap-2 border-t px-5 py-3">
 					<Button variant="ghost" onClick={onClose}>
 						{t("common.cancel")}
 					</Button>
-					<Button disabled={busy || !form.name.trim()} onClick={() => void save()}>
+					<Button disabled={!!form.manual.trim() || busy || !form.name.trim()} onClick={() => void save()}>
 						{t("common.save")}
 					</Button>
 				</div>
@@ -647,18 +631,22 @@ function RemoveDialog({ provider, onClose }: { provider: ProviderInfo | undefine
 	const { t } = useTranslation();
 	const refresh = useSettings((s) => s.refreshProviders);
 	const refreshSettings = useSettings((s) => s.refreshSettings);
-	const [naming, setNaming] = useState<string[]>([]);
+	const [naming, setNaming] = useState<string[]>();
+	const [affected, setAffected] = useState(0);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 
 	useEffect(() => {
-		setNaming([]);
+		setNaming(undefined);
 		setError(undefined);
 		if (!provider) return;
 		getClient()
 			.request("providers.references", { id: provider.id })
-			.then(({ settings }) => setNaming(settings))
-			.catch(() => undefined);
+			.then(({ settings, sessions }) => {
+				setNaming(settings);
+				setAffected(sessions ?? 0);
+			})
+			.catch((e) => setError(message(e)));
 	}, [provider]);
 
 	const remove = async () => {
@@ -680,7 +668,8 @@ function RemoveDialog({ provider, onClose }: { provider: ProviderInfo | undefine
 			<DialogContent className="sm:max-w-md">
 				<DialogTitle>{t("settings.providers.removeTitle", { name: provider?.name ?? "" })}</DialogTitle>
 				<DialogDescription>{t("settings.providers.removeBody")}</DialogDescription>
-				{naming.length > 0 && (
+				{affected > 0 && <p className="text-sm">{t("settings.providers.affected", { count: affected })}</p>}
+				{naming && naming.length > 0 && (
 					<div className="text-sm">
 						<p className="text-muted-foreground">{t("settings.providers.removeClears")}</p>
 						<ul className="mt-1 list-disc pl-5">
@@ -695,7 +684,7 @@ function RemoveDialog({ provider, onClose }: { provider: ProviderInfo | undefine
 					<Button variant="ghost" onClick={onClose}>
 						{t("common.cancel")}
 					</Button>
-					<Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+					<Button variant="destructive" disabled={busy || !naming} onClick={() => void remove()}>
 						{t("settings.providers.remove")}
 					</Button>
 				</DialogFooter>

@@ -167,6 +167,7 @@ export interface Engine {
 	ask(model: ModelChoice, systemPrompt: string, text: string): Promise<string | undefined>;
 	/** Applies from the next model request; a running request keeps what it started with. */
 	setModel(id: string, model: ModelChoice): Promise<void>;
+	sessionsUsingProvider(provider: string): Promise<number>;
 	setThinkingLevel(id: string, level: string): Promise<void>;
 	/** The mode a session's tool calls are checked against. */
 	permissionMode(id: string): PermissionMode;
@@ -1244,6 +1245,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			} catch {
 				return undefined;
 			}
+		},
+		async sessionsUsingProvider(provider) {
+			let count = 0;
+			for (const record of Object.values(index)) {
+				if (record.deleted || record.parent || !record.messageCount) continue;
+				const agent = (await harness.snapshot(AgentDoc, record.conversationId as never, context)) as
+					| { model?: ModelChoice }
+					| undefined;
+				if (agent?.model?.provider === provider) count++;
+			}
+			return count;
 		},
 		async setModel(id, model) {
 			const conversation = await required(id);

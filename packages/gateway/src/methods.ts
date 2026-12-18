@@ -13,7 +13,7 @@ import type {
 	OnboardingState,
 	ProjectPrefs,
 } from "@argonium/shared";
-import { accessTo } from "./access.ts";
+import { accessTo, isAdmin } from "./access.ts";
 import { agentInfo, agentsDirOf, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
 import type { GatewayConfig } from "./config.ts";
@@ -390,7 +390,12 @@ export function createHandler(options: {
 			await registry.refreshAll();
 			return empty;
 		},
-		"providers.list": async () => ({ providers: await engine.models.providers() }),
+		"providers.list": async (_, client) => {
+			const providers = await engine.models.providers();
+			// Custom headers may contain credentials. Only administrators can edit connections.
+			if (!isAdmin(devices.users.get(client.userId))) for (const provider of providers) delete provider.config;
+			return { providers };
+		},
 		"providers.types": () => ({ types: engine.models.types() }),
 		"providers.add": async ({ type, provider }) => {
 			let id = "";
@@ -401,14 +406,19 @@ export function createHandler(options: {
 		},
 		"providers.update": ({ id, provider }) => changeProviders(() => engine.models.update(id, provider)),
 		"providers.setEnabled": ({ id, enabled }) => changeProviders(() => engine.models.setEnabled(id, enabled)),
-		"providers.catalog": ({ id }) => {
+		"providers.catalog": (params) => {
 			try {
-				return { models: engine.models.catalog(id) };
+				return {
+					models: "id" in params ? engine.models.catalog(params.id) : engine.models.catalogForType(params.type),
+				};
 			} catch (error) {
 				throw new RequestError("not_found", error instanceof Error ? error.message : String(error));
 			}
 		},
-		"providers.references": ({ id }) => ({ settings: settingsNaming(id).map((entry) => entry.label) }),
+		"providers.references": async ({ id }) => ({
+			settings: settingsNaming(id).map((entry) => entry.label),
+			sessions: await engine.sessionsUsingProvider(id),
+		}),
 		"providers.remove": async ({ id }) => {
 			const naming = settingsNaming(id);
 			await changeProviders(() => engine.models.remove(id));
@@ -416,9 +426,9 @@ export function createHandler(options: {
 			for (const entry of naming) entry.clear();
 			return { cleared: naming.map((entry) => entry.label) };
 		},
-		"providers.discoverModels": async ({ baseUrl, apiKey, providerId }) => {
+		"providers.discoverModels": async ({ baseUrl, apiKey, providerId, api, headers }) => {
 			try {
-				return { models: await engine.models.discover(baseUrl, apiKey, providerId) };
+				return { models: await engine.models.discover(baseUrl, apiKey, providerId, api, headers) };
 			} catch (error) {
 				throw new RequestError("bad_request", error instanceof Error ? error.message : String(error));
 			}
