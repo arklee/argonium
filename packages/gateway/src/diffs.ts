@@ -8,9 +8,30 @@ import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } fro
 import { resolve } from "node:path";
 import type { FileDiff } from "@argonium/shared";
 import { diffLines } from "diff";
+import { canonical } from "./exec/policy.ts";
 
 const MAX_BYTES = 1024 * 1024;
 const CONTEXT = 4;
+
+/** A cheap identity check for one pending file approval, including creation and replacement. */
+export function approvalFileVersion(path: string): string | undefined {
+	try {
+		const target = canonical(path);
+		const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+		if (!stat) return JSON.stringify([target, "missing"]);
+		if (!stat.isFile()) return;
+		return JSON.stringify([
+			target,
+			String(stat.dev),
+			String(stat.ino),
+			String(stat.size),
+			String(stat.mtimeNs),
+			String(stat.ctimeNs),
+		]);
+	} catch {
+		return;
+	}
+}
 
 /** Changed lines with a few unchanged ones around them; "..." stands for what is left out. */
 export function displayDiff(before: string, after: string): string {
@@ -73,11 +94,12 @@ export function previewDiffs(call: { name: string; arguments: unknown }, cwd: st
 const MAX_KEPT = 2000;
 
 /**
- * Previews by tool call id. `write` reports no diff when it has run and the old content is gone by then, so its
- * previews are also appended to `file` and read back at start; the newest MAX_KEPT are kept.
+ * Persist the display diffs that are missing from the durable transcript. A write has no diff in its
+ * result, and a script lists its nested calls without their results. Undo handles never go to this file.
  */
 export function openPreviews(file: string): {
 	get(toolCallId: string): FileDiff[] | undefined;
+	storeNestedEdit(toolCallId: string, path: string, diff: string): void;
 	take(toolCallId: string, call: { name: string; arguments: unknown }, cwd: string): FileDiff[] | undefined;
 } {
 	const previews = new Map<string, FileDiff[]>();
@@ -94,16 +116,28 @@ export function openPreviews(file: string): {
 		}
 		if (kept.length < lines.length) writeFileSync(file, `${kept.join("\n")}\n`);
 	}
+	function store(id: string, diffs: FileDiff[], persist: boolean) {
+		previews.set(id, diffs);
+		if (previews.size > MAX_KEPT) previews.delete(previews.keys().next().value as string);
+		if (persist) {
+			try {
+				appendFileSync(file, `${JSON.stringify({ id, diffs })}\n`);
+			} catch {
+				// Display history must not turn an already completed edit into a failed call.
+			}
+		}
+	}
 	return {
 		get: (toolCallId) => previews.get(toolCallId),
+		storeNestedEdit(id, path, diff) {
+			if (Buffer.byteLength(diff) <= MAX_BYTES) store(id, [{ path, diff }], true);
+		},
 		take(toolCallId, call, cwd) {
 			const known = previews.get(toolCallId);
 			if (known) return known;
 			const diffs = previewDiffs(call, cwd);
 			if (!diffs) return undefined;
-			previews.set(toolCallId, diffs);
-			if (previews.size > MAX_KEPT) previews.delete(previews.keys().next().value as string);
-			if (call.name === "write") appendFileSync(file, `${JSON.stringify({ id: toolCallId, diffs })}\n`);
+			store(toolCallId, diffs, call.name === "write");
 			return diffs;
 		},
 	};

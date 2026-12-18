@@ -189,3 +189,55 @@ it("guards late actions, unregisters every page of the old tab and forgets views
 	useApp.getState().disconnect();
 	expect(useSidePanel.getState().mainViews).toEqual([]);
 });
+
+it("reuses a single review tab across turns and Git, independently for each session", () => {
+	const panel = useSidePanel.getState();
+	const turn = (key: string) =>
+		panel.selectTab({ key, slot: "files", changes: { cwd, files: [{ path: "a", diff: "+1 text" }] } });
+	const review = () => useSidePanel.getState().tabs.find((tab) => tab.review)?.review;
+	useApp.setState({ activeSessionId: "one" });
+	panel.show("files");
+	turn("turn:1");
+	const first = review();
+	expect(first).toBeDefined();
+	panel.show("git");
+	expect(useSidePanel.getState().tabs.map((tab) => tab.key)).toEqual(["files", "git"]);
+	expect(review()).toBe(first);
+	turn("turn:2");
+	expect(useSidePanel.getState().tabs.map((tab) => tab.key)).toEqual(["files", "turn:2"]);
+	expect(review()).toBe(first);
+	useApp.setState({ activeSessionId: "two" });
+	expect(review()).toBeUndefined();
+	turn("turn:2");
+	expect(review()).not.toBe(first);
+	useApp.setState({ activeSessionId: "one" });
+	expect(review()).toBe(first);
+	expect(useSidePanel.getState().selected).toBe("turn:2");
+	panel.closeTab("turn:2");
+	expect(useSidePanel.getState().selected).toBe("files");
+	panel.show("git");
+	expect(review()).not.toBe(first);
+});
+
+it("replaces the reviewed plan on explicit navigation without taking over the changes tab", () => {
+	const panel = useSidePanel.getState();
+	const open = (id: string) =>
+		panel.selectTab({
+			key: `plan:${id}`,
+			slot: "plan",
+			plan: {
+				sessionId: "one",
+				interaction: { id, toolCallId: id, kind: "plan_approval", createdAt: 1, plan: id, planPath: "/plans/one.md" },
+			},
+		});
+	useApp.setState({ activeSessionId: "one" });
+	panel.show("git");
+	open("first");
+	open("second");
+	const current = useSidePanel.getState();
+	expect(current.tabs.map((entry) => entry.key)).toEqual(["git", "plan:second"]);
+	expect(current.tabs[1]?.plan?.interaction.plan).toBe("second");
+	expect(current.selected).toBe("plan:second");
+	panel.closeTab("plan:second");
+	expect(useSidePanel.getState().selected).toBe("git");
+});

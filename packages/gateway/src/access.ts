@@ -111,6 +111,12 @@ export function accessTo(
 		return { allow: true };
 	}
 	if (BY_TERMINAL.has(method)) return inFolder(lookup.terminalFolder(String(params.terminalId)));
+	// A permanent approval changes gateway-wide settings, beyond the current project.
+	if (
+		method === "interactions.respond" &&
+		(params.response as { decision?: unknown } | undefined)?.decision === "allow_always"
+	)
+		return { allow: false, reason: "admin" };
 	// Every other session or interaction method acts on one session.
 	if (
 		(method.startsWith("sessions.") || method.startsWith("interactions.") || method.startsWith("subagents.")) &&

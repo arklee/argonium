@@ -196,7 +196,7 @@ interface Selection {
 type Select = (items: DiffTarget[], index: number) => void;
 
 // A diff belongs to the particular Git tab, even when a second session uses the same repository.
-const selectedDiff = new WeakMap<WorkspaceTab, Selection>();
+const selectedDiff = new WeakMap<NonNullable<WorkspaceTab["review"]>, Selection>();
 
 /**
  * The Git tab of the side panel (decisions D26, docs/git.md P1): read-only status, diffs and recent
@@ -206,6 +206,7 @@ const selectedDiff = new WeakMap<WorkspaceTab, Selection>();
 export function GitTab({ cwd }: { cwd: string }) {
 	const connection = useApp((s) => s.connection);
 	const id = useDesktop((s) => s.activeId);
+	const sessionId = useApp((s) => s.activeSessionId);
 	if (connection?.status !== "connected") return null;
 	let git = connections.get(connection);
 	if (!git) {
@@ -224,7 +225,7 @@ export function GitTab({ cwd }: { cwd: string }) {
 	}
 	return (
 		<GitContext value={git}>
-			<GitPanel key={JSON.stringify([id, cwd, git.key])} cwd={cwd} />
+			<GitPanel key={JSON.stringify([id, sessionId, cwd, git.key])} cwd={cwd} />
 		</GitContext>
 	);
 }
@@ -247,7 +248,7 @@ function GitPanel({ cwd }: { cwd: string }) {
 	const [repos, setRepos] = useState<Load<{ repositories: GitRepositoryRef[]; truncated?: boolean }>>({
 		status: "loading",
 	});
-	const tab = useSidePanel((s) => s.tabs.find((item) => item.slot === "git"));
+	const tab = useSidePanel((s) => s.tabs.find((item) => item.slot === "git")?.review);
 	const [selection, setSelection] = useState<Selection | undefined>(() => tab && selectedDiff.get(tab));
 	const [lastKey, setLastKey] = useState<string | undefined>(() => selection?.items[selection.index]?.key);
 	// Once the user asks to scan subdirectories, rescans and refreshes keep doing so for this cwd.
@@ -318,7 +319,7 @@ function GitPanel({ cwd }: { cwd: string }) {
 	}
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col">
+		<div className="@container/git flex min-h-0 flex-1">
 			{current && selection && (
 				<DiffDetail
 					key={current.key}
@@ -333,7 +334,13 @@ function GitPanel({ cwd }: { cwd: string }) {
 					}}
 				/>
 			)}
-			<div className={cn("flex min-h-0 flex-1 flex-col", current && "hidden")}>
+			<div
+				className={cn(
+					"order-first flex min-h-0 min-w-0 flex-1 flex-col",
+					current &&
+						"hidden @min-[48rem]/git:flex @min-[48rem]/git:w-[min(32%,22rem)] @min-[48rem]/git:flex-none @min-[48rem]/git:border-r",
+				)}
+			>
 				{!single && (
 					<div className="flex h-8 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
 						<span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
@@ -523,6 +530,7 @@ function RepoList({
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("git.commitFiles"),
 	);
 	const [changes, setChanges] = useState(true);
+	const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({});
 	const [history, setHistory] = useState(true);
 	const [opened, setOpened] = useState<Record<string, boolean>>({});
 	const [states, setStates] = useState<Record<string, RepoRuntime>>({});
@@ -630,7 +638,7 @@ function RepoList({
 			<ContextMenu>
 				<ContextMenuTrigger asChild>
 					{single ? (
-						<div className="flex h-8 items-center gap-2 border-b pr-1.5 pl-3 data-[state=open]:bg-muted">
+						<div className="flex h-10 items-center gap-2 border-b pr-1.5 pl-3 data-[state=open]:bg-muted">
 							{value ? <BranchSummary status={value} /> : <span className="flex-1" />}
 							{actions}
 						</div>
@@ -691,13 +699,23 @@ function RepoList({
 			const { groups, targets } = work.get(repo.root)!;
 			if (!groups.length) add(`clean${repo.root}`, () => <Note>{t("git.clean")}</Note>);
 			for (const group of groups) {
-				if (groups.length > 1)
-					add(JSON.stringify([repo.root, group.id]), () => (
-						<div className="flex h-6 items-center pr-3 pl-7 text-xs text-muted-foreground">
+				if (groups.length > 1) {
+					const key = JSON.stringify([repo.root, group.id]);
+					const closed = !!closedGroups[key];
+					add(key, () => (
+						<button
+							type="button"
+							aria-expanded={!closed}
+							onClick={() => setClosedGroups((prev) => ({ ...prev, [key]: !closed }))}
+							className="flex w-full h-7 items-center gap-1.5 pr-3 pl-3 text-left text-xs text-muted-foreground hover:bg-muted"
+						>
+							<ChevronRight className={cn("size-3", !closed && "rotate-90")} />
 							<span className="flex-1">{t(`git.group.${group.id}`)}</span>
 							{group.count}
-						</div>
+						</button>
 					));
+					if (closed) continue;
+				}
 				for (let index = group.start; index < group.start + group.count; index++) {
 					const target = targets[index]!;
 					add(target.key, () => fileRow(target, targets, index));
@@ -947,11 +965,12 @@ function FileRow({
 		<button
 			type="button"
 			onClick={onSelect}
+			aria-current={active || undefined}
 			title={origPath ? `${origPath} → ${path}` : path}
 			className={cn(
 				"flex h-6 w-full items-center gap-1.5 pr-3 text-left text-sm hover:bg-muted data-[state=open]:bg-muted",
 				indent,
-				active && "bg-muted/70",
+				active && "bg-sidebar-accent text-primary shadow-[inset_2px_0_0_var(--primary)]",
 			)}
 		>
 			<FileIcon name={name} className="size-3.5 shrink-0" />
@@ -1187,7 +1206,7 @@ function DiffDetail({
 	return (
 		<section
 			aria-label={path}
-			className="flex min-h-0 flex-1 flex-col"
+			className="flex min-w-0 min-h-0 flex-1 flex-col"
 			onKeyDown={(e) => {
 				if (e.nativeEvent.isComposing) return;
 				// Esc goes back to the list first; the panel closes on the next one.
@@ -1198,9 +1217,10 @@ function DiffDetail({
 				else if (e.altKey && e.key === "ArrowUp" && index > 0) onMove(index - 1);
 			}}
 		>
-			<div className="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-1">
+			<div className="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-1 @min-[48rem]/git:pl-3">
 				<Button
 					ref={back}
+					className="@min-[48rem]/git:hidden"
 					variant="ghost"
 					size="icon-xs"
 					aria-label={t("git.backToList")}

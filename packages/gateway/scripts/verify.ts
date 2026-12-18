@@ -6,7 +6,7 @@
  *   npm run verify
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -429,6 +429,15 @@ async function main() {
 	await f.until("approval", () => f.state.pendingInteractions.length === 1);
 	const asked = f.state.pendingInteractions[0]!;
 	const suggested = asked.kind === "tool_approval" ? asked.suggestedRule : undefined;
+	const wider = await req("interactions.respond", {
+		sessionId: sid,
+		interactionId: asked.id,
+		response: { decision: "allow_session", rule: { tool: "bash" } },
+	}).then(
+		() => false,
+		() => true,
+	);
+	check("审批不能把命令前缀扩大到整个工具", wider && f.state.pendingInteractions.length === 1);
 	await req("interactions.respond", {
 		sessionId: sid,
 		interactionId: asked.id,
@@ -463,8 +472,28 @@ async function main() {
 			f.state.permissionMode === "full-access",
 		other.state.permissionMode,
 	);
-	await req("settings.update", { argon: { permissions: { defaultMode: "workspace-write", rules: [] } } });
+	const changingFile = join(home, "changing.txt");
+	const writeRequest = '!!write {"path":"changing.txt","content":"approved"}';
+	await other.prompt(writeRequest, "write-stale");
+	await other.until("new file approval", () => other.state.pendingInteractions.length === 1);
+	writeFileSync(changingFile, "user change");
+	const staleWrite = await other.respond("allow").then(
+		() => false,
+		() => true,
+	);
+	if (staleWrite) await other.respond("deny");
+	await settled(other, 2);
+	check(
+		"文件审批期间同路径出现新文件，旧请求不能覆盖它",
+		staleWrite && readFileSync(changingFile, "utf8") === "user change",
+	);
+	await other.prompt(writeRequest, "write-reviewed");
+	await other.until("updated file approval", () => other.state.pendingInteractions.length === 1);
+	await other.respond("allow");
+	await settled(other, 4);
+	check("重新审阅同路径写入后可以单次批准", readFileSync(changingFile, "utf8") === "approved");
 	other.client.close();
+	await req("settings.update", { argon: { permissions: { defaultMode: "workspace-write", rules: [] } } });
 
 	await req("sessions.prompt", {
 		sessionId: sid,
@@ -678,6 +707,20 @@ async function main() {
 			edited.durationMs !== undefined,
 		JSON.stringify(edited?.diffs),
 	);
+	const undoId = edited?.diffs?.[0]?.undoId;
+	if (undoId) {
+		const undo = await h.client.request("sessions.undoEdits", { sessionId: hid, editIds: [undoId] });
+		await h.until("edit marked undone", () => lastTool()?.diffs?.[0]?.undone === true);
+		const restored = await h.client.request("fs.readFile", { target: created });
+		check(
+			"仅撤销 edit 并同步状态，保留历史差异",
+			undo.restored.length === 1 &&
+				"text" in restored &&
+				restored.text === "hello workspace" &&
+				lastTool()?.diffs?.[0]?.diff === edited?.diffs?.[0]?.diff &&
+				!lastTool()?.diffs?.[0]?.undoId,
+		);
+	} else check("edit 可撤销", false);
 
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
 	await h.prompt(call("write", { path: "fresh.txt", content: "alpha\nbeta\n" }), "h-2");
@@ -688,7 +731,9 @@ async function main() {
 	await settled(h, 4);
 	check(
 		"写文件前的审批卡带改动预览，执行后工具结果保留 diff",
-		previewDiff === "+1 alpha\n+2 beta" && lastTool()?.diffs?.[0]?.diff === previewDiff,
+		previewDiff === "+1 alpha\n+2 beta" &&
+			lastTool()?.diffs?.[0]?.diff === previewDiff &&
+			!lastTool()?.diffs?.[0]?.undoId,
 		JSON.stringify(previewDiff),
 	);
 
@@ -740,6 +785,13 @@ async function main() {
 		short(lastTool()?.output ?? ""),
 	);
 
+	const askHistory = lastTool()?.interactionResult;
+	check(
+		"问答记录保留选项和备注",
+		askHistory?.kind === "ask" &&
+			askHistory.questions[0]?.answer === "Postgres" &&
+			askHistory.questions[0]?.notes === "v16",
+	);
 	await h.client.request("sessions.setPlanMode", { sessionId: hid, active: true });
 	await h.until("plan mode", () => h.state.planMode?.active === true);
 	const planPath = h.state.planMode!.planPath;
@@ -773,6 +825,19 @@ async function main() {
 	await h.prompt(call("exit_plan_mode", { title: "The plan" }), "h-10");
 	await h.until("plan approval", () => h.state.pendingInteractions.length === 1);
 	const approval = h.state.pendingInteractions[0]!;
+	const cannotToggle = await h.client.request("sessions.setPlanMode", { sessionId: hid, active: false }).then(
+		() => false,
+		() => true,
+	);
+	writeFileSync(planPath, "# Updated plan");
+	const refusedStale = await h.client
+		.request("interactions.respond", { sessionId: hid, interactionId: approval.id, response: { plan: "implement" } })
+		.then(
+			() => false,
+			() => true,
+		);
+	check("待审计划不可直接退出或批准已变更的版本", cannotToggle && refusedStale && !!h.state.planMode?.active);
+
 	await h.client.request("interactions.respond", {
 		sessionId: hid,
 		interactionId: approval.id,
@@ -780,6 +845,14 @@ async function main() {
 	});
 	await nextAnswer();
 	const revised = lastTool()?.output ?? "";
+	const decision = lastTool()?.interactionResult;
+	check(
+		"计划修订记录与当前模式一致",
+		decision?.kind === "plan" &&
+			decision.decision === "revise" &&
+			decision.feedback === "more detail" &&
+			!!h.state.planMode?.active,
+	);
 	await h.prompt(call("exit_plan_mode", {}), "h-11");
 	await h.until("plan approval", () => h.state.pendingInteractions.length === 1);
 	await h.client.request("interactions.respond", {
@@ -799,6 +872,34 @@ async function main() {
 			existsSync(join(home, "after-plan.txt")),
 		short(revised),
 	);
+
+	let requestedPath = "";
+	const offRequest = h.client.onGlobalEvent((event) => {
+		if (event.type === "session_requested" && event.fromSessionId === hid) requestedPath = event.sessionPath;
+	});
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
+	await h.client.request("sessions.setPlanMode", { sessionId: hid, active: true });
+	await h.prompt(call("exit_plan_mode", { title: "Start fresh" }), "h-fresh");
+	await h.until("fresh plan", () => h.state.pendingInteractions.length === 1);
+	await h.client.request("interactions.respond", {
+		sessionId: hid,
+		interactionId: h.state.pendingInteractions[0]!.id,
+		response: { plan: "implement_fresh" },
+	});
+	await nextAnswer();
+	offRequest();
+	const freshSession = requestedPath && (await h.client.request("sessions.open", { sessionPath: requestedPath })).state;
+	check(
+		"新会话实施沿用原工作目录和只读权限，收到审阅过的计划",
+		!!freshSession &&
+			freshSession.sessionId !== hid &&
+			freshSession.cwd === h.state.cwd &&
+			freshSession.permissionMode === "read-only" &&
+			!freshSession.planMode?.active &&
+			!h.state.planMode?.active &&
+			freshSession.items.some((item) => item.kind === "user" && item.text.includes("# Updated plan")),
+	);
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
 
 	// ---- subagents ----
 	const agent = (prompt: string, more: object = {}) => call("Agent", { prompt, run_in_background: false, ...more });
@@ -1278,6 +1379,7 @@ async function main() {
 				'const a = await tools.bash({ command: "echo one" });',
 				'const b = await tools.bash({ command: "exit 3" });',
 				'await tools.write({ path: "from-script.txt", content: "written by a script" });',
+				'await tools.edit({ path: "from-script.txt", edits: [{ oldText: "written", newText: "edited" }] });',
 				'return "cm1:" + a.output.split("\\n")[0] + "|" + b.exitCode;',
 			].join("\n"),
 		}),
@@ -1293,8 +1395,14 @@ async function main() {
 			existsSync(join(home, "from-script.txt")) &&
 			nestedUnder(ran.toolCallId)
 				.map((tool) => tool.name)
-				.join(",") === "bash,bash,write",
+				.join(",") === "bash,bash,write,edit",
 		short(`${scriptRefused.output} | ${ran.output} | ${nestedUnder(ran.toolCallId).length} nested`),
+	);
+
+	const [, , nestedWrite, nestedEdit] = nestedUnder(ran.toolCallId);
+	check(
+		"脚本内的 write 和 edit 都有差异，只有 edit 可撤销",
+		!!nestedWrite?.diffs?.[0]?.diff && !nestedWrite.diffs[0].undoId && !!nestedEdit?.diffs?.[0]?.undoId,
 	);
 
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "workspace-write" });
@@ -1355,14 +1463,60 @@ async function main() {
 		tools.status.tools.map((tool) => `${tool.tool}:${tool.state}`).join(" "),
 	);
 
+	const proposal = new Mirror("proposal");
+	await proposal.create(home);
+	const proposalId = proposal.state.sessionId;
+	await proposal.client.request("sessions.setPlanMode", { sessionId: proposalId, active: true });
+	await proposal.until("plan path", () => !!proposal.state.planMode?.active);
+	const proposalPath = proposal.state.planMode!.planPath;
+	writeFileSync(proposalPath, "Version A");
+	await proposal.prompt(call("exit_plan_mode", {}), "proposal-1");
+	await proposal.until("waiting on version A", () => !!proposal.state.pendingInteractions.length);
+	proposal.client.close();
 	h.client.close();
 	f.client.close();
 	g.client.close();
 	a.client.close();
 	await killGateway();
+	writeFileSync(proposalPath, "Version B");
 
 	// ---- a subagent outlives the gateway ----
 	await startGateway();
+	const recovered = new Mirror("recovered-proposal");
+	await recovered.open(proposal.state.sessionPath!);
+	await recovered.until("restored plan", () => !!recovered.state.pendingInteractions.length);
+	const restoredPlan = recovered.state.pendingInteractions[0]!;
+	const approvedOld = await recovered.client
+		.request("interactions.respond", {
+			sessionId: proposalId,
+			interactionId: restoredPlan.id,
+			response: { plan: "implement_fresh" },
+		})
+		.then(
+			() => true,
+			() => false,
+		);
+	check(
+		"重启后还原提交的计划，拒绝以新版本代替原版本",
+		restoredPlan.kind === "plan_approval" && restoredPlan.plan === "Version A" && !approvedOld,
+	);
+	if (!approvedOld) {
+		await recovered.client.request("interactions.respond", {
+			sessionId: proposalId,
+			interactionId: restoredPlan.id,
+			response: { plan: "revise" },
+		});
+		await settled(recovered, 2);
+	}
+	recovered.client.close();
+	const history = new Mirror("history");
+	await history.open(h.state.sessionPath!);
+	const replay = history.state.tools[nestedEdit!.toolCallId]?.diffs?.[0];
+	check(
+		"重启后脚本内的 edit 仍可审阅，撤销记录已释放",
+		!!replay && replay.diff === nestedEdit?.diffs?.[0]?.diff && !replay.undoId,
+	);
+	history.client.close();
 	let r = new Mirror("r");
 	await r.create(home);
 	const rPath = r.state.sessionPath;
@@ -1454,6 +1608,27 @@ async function main() {
 					/\[exit code: \d+\]/.test(outputs().at(-1) ?? "") &&
 					!/argonium\.sqlite/.test(outputs().at(-1) ?? ""),
 				short(`${outputs().at(-2)} | ${outputs().at(-1)}`),
+			);
+			const sessionId = s.state.sessionId;
+			await s.client.request("sessions.setPermissionMode", { sessionId, mode: "full-access" });
+			await s.client.request("sessions.setPlanMode", { sessionId, active: true });
+			await s.until("planning in sandbox", () => !!s.state.planMode?.active);
+			const path = s.state.planMode!.planPath;
+			await s.prompt(call("write", { path, content: "# Test plan" }), "plan-write");
+			await settled(s, 12);
+			await s.prompt(call("read", { path }), "plan-read");
+			await settled(s, 14);
+			await s.prompt(call("bash", { command: "ls", unsandboxed: true }), "plan-escalate");
+			await settled(s, 16);
+			await s.prompt(call("bash", { command: `ls ${home}` }), "plan-protected");
+			await settled(s, 18);
+			check(
+				"规划中的完全访问会话能读写自身计划，拒绝出沙箱，保护网关目录",
+				/Test plan/.test(outputs().at(-3) ?? "") &&
+					/does not permit/.test(outputs().at(-2) ?? "") &&
+					/\[exit code: \d+\]/.test(outputs().at(-1) ?? "") &&
+					!/argonium\.sqlite/.test(outputs().at(-1) ?? ""),
+				short(outputs().slice(-3).join(" | ")),
 			);
 		} finally {
 			rmSync(outside, { recursive: true, force: true });

@@ -611,6 +611,7 @@ body {
 .window-side-panel-header {
 	transition: padding-left 200ms ease-out;
 }
+:root[data-sidebar-collapsed] :where([data-review-expanded]) .window-side-panel-header,
 :root[data-sidebar-collapsed] .window-chat-header {
 	padding-left: calc(var(--sidebar-toggle-space) + 4px);
 }
@@ -652,6 +653,15 @@ body {
 .sliding-side-panel[data-open="true"],
 .sliding-side-panel-content {
 	width: var(--side-panel-expanded-width);
+}
+.sliding-side-panel[data-review-expanded] {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	--side-panel-expanded-width: 100cqw;
+}
+[data-side-panel-open]:has(> [data-review-expanded]) > :first-child {
+	visibility: hidden;
 }
 @container panels (max-width: 42.5rem) {
 	.sliding-side-panel {

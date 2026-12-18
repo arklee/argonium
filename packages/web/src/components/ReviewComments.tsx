@@ -9,6 +9,7 @@ import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { onComposerReady, useComposerTarget } from "@/lib/composer-insert";
 import { commentLines, linesText } from "@/lib/editor-comments";
 import { diffLineRange, formatReviewComments, pathForAgent } from "@/lib/review-format";
+import { commentLocation } from "@/lib/review-history";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { getDraft, getEditorState } from "@/stores/editor-drafts";
@@ -17,12 +18,14 @@ import {
 	type FileComment,
 	type ReviewComment,
 	removeComment,
+	setCommentsCollapsed,
 	setEditingComment,
 	toggleCommentsCollapsed,
 	updateComment,
 	useReviewComments,
 } from "@/stores/review-comments";
 import { useSidePanel } from "@/stores/side-panel";
+import { workspaceScope } from "@/stores/workspace";
 
 /**
  * One review comment, inline under the lines it is about (decisions D42 phase two): a text box while it is
@@ -65,16 +68,16 @@ export function CommentBox({ id, onLayout }: { id: string; onLayout?: () => void
 		else setEditingComment(undefined);
 	};
 
+	const lineLabel =
+		comment.source === "file"
+			? comment.startLine === comment.endLine
+				? `L${comment.startLine}`
+				: `L${comment.startLine}–${comment.endLine}`
+			: (() => {
+					const { first, last } = diffLineRange(comment.rows);
+					return first === last ? `L${first}` : `L${first}–${last}`;
+				})();
 	if (editing) {
-		const lineLabel =
-			comment.source === "file"
-				? comment.startLine === comment.endLine
-					? `L${comment.startLine}`
-					: `L${comment.startLine}–${comment.endLine}`
-				: (() => {
-						const { first, last } = diffLineRange(comment.rows);
-						return first === last ? `L${first}` : `L${first}–${last}`;
-					})();
 		return (
 			<div className="overflow-hidden rounded-lg border border-border/80 bg-card shadow-sm transition-colors focus-within:border-ring/60">
 				<textarea
@@ -118,8 +121,11 @@ export function CommentBox({ id, onLayout }: { id: string; onLayout?: () => void
 	return (
 		<div className="group/comment flex items-start gap-2 rounded-lg border border-border/70 border-l-2 border-l-primary/70 bg-card/90 px-3 py-2 shadow-2xs">
 			<MessageSquare className="mt-0.5 size-3.5 shrink-0 text-primary/80" />
-			<p className="min-w-0 flex-1 text-sm leading-5 break-words whitespace-pre-wrap">{comment.body}</p>
-			<div className="flex shrink-0 gap-0.5 opacity-0 group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
+			<div className="min-w-0 flex-1">
+				<span className="font-mono text-[11px] text-muted-foreground">{lineLabel}</span>
+				<p className="text-sm leading-5 break-words whitespace-pre-wrap">{comment.body}</p>
+			</div>
+			<div className="flex shrink-0 gap-0.5 opacity-65 group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
 				<Button
 					variant="ghost"
 					size="icon-xs"
@@ -226,14 +232,14 @@ export function ReviewCommentsTray({ cwd }: { cwd: string }) {
 	};
 
 	const clear = () => {
-		const environment = useApp.getState().environment?.id;
+		const scope = workspaceScope(useApp.getState());
 		const removed = useReviewComments.getState().comments.filter((c) => c.cwd === cwd && c.body.trim());
 		clearComments(cwd);
 		toast(t("review.cleared", { count: removed.length }), {
 			action: {
 				label: t("common.undo"),
 				onClick: () => {
-					if (environment === useApp.getState().environment?.id)
+					if (scope === workspaceScope(useApp.getState()))
 						useReviewComments.setState((s) => ({ comments: [...s.comments, ...removed] }));
 				},
 			},
@@ -263,11 +269,21 @@ export function ReviewCommentsTray({ cwd }: { cwd: string }) {
 							<li key={comment.id} className="group/item flex items-start gap-1 rounded-md hover:bg-muted">
 								<button
 									type="button"
-									disabled={!files || comment.source !== "file"}
+									disabled={!files || (comment.source === "diff" && !comment.turn)}
 									className="min-w-0 flex-1 px-2 py-1.5 text-left disabled:cursor-default"
 									onClick={() => {
-										if (comment.source !== "file") return;
-										if (files?.open({ path: comment.path, commentId: comment.id })) setListOpen(false);
+										const target =
+											comment.source === "file"
+												? { path: comment.path, commentId: comment.id }
+												: commentLocation(cwd, comment);
+										if (!target) {
+											toast(t("review.turnUnavailable"));
+											return;
+										}
+										if (files?.open(target)) {
+											setCommentsCollapsed(false);
+											setListOpen(false);
+										}
 									}}
 								>
 									<div className="truncate font-mono text-xs text-muted-foreground">
@@ -279,7 +295,7 @@ export function ReviewCommentsTray({ cwd }: { cwd: string }) {
 								<Button
 									variant="ghost"
 									size="icon-xs"
-									className={cn("mt-1 mr-1 opacity-0 group-hover/item:opacity-100 focus-visible:opacity-100")}
+									className={cn("mt-1 mr-1 opacity-60 group-hover/item:opacity-100 focus-visible:opacity-100")}
 									aria-label={t("review.delete")}
 									title={t("review.delete")}
 									onClick={() => removeComment(comment.id)}

@@ -22,6 +22,8 @@ test("a member works in their projects and only looks at the rest", () => {
 		reason: "project",
 	});
 	expect(accessTo(member, "interactions.respond", { sessionId: "b" }, lookup).allow).toBe(false);
+	expect(accessTo(member, "sessions.undoEdits", { sessionId: "a" }, lookup).allow).toBe(true);
+	expect(accessTo(member, "sessions.undoEdits", { sessionId: "b" }, lookup).allow).toBe(false);
 	expect(accessTo(member, "sessions.attach", { sessionId: "b" }, lookup).allow).toBe(true);
 	expect(accessTo(member, "fs.readFile", { path: "/srv/b/x" }, lookup).allow).toBe(true);
 	expect(accessTo(member, "fs.writeFile", { path: "/srv/b/x" }, lookup).allow).toBe(false);
@@ -59,4 +61,13 @@ test("a pairing makes its person when it is used, and removing them revokes thei
 	expect(devices.removeUser(OWNER_ID)).toBe(false);
 	expect(devices.removeUser(mia.id)).toBe(true);
 	expect(devices.list()).toHaveLength(0);
+});
+
+test("only administrators can persist permissions across projects", () => {
+	const params = { sessionId: "a", response: { decision: "allow_always" } };
+	expect(accessTo(member, "interactions.respond", params, lookup).allow).toBe(false);
+	expect(accessTo(admin, "interactions.respond", params, lookup).allow).toBe(true);
+	expect(
+		accessTo(member, "interactions.respond", { ...params, response: { decision: "allow_session" } }, lookup).allow,
+	).toBe(true);
 });

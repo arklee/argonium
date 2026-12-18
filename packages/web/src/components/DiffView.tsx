@@ -1,5 +1,5 @@
 import type { FileDiff } from "@argonium/shared";
-import { Plus } from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import { Fragment, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { HighlightedTokens } from "@/components/HighlightedCode";
@@ -71,6 +71,7 @@ export interface DiffReview {
 	path: string;
 	/** Identifies this diff among others (repo, file, which changes): comments show where they were written. */
 	diffKey: string;
+	turn?: { key: string; step?: number };
 	/** Which changes, for the agent ("unstaged changes", "commit 1a2b3c4"). */
 	label: string;
 }
@@ -155,13 +156,20 @@ export function DiffView({
 			cwd: review.cwd,
 			path: review.path,
 			diffKey: review.diffKey,
+			turn: review.turn && { ...review.turn, index: last },
 			label: review.label,
 			rows,
 		});
 	};
 
 	return (
-		<div className={cn("overflow-auto rounded-md border bg-background font-mono fs-code leading-5", className)}>
+		<div
+			className={cn(
+				"overflow-auto rounded-md border bg-background font-mono fs-code leading-5",
+				review && "@container/diff",
+				className,
+			)}
+		>
 			<table ref={table} className="w-full border-collapse select-text">
 				<tbody>
 					{lines.map((line, i) => {
@@ -181,7 +189,8 @@ export function DiffView({
 								>
 									<td
 										className={cn(
-											"relative w-px px-2 text-right text-muted-foreground/70 select-none",
+											"relative w-px px-2 align-top text-right text-muted-foreground/70 select-none",
+											review && "pl-6",
 											key && commented.has(key) && "shadow-[inset_2px_0_0_var(--primary)]",
 										)}
 									>
@@ -190,25 +199,25 @@ export function DiffView({
 												type="button"
 												aria-label={t("review.commentLine", { line: line.lineNumber })}
 												title={t("review.commentLineHint")}
-												className="absolute inset-y-0 left-0.5 my-auto flex size-4 items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+												className="absolute top-0 left-0.5 flex size-5 items-center justify-center rounded-sm text-primary hover:bg-primary/15 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-60"
 												onMouseDown={(e) => e.preventDefault()}
 												onClick={(e) => comment(i, e.shiftKey)}
 											>
-												<Plus className="size-3" strokeWidth={3} />
+												<MessageSquarePlus className="size-3.5" />
 											</button>
 										)}
 										{line.lineNumber}
 									</td>
 									<td
 										className={cn(
-											"w-px pr-1 select-none",
+											"w-px pr-1 align-top select-none",
 											line.kind === "add" && "text-emerald-600 dark:text-emerald-400",
 											line.kind === "del" && "text-red-600 dark:text-red-400",
 										)}
 									>
 										{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
 									</td>
-									<td className="pr-3 whitespace-pre-wrap break-all">
+									<td className="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere] @max-[32rem]/diff:whitespace-pre">
 										<HighlightedTokens tokens={highlighted?.[i]} fallback={line.text} />
 									</td>
 								</tr>
@@ -216,7 +225,7 @@ export function DiffView({
 									notes?.map((id) => (
 										<tr key={id}>
 											<td colSpan={3} className="px-2 py-1 font-sans">
-												<div className="sticky left-2 max-w-[calc(100vw-4rem)]">
+												<div id={`diff-comment-${id}`} className="sticky left-2 w-[calc(100cqw-1rem)]">
 													<CommentBox id={id} />
 												</div>
 											</td>

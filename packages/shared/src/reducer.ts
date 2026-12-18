@@ -229,6 +229,7 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 						imageCount: event.imageCount,
 						durationMs: event.durationMs,
 						diffs: event.diffs ?? prev?.diffs,
+						...(event.interactionResult && { interactionResult: event.interactionResult }),
 						...(event.display === undefined ? {} : { display: event.display }),
 					},
 				},

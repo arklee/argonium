@@ -1,12 +1,13 @@
 import type { Interaction, InteractionResponse } from "@argonium/shared";
-import { Check, ChevronLeft, ChevronRight, MessageCircleQuestion, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Plus, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ASK_TEXT_LIMIT, type AskDraft, prepareAskAnswer } from "@/lib/ask-answer";
 import { cn } from "@/lib/utils";
+import { useInteractionDraft } from "@/stores/interaction-drafts";
 
 function isRecommendedChoice(choice: { label: string; recommended?: boolean }): boolean {
 	if (choice.recommended) return true;
@@ -29,24 +30,30 @@ function stripRecommendedMarker(label: string): string {
 }
 
 export function AskCard({
+	sessionId,
 	interaction,
 	onRespond,
 }: {
+	sessionId: string;
 	interaction: Extract<Interaction, { kind: "ask" }>;
 	onRespond: (response: InteractionResponse) => void;
 }) {
 	const { t } = useTranslation();
-	const [answers, setAnswers] = useState<AskDraft[]>(() =>
-		interaction.prompts.map((p) => ({
-			id: p.id,
-			selections: [],
-			customAnswer: "",
-			notes: "",
-			other: false,
-			notesOpen: false,
-		})),
-	);
-	const [page, setPage] = useState(0);
+	const { draft, patch } = useInteractionDraft(sessionId, interaction);
+	const answers =
+		draft.answers ??
+		interaction.prompts.map(
+			(p): AskDraft => ({
+				id: p.id,
+				selections: [],
+				customAnswer: "",
+				notes: "",
+				other: false,
+				notesOpen: false,
+			}),
+		);
+	const page = draft.page ?? 0;
+	const setPage = (next: number) => patch({ page: next });
 	const sectionRef = useRef<HTMLElement>(null);
 	const prompt = interaction.prompts[page]!;
 	const answer = answers[page]!;
@@ -55,12 +62,16 @@ export function AskCard({
 	const prepared = answers.map((draft, i) => prepareAskAnswer(interaction.prompts[i]!, draft));
 	const canSubmit = prepared.every((a) => a.complete && !a.tooLong);
 
-	const submit = () => {
-		if (canSubmit) onRespond({ answers: prepared.map((a) => a.answer) });
+	const ready = prepared[page]!.complete && !prepared[page]!.tooLong;
+	const advance = () => {
+		if (!ready) return;
+		if (!lastPage) setPage(page + 1);
+		else if (canSubmit) onRespond({ answers: prepared.map((a) => a.answer) });
+		else setPage(prepared.findIndex((a) => !a.complete || a.tooLong));
 	};
 
-	const update = (id: string, patch: Partial<(typeof answers)[number]>) =>
-		setAnswers((items) => items.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+	const update = (id: string, change: Partial<(typeof answers)[number]>) =>
+		patch({ answers: answers.map((a) => (a.id === id ? { ...a, ...change } : a)) });
 
 	const toggleChoice = (choiceId: string) => {
 		if (prompt.multiple) {
@@ -80,7 +91,14 @@ export function AskCard({
 		const el = sectionRef.current;
 		if (!el) return;
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.isComposing || event.keyCode === 229) return;
+			if (
+				event.defaultPrevented ||
+				event.isComposing ||
+				event.keyCode === 229 ||
+				event.repeat ||
+				el.closest("fieldset:disabled")
+			)
+				return;
 			const target = event.target as HTMLElement | null;
 			const inTextInput =
 				target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable === true;
@@ -88,11 +106,7 @@ export function AskCard({
 			if (inTextInput) {
 				if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
 					event.preventDefault();
-					if (lastPage) {
-						if (canSubmit) onRespond({ answers: prepared.map((a) => a.answer) });
-					} else {
-						setPage((p) => Math.min(answers.length - 1, p + 1));
-					}
+					advance();
 				}
 				return;
 			}
@@ -104,21 +118,17 @@ export function AskCard({
 			}
 			if (event.key === "ArrowLeft" && page > 0) {
 				event.preventDefault();
-				setPage((p) => Math.max(0, p - 1));
+				setPage(Math.max(0, page - 1));
 				return;
 			}
 			if (event.key === "ArrowRight" && !lastPage) {
 				event.preventDefault();
-				setPage((p) => Math.min(answers.length - 1, p + 1));
+				setPage(Math.min(answers.length - 1, page + 1));
 				return;
 			}
-			if (event.key === "Enter" && !event.shiftKey) {
+			if (event.key === "Enter" && !event.shiftKey && !target?.closest("button")) {
 				event.preventDefault();
-				if (lastPage) {
-					if (canSubmit) onRespond({ answers: prepared.map((a) => a.answer) });
-				} else if (prepared[page]?.complete && !prepared[page]?.tooLong) {
-					setPage((p) => Math.min(answers.length - 1, p + 1));
-				}
+				advance();
 				return;
 			}
 			if (!event.metaKey && !event.ctrlKey && !event.altKey && /^[1-9]$/.test(event.key)) {
@@ -138,21 +148,24 @@ export function AskCard({
 		<section
 			ref={sectionRef}
 			tabIndex={-1}
-			className="rounded-xl border bg-card p-3 shadow-sm outline-none"
+			className="p-3 @min-[28rem]/request:px-4 outline-none"
 			aria-label={t("ask.title")}
 		>
 			<div className="mb-2 flex flex-wrap items-center gap-2">
-				<div className="flex items-center gap-2 text-sm font-medium">
-					<MessageCircleQuestion className="size-4 shrink-0 text-primary" />
-					<span>{t("ask.title")}</span>
-					{prompt.choices.length > 0 && (
-						<span className="text-xs font-normal text-muted-foreground">
-							· {t(prompt.multiple ? "ask.multiple" : "ask.single")}
+				<div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+					{answers.length > 1 && (
+						<span className="font-medium text-primary">
+							{t("ask.page", { current: String(page + 1), total: String(answers.length) })}
 						</span>
 					)}
+					{prompt.choices.length > 0 && <span>{t(prompt.multiple ? "ask.multiple" : "ask.single")}</span>}
 				</div>
 				{answers.length > 1 ? (
-					<div className="ml-auto flex items-center gap-1" role="tablist" aria-label={t("ask.title")}>
+					<div
+						className="ml-auto flex max-w-full items-center gap-1 overflow-x-auto"
+						role="tablist"
+						aria-label={t("ask.title")}
+					>
 						{interaction.prompts.map((item, idx) => {
 							const done = prepared[idx]?.complete && !prepared[idx]?.tooLong;
 							const current = idx === page;
@@ -161,6 +174,7 @@ export function AskCard({
 									key={item.id}
 									type="button"
 									role="tab"
+									aria-label={t("ask.page", { current: String(idx + 1), total: String(answers.length) })}
 									aria-selected={current}
 									onClick={() => setPage(idx)}
 									className={cn(
@@ -181,9 +195,9 @@ export function AskCard({
 				) : null}
 			</div>
 
-			<div key={prompt.id} className="max-h-[45vh] overflow-y-auto overscroll-contain pr-1">
+			<div key={prompt.id} className="max-h-[min(38dvh,21rem)] overflow-y-auto overscroll-contain pr-1">
 				<fieldset key={prompt.id} className="min-w-0 space-y-2">
-					<legend className="mb-1 select-text whitespace-pre-wrap break-words text-sm font-medium leading-snug">
+					<legend className="mb-1 w-full select-text whitespace-pre-wrap break-words text-[15px] font-semibold leading-snug">
 						{prompt.title}
 					</legend>
 					{prompt.body && (
@@ -256,7 +270,7 @@ export function AskCard({
 											)}
 										</span>
 										{idx < 9 && (
-											<kbd className="mt-0.5 hidden shrink-0 rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline-block">
+											<kbd className="mt-0.5 hidden shrink-0 rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground @min-[25rem]/request:inline-block">
 												{idx + 1}
 											</kbd>
 										)}
@@ -302,12 +316,6 @@ export function AskCard({
 									value={answer.customAnswer}
 									maxLength={ASK_TEXT_LIMIT}
 									placeholder={prompt.placeholder ?? t("ask.otherPlaceholder")}
-									onFocus={() =>
-										update(prompt.id, {
-											other: true,
-											selections: prompt.multiple ? answer.selections : [],
-										})
-									}
 									onChange={(event) =>
 										update(prompt.id, {
 											other: true,
@@ -315,7 +323,7 @@ export function AskCard({
 											customAnswer: event.target.value,
 										})
 									}
-									className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+									className="min-w-0 flex-1 rounded-sm bg-transparent text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring placeholder:text-muted-foreground"
 								/>
 							</div>
 						</div>
@@ -342,7 +350,10 @@ export function AskCard({
 							{!answer.notesOpen ? (
 								<button
 									type="button"
-									onClick={() => update(prompt.id, { notesOpen: true })}
+									onClick={() => {
+										update(prompt.id, { notesOpen: true });
+										requestAnimationFrame(() => document.getElementById(`${inputId}-notes`)?.focus());
+									}}
 									className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
 								>
 									<Plus className="size-3" />
@@ -369,7 +380,6 @@ export function AskCard({
 										maxLength={ASK_TEXT_LIMIT}
 										onChange={(event) => update(prompt.id, { notes: event.target.value })}
 										className="min-h-14 bg-background text-sm"
-										autoFocus
 									/>
 								</div>
 							)}
@@ -388,7 +398,9 @@ export function AskCard({
 				<Button variant="ghost" size="sm" onClick={() => onRespond({ cancelled: true })}>
 					{t("common.cancel")}
 				</Button>
-				<span className="hidden text-[11px] text-muted-foreground sm:inline">{t("ask.shortcutHint")}</span>
+				<span className="hidden text-[11px] text-muted-foreground @min-[34rem]/request:inline">
+					{t("ask.shortcutHint")}
+				</span>
 				<span className="flex-1" />
 				{page > 0 && (
 					<Button variant="outline" size="sm" onClick={() => setPage(page - 1)}>
@@ -396,16 +408,10 @@ export function AskCard({
 						{t("ask.previous")}
 					</Button>
 				)}
-				{lastPage ? (
-					<Button size="sm" disabled={!canSubmit} onClick={submit}>
-						{t("common.submit")}
-					</Button>
-				) : (
-					<Button size="sm" onClick={() => setPage(page + 1)}>
-						{t("ask.next")}
-						<ChevronRight className="ml-1 size-3.5" />
-					</Button>
-				)}
+				<Button size="sm" disabled={!ready} onClick={advance}>
+					{lastPage ? (ready && !canSubmit ? t("ask.unanswered") : t("common.submit")) : t("ask.next")}
+					{!lastPage && <ChevronRight className="ml-1 size-3.5" />}
+				</Button>
 			</div>
 		</section>
 	);

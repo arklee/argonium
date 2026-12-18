@@ -179,6 +179,7 @@ export type Capability =
 	| "providers.multiAccount"
 	| "providers.accountPool"
 	| "sessions.continue"
+	| "sessions.undoEdits"
 	| "sessions.sendPending"
 	| "sessions.tree"
 	| "sessions.treeSummary"
@@ -2187,6 +2188,7 @@ export type SessionEvent =
 	  }
 	| {
 			type: "tool_ended";
+			interactionResult?: ToolCallState["interactionResult"];
 			toolCallId: string;
 			/** Package source at execution time, never inferred from the registry during replay. */
 			recordedSource?: string;
@@ -2987,6 +2989,11 @@ export interface Methods {
 		result: { status: "sent" | "stale" | "busy" };
 	};
 	"sessions.abort": { params: { sessionId: string }; result: Record<string, never> };
+	/** Restore recorded edit calls in the current conversation. Conflicts are skipped per file. */
+	"sessions.undoEdits": {
+		params: { sessionId: string; editIds: string[] };
+		result: { restored: string[]; skipped: string[] };
+	};
 	"sessions.stopProcess": { params: { sessionId: string; processId: number }; result: Record<string, never> };
 	/**
 	 * The client's current composer draft, with folded pastes expanded (capability "editor.text"). Clients send

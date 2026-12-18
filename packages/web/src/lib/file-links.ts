@@ -159,7 +159,11 @@ export interface ResolvedFileLinkPaths {
 
 /** Resolves clean, absolute, relative paths and file name from a Markdown file link target and optional session `cwd`. */
 export function resolveFileLinkPaths(target: string, cwd?: string, markdown = false): ResolvedFileLinkPaths {
-	const cleanPath = fileLinkIconName(target, markdown);
+	return resolveFilePaths(fileLinkIconName(target, markdown), cwd);
+}
+
+/** A tool's file path is literal. Keep # and :number in filenames. */
+export function resolveFilePaths(cleanPath: string, cwd?: string): ResolvedFileLinkPaths {
 	// `~/…` belongs to the backend machine's home; the client can't expand it, so it stays as written.
 	const isHome = cleanPath === "~" || /^~[\\/]/.test(cleanPath);
 	const isAbsolute = isHome || cleanPath.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(cleanPath);
@@ -183,6 +187,12 @@ export function resolveFileLinkPaths(target: string, cwd?: string, markdown = fa
 	const fileName = lastSegment || cleanPath;
 
 	return { cleanPath, absolutePath, relativePath, fileName };
+}
+
+/** Only an absolute path may be opened literally. Let the gateway expand home-relative paths. */
+export function toolFileTarget(path: string, cwd?: string) {
+	const { absolutePath } = resolveFilePaths(path, cwd);
+	return /^(?:[a-z]:[\\/]|\/)/i.test(absolutePath) ? { target: absolutePath, literal: true } : { target: path };
 }
 
 interface HastNode {

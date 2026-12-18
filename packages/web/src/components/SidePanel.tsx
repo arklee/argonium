@@ -1,13 +1,25 @@
-import { FileCode2, FileDiff, FolderTree, PanelRight, PanelRightClose, Plus, SquareTerminal, X } from "lucide-react";
+import {
+	Compass,
+	FileCode2,
+	FileDiff,
+	FolderTree,
+	PanelRight,
+	PanelRightClose,
+	Plus,
+	SquareTerminal,
+	X,
+} from "lucide-react";
 import { Activity, type CSSProperties, memo, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
-import { DiffStat, DiffView } from "@/components/DiffView";
 import { FileIcon, resolveFileIconId } from "@/components/FileIcon";
-import { FilePathMenuItems, OpenFileButton } from "@/components/FileLink";
+import { FilePathMenuItems } from "@/components/FileLink";
 import { useFileTabActions } from "@/components/FilePanel";
+import { PlanReview } from "@/components/PlanApprovalCard";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { ReviewCommentsTray } from "@/components/ReviewComments";
+import { ReviewToolbar } from "@/components/ReviewToolbar";
+import { TurnReview } from "@/components/TurnReview";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
@@ -26,7 +38,7 @@ import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import type { SlotEntry } from "@/slots/registry";
 import { useApp } from "@/stores/app";
-import { SIDE_PANEL_CHAT_MIN_WIDTH, SIDE_PANEL_MIN_WIDTH, useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
+import { SIDE_PANEL_CHAT_MIN_WIDTH, SIDE_PANEL_MIN_WIDTH, useSidePanel } from "@/stores/side-panel";
 import type { TerminalLaunch } from "@/stores/terminal-workspace";
 
 /** Header button that shows or hides the side panel. */
@@ -46,44 +58,6 @@ function TerminalName({ launch }: { launch: TerminalLaunch }) {
 	const { t } = useTranslation();
 	const state = useStore(launch);
 	return <>{state.title || t("terminal.untitled", { index: state.index })}</>;
-}
-
-const positions = new WeakMap<WorkspaceTab, number>();
-
-/** Show only the captured tool results. No git query or working-tree baseline is involved. */
-function TurnChanges({ page }: { page: WorkspaceTab }) {
-	const { t } = useTranslation();
-	const root = useRef<HTMLDivElement>(null);
-	const target = useRef<HTMLElement>(null);
-	useLayoutEffect(() => {
-		const el = root.current;
-		if (!el) return;
-		el.scrollTop = positions.get(page) ?? target.current?.offsetTop ?? 0;
-		return () => {
-			positions.set(page, el.scrollTop);
-		};
-	}, [page]);
-	const changes = page.changes!;
-	return (
-		<div ref={root} className="relative min-h-0 flex-1 overflow-auto">
-			<div className="flex items-center gap-2 px-4 py-3 text-xs text-muted-foreground">
-				{t("sidePanel.turnChanges")}
-				<DiffStat diffs={changes.files} />
-			</div>
-			{changes.files.map((file) => (
-				<section key={file.path} ref={file.path === changes.path ? target : undefined} className="mb-3">
-					<header className="sticky top-0 z-10 flex items-center gap-2 border-y bg-muted px-3 py-1 text-xs">
-						<FileIcon name={basename(file.path)} className="size-4 shrink-0" />
-						<span title={file.path} className="min-w-0 flex-1 truncate">
-							{file.path}
-						</span>
-						<OpenFileButton target={file.path} relativeTo={changes.cwd} diffs={[file]} />
-					</header>
-					<DiffView path={file.path} diff={file.diff} />
-				</section>
-			))}
-		</div>
-	);
 }
 
 function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab">[] }) {
@@ -132,16 +106,14 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 					{tabs.map((page) => {
 						const file = files.find((f) => f.key === page.fileKey);
 						const factory = factories.find((x) => x.id === page.slot);
-						const Icon = page.changes ? FileDiff : page.terminal ? SquareTerminal : factory?.Icon;
+						const Icon = page.plan ? Compass : page.review ? FileDiff : page.terminal ? SquareTerminal : factory?.Icon;
 						const label = file
 							? basename(fileLinkIconName(file.target, !file.literal))
-							: page.changes
-								? t("sidePanel.turnTab", {
-										file:
-											basename(page.changes.files[0]!.path) +
-											(page.changes.files.length > 1 ? ` +${page.changes.files.length - 1}` : ""),
-									})
-								: (factory?.label ?? page.slot);
+							: page.plan
+								? page.plan.interaction.title || t("planMode.proposedPlan")
+								: page.review
+									? t("sidePanel.review")
+									: (factory?.label ?? page.slot);
 						const unsaved = file?.resolved && dirty.has(file.resolved);
 						const chosen = selected === page.key;
 						const close = () => (file ? requestClose([file]) : closeTab(page.key));
@@ -333,6 +305,24 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 	const { open, width, setWidth, setOpen, tabs, selected } = useSidePanel();
 	const page = tabs.find((x) => x.key === selected);
 	const [resizing, setResizing] = useState(false);
+	const [review, setReview] = useState<number | string>();
+	const reviewKey = page?.plan ? page.key : page?.review?.id;
+	const expanded = review !== undefined && review === reviewKey && open;
+	const pendingCount = useApp((s) => {
+		const id = s.activeSessionId;
+		return id
+			? (s.sessionStates[id]?.pendingInteractions.filter((i) => i.id !== page?.plan?.interaction.id).length ?? 0)
+			: 0;
+	});
+	const reviewProps = {
+		cwd,
+		expanded,
+		onExpand: () => setReview(expanded ? undefined : reviewKey),
+		git: slots.some((slot) => slot.id === "git"),
+	};
+	useLayoutEffect(() => {
+		if (!expanded) setReview(undefined);
+	}, [expanded]);
 	const panel = useRef<HTMLElement>(null);
 	useLayoutEffect(
 		() =>
@@ -351,7 +341,7 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 			<div className="contents @max-[42.5rem]/panels:hidden">
 				<ResizeHandle
 					label={t("sidePanel.resize")}
-					disabled={!open}
+					disabled={!open || expanded}
 					onResizingChange={setResizing}
 					width={width ?? 0}
 					min={SIDE_PANEL_MIN_WIDTH}
@@ -371,27 +361,52 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 				inert={!open}
 				aria-hidden={!open}
 				data-open={open}
+				data-review-expanded={expanded || undefined}
 				style={{ "--side-panel-width": width === undefined ? "min(44rem, 50cqw)" : `${width}px` } as CSSProperties}
 				className={cn(
 					"sliding-side-panel shrink-0 overflow-hidden @max-[42.5rem]/panels:absolute @max-[42.5rem]/panels:inset-y-0 @max-[42.5rem]/panels:right-0 @max-[42.5rem]/panels:z-10",
-					!resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
+					!resizing && !expanded && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
 				)}
 				onKeyDown={(e) => {
 					if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
-					if (e.target instanceof HTMLElement && e.target.isContentEditable) return;
+					if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches("input,textarea")))
+						return;
+					if (expanded) return setReview(undefined);
 					setOpen(false);
 				}}
 			>
 				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border bg-card">
-					<TabStrip cwd={cwd} slots={slots} />
+					<div
+						className={cn(
+							"contents",
+							expanded && "hidden",
+							page?.review && tabs.length === 1 && "@max-[42.5rem]/panels:hidden",
+						)}
+					>
+						<TabStrip cwd={cwd} slots={slots} />
+					</div>
 					{page && open && (
 						<div role="tabpanel" className="flex min-h-0 flex-1 flex-col">
-							{page.changes && <TurnChanges page={page} />}
-							{!page.changes && !slots.some((x) => x.id === page.slot) && (
+							{page.plan && (
+								<PlanReview
+									key={page.key}
+									plan={page.plan}
+									cwd={cwd}
+									expanded={expanded}
+									onExpand={reviewProps.onExpand}
+								/>
+							)}
+							{page.changes && (
+								<TurnReview key={JSON.stringify([page.review?.id, page.key])} page={page} {...reviewProps} />
+							)}
+							{page.slot === "git" && (
+								<ReviewToolbar key={JSON.stringify([page.review?.id, page.key])} page={page} {...reviewProps} />
+							)}
+							{!page.plan && !page.changes && !slots.some((x) => x.id === page.slot) && (
 								<p className="p-4 text-sm text-muted-foreground">{t("sidePanel.unavailable")}</p>
 							)}
 							{slots.map(({ id, component: Content, keepAlive }) => {
-								const visible = !page.changes && id === page.slot;
+								const visible = !page.plan && !page.changes && id === page.slot;
 								if (!visible && !(keepAlive && tabs.some((x) => x.slot === id))) return null;
 								return (
 									<Activity key={id} mode={visible ? "visible" : "hidden"}>
@@ -401,7 +416,22 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 							})}
 						</div>
 					)}
-					{open && <ReviewCommentsTray cwd={cwd} />}
+					{open && pendingCount > 0 && (
+						<button
+							type="button"
+							className={cn(
+								"shrink-0 border-t bg-amber-500/10 px-3 py-2 text-sm text-amber-800 hover:bg-amber-500/15 dark:text-amber-300",
+								!expanded && "@min-[42.5rem]/panels:hidden",
+							)}
+							onClick={() => {
+								const id = useApp.getState().activeSessionId;
+								if (id) useSidePanel.getState().returnToChat(id, cwd);
+							}}
+						>
+							{t("approval.return", { count: pendingCount })}
+						</button>
+					)}
+					{open && !page?.plan && <ReviewCommentsTray cwd={cwd} />}
 				</div>
 			</aside>
 		</>

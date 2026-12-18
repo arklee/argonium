@@ -109,6 +109,7 @@ export class LoadedSession {
 				planMode: this.engine.planMode(this.id),
 				modelInfo: (model) => this.engine.models.info(model),
 				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
+				editOf: (toolCallId) => this.engine.edits.get(String(this.conversation.id), toolCallId),
 				jobs: () => this.engine.jobs.list(this.id),
 				subagents: () =>
 					this.engine.subagents
@@ -179,6 +180,29 @@ export class LoadedSession {
 
 	get running() {
 		return this.state.status === "running";
+	}
+
+	undoEdits(ids: string[]) {
+		if (
+			this.running ||
+			this.state.readOnly ||
+			this.record.parent ||
+			this.record.deleted ||
+			String(this.engine.sessions()[this.id]?.conversationId) !== String(this.conversation.id)
+		)
+			throw new RequestError("conflict", "This conversation cannot undo edits now");
+		const visible = new Set(
+			Object.values(this.state.tools).flatMap((tool) =>
+				tool.name === "edit" && tool.status === "done"
+					? (tool.diffs?.flatMap((d) => (d.undoId ? [d.undoId] : [])) ?? [])
+					: [],
+			),
+		);
+		if (!Array.isArray(ids) || ids.some((id) => !visible.has(id)))
+			throw new RequestError("conflict", "Edit no longer available");
+		const result = this.engine.edits.undo(String(this.conversation.id), this.record.cwd, ids);
+		if (result.restored.length) this.refresh();
+		return result;
 	}
 
 	async close() {
@@ -579,7 +603,21 @@ export class SessionRegistry {
 		this.engine.jobs.kill(job.id, "user");
 	}
 
+	private readonly responding = new Set<string>();
+
 	async respond(id: string, interactionId: string, response: InteractionResponse): Promise<boolean> {
+		if (!response || typeof response !== "object") throw new RequestError("bad_request", "Invalid response.");
+		const key = JSON.stringify([id, interactionId]);
+		if (this.responding.has(key)) return false;
+		this.responding.add(key);
+		try {
+			return await this.respondOnce(id, interactionId, response);
+		} finally {
+			this.responding.delete(key);
+		}
+	}
+
+	private async respondOnce(id: string, interactionId: string, response: InteractionResponse): Promise<boolean> {
 		const session = await this.open(id);
 		if (!session.state.pendingInteractions.some((interaction) => interaction.id === interactionId)) return false;
 		const taskId = interactionId.replace(/^approval:/, "");
@@ -650,6 +688,9 @@ export class SessionRegistry {
 
 	async setPlanMode(id: string, active: boolean) {
 		const session = await this.open(id);
+		if (typeof active !== "boolean") throw new RequestError("bad_request", "Invalid plan mode.");
+		if (!active && session.state.pendingInteractions.some((item) => item.kind === "plan_approval"))
+			throw new RequestError("conflict", "Review the pending plan before leaving Plan Mode.");
 		await this.engine.setPlanMode(id, active);
 		session.setRecord(this.engine.sessions()[id]!);
 	}
@@ -658,7 +699,9 @@ export class SessionRegistry {
 	private async implementFresh(from: string, plan: { plan: string; planPath: string; title?: string }) {
 		const source = this.engine.sessions()[from];
 		if (!source) return;
-		const session = await this.create(source.cwd);
+		const session = await this.create(source.cwd, source.createdBy);
+		// Keep the source permission level. A new conversation does not inherit session-only grants.
+		await this.setPermissionMode(session.id, this.engine.permissionMode(from));
 		if (plan.title) {
 			await this.engine.updateSession(session.id, (record) => {
 				record.name = plan.title;

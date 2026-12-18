@@ -37,6 +37,8 @@ export interface DiffComment extends CommentBase {
 	source: "diff";
 	/** Identifies the diff it was written on (repo, file, which changes), to show it inline there. */
 	diffKey: string;
+	/** Position in the recorded tool diff, independent of current working-tree line numbers. */
+	turn?: { key: string; step?: number; index: number };
 	/** Which changes, for the agent: "unstaged changes", "commit 1a2b3c4". */
 	label: string;
 	rows: CommentedDiffRow[];

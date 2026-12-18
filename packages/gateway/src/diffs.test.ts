@@ -1,8 +1,30 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { displayDiff, openPreviews, previewDiffs } from "./diffs.ts";
+import { approvalFileVersion, displayDiff, openPreviews, previewDiffs } from "./diffs.ts";
+
+test("a pending approval distinguishes creation, replacement and deletion without retaining file text", () => {
+	const dir = mkdtempSync(join(tmpdir(), "approval-"));
+	try {
+		const path = join(dir, "file");
+		const absent = approvalFileVersion(path);
+		writeFileSync(path, "original contents");
+		const original = approvalFileVersion(path);
+		expect(original).toBeDefined();
+		expect(original).not.toBe(absent);
+		expect(original).not.toContain("original contents");
+		expect(approvalFileVersion(path)).toBe(original);
+		const replacement = join(dir, "replacement");
+		writeFileSync(replacement, "original contents");
+		renameSync(replacement, path);
+		expect(approvalFileVersion(path)).not.toBe(original);
+		rmSync(path);
+		expect(approvalFileVersion(path)).toBe(absent);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 test("a change shows with numbered lines and nearby context only", () => {
 	const before = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");

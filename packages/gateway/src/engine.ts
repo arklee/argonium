@@ -3,7 +3,7 @@
  * Durable is experimental and its API moves between releases, so its types stop here and in project.ts.
  */
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -29,12 +29,13 @@ import {
 import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
-import { openPreviews } from "./diffs.ts";
+import { approvalFileVersion, openPreviews } from "./diffs.ts";
+import { EditUndo } from "./edit-undo.ts";
 import { JobManager } from "./exec/jobs.ts";
 import { canRead, policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
@@ -51,9 +52,11 @@ import {
 	validateAskResponse,
 } from "./interactive-tools.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
-import { needsApproval, readOnlyCommand, suggestRule, wantsOut } from "./permissions.ts";
+import { needsApproval, suggestRule, wantsOut } from "./permissions.ts";
+import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
+import { RequestError } from "./server.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 import {
 	agentToolDescription,
@@ -134,6 +137,7 @@ export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" 
 export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
 
 export interface Engine {
+	readonly edits: EditUndo;
 	readonly models: Awaited<ReturnType<typeof setupModels>>;
 	readonly settings: SettingsStore;
 	/** Start running unfinished work. Call once listeners are attached: resuming reruns parked approval gates. */
@@ -234,6 +238,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		});
 
 	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
+	const edits = new EditUndo();
 	const sandbox = openSandbox(config.sandbox);
 	const jobs = new JobManager(config.home, sandbox);
 	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
@@ -471,7 +476,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			...(wanted.origin ? { origin: wanted.origin } : {}),
 			...(wanted.maxTurns ? { maxTurns: wanted.maxTurns } : {}),
 			// Only one that may change files has use for a worktree.
-			...((wanted.worktree || type.isolation === "worktree") && !type.readOnly ? { worktree: true } : {}),
+			...((wanted.worktree || type.isolation === "worktree") && !type.readOnly && !index[sessionId]?.planMode
+				? { worktree: true }
+				: {}),
 			background: wanted.background,
 			model,
 		});
@@ -657,7 +664,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						}
 						if (!index[sessionId]?.planMode) return { block: "Not in Plan Mode." };
 						const planPath = planPathOf(sessionId);
-						const plan = existsSync(planPath) ? readFileSync(planPath, "utf8") : "";
+						// A replay must restore the proposal that was submitted, even if the file changed while offline.
+						const plan = await api.memo(`argonium.plan.${key}`, readPlan(planPath) ?? "", ctx);
 						if (!plan.trim()) return { block: `Write a plan to ${planPath} before calling exit_plan_mode.` };
 						const title = (call.arguments as { title?: unknown }).title;
 						return park({ plan: { plan, planPath, ...(typeof title === "string" && title ? { title } : {}) } });
@@ -667,9 +675,20 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					// each call it makes comes through here on its own.
 					if (SUBAGENT_TOOLS.has(call.name) || call.name === CODEMODE_TOOL_NAME) return undefined;
 
-					if (index[sessionId]?.planMode && state === undefined) {
+					if (state !== undefined) {
+						settle();
+						if (state.kind === "expired") return { block: "No approval within a day." };
+						if (!state.value.allow) return { block: "The user declined this tool call." };
+					}
+
+					if (index[sessionId]?.planMode) {
 						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
-						if (verdict === "plan-file") return undefined;
+						if (verdict === "plan-file") {
+							settle();
+							return state === undefined
+								? undefined
+								: { block: "The permission mode changed. Retry this plan operation." };
+						}
 						if (verdict !== undefined) {
 							settle();
 							return { block: verdict };
@@ -679,43 +698,69 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					// The file tools run inside the gateway, where no sandbox reaches: the same policy is checked here.
 					const filePath = (call.arguments as { path?: unknown } | undefined)?.path;
 					if (
-						state === undefined &&
 						FILE_TOOL_NAMES.has(call.name) &&
 						typeof filePath === "string" &&
-						!canRead(policyFor({ mode: modeOf(sessionId), cwd, home: config.home }), filePath)
+						!canRead(
+							policyFor({ mode: index[sessionId]?.planMode ? "read-only" : modeOf(sessionId), cwd, home: config.home }),
+							filePath,
+						)
 					) {
 						settle();
 						return { block: `${filePath} is protected: it holds keys or the gateway's own data.` };
 					}
 
+					// Recheck on resumption as well: a permission change can release a call without a direct reply.
+					const ask = state === undefined && mustAsk(sessionId, call, cwd);
+					let file: PendingApproval["file"];
+					if (
+						(ask || state !== undefined) &&
+						(call.name === "write" || call.name === "edit") &&
+						typeof filePath === "string"
+					) {
+						const path = resolve(cwd, filePath);
+						const version = approvalFileVersion(path);
+						if (!version || version !== (await api.memo(`argonium.approval.file.${key}`, version, ctx))) {
+							settle();
+							return { block: "The target file changed or is unavailable. Read it again before retrying." };
+						}
+						file = { path, version };
+					}
 					// Taken before the call runs, whether or not it has to wait: afterwards the old content is gone.
 					const diffs = previews.take(key, call, cwd);
-					if (state === undefined) {
-						if (!mustAsk(sessionId, call, cwd)) {
-							settle();
-							return undefined;
-						}
-						const out = sandbox.enforces && wantsOut(call);
-						const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
-						return park({
-							suggestedRule: suggestRule(call),
-							...(diffs ? { diffs } : {}),
-							...(out ? { unsandboxed: true } : {}),
-							...(out && typeof why === "string" && why.trim() ? { justification: why.trim() } : {}),
-						});
+					if (!ask) {
+						settle();
+						return undefined;
 					}
-					settle();
-					if (state.kind === "expired") return { block: "No approval within a day." };
-					return state.value.allow ? undefined : { block: "The user declined this tool call." };
+					const out = sandbox.enforces && wantsOut(call);
+					const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
+					return park({
+						suggestedRule: suggestRule(call),
+						...(file && { file }),
+						...(diffs ? { diffs } : {}),
+						...(out ? { unsandboxed: true } : {}),
+						...(out && typeof why === "string" && why.trim() ? { justification: why.trim() } : {}),
+					});
 				},
 				afterTool: async (call, result, api, ctx) => {
+					if (call.name === "edit" && !result.isError && /\/c\d+$/.test(call.id)) {
+						const path = (call.arguments as { path?: unknown })?.path;
+						const diff = (result.details as { diff?: unknown } | undefined)?.diff;
+						if (typeof path === "string" && typeof diff === "string") previews.storeNestedEdit(call.id, path, diff);
+					}
 					if ((call.name !== ASK && call.name !== EXIT_PLAN_MODE) || result.isError) return result;
 					const state = await api.readSignal(Approval, call.id, ctx);
 					const response =
 						state?.kind === "expired" ? undefined : (state?.value.response as InteractionResponse | undefined);
 					if (call.name === EXIT_PLAN_MODE) {
 						const answer = response && "plan" in response ? response : undefined;
-						return { ...result, output: [{ type: "text", text: planResult(answer) }] };
+						return {
+							...result,
+							output: [{ type: "text", text: planResult(answer) }],
+							details: {
+								planDecision: answer?.plan ?? "revise",
+								...(answer?.feedback ? { feedback: answer.feedback } : {}),
+							} as never,
+						};
 					}
 					const prompts = askPrompts(call.arguments);
 					const answers = response && "answers" in response ? response.answers : undefined;
@@ -744,14 +789,20 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		tools: [
 			createReadTool(),
 			createWriteTool(),
-			createEditTool(),
+			edits.tool(cwdOf),
 			// Every command is a job (exec/): one that outlives its wait goes on in the background.
 			...createShellTools({
 				jobs,
 				session: (conversationId) => {
 					const sessionId = sessionOfConversation(conversationId);
 					const cwd = cwdOf(conversationId);
-					return { sessionId, cwd, policy: policyFor({ mode: modeOf(sessionId), cwd, home: config.home }) };
+					const planning = !!index[sessionId]?.planMode;
+					return {
+						sessionId,
+						cwd,
+						planning,
+						policy: policyFor({ mode: planning ? "read-only" : modeOf(sessionId), cwd, home: config.home }),
+					};
 				},
 				// Read per command, so a change in Settings applies to the next one.
 				sandboxed: () => sandbox.enforces,
@@ -932,6 +983,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	// Concurrent clicks (including another device) must not interrupt the replacement run.
 	const delivering = new Set<string>();
 	return {
+		edits,
 		models,
 		settings,
 		jobs,
@@ -1204,36 +1256,47 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		async answerQuestion(taskId, response) {
 			const item = pending.get(taskId);
 			if (!item) return { result: "not_found" };
-			let answer: InteractionResponse;
-			if (item.ask) answer = validateAskResponse(item.ask, response);
-			else if ("plan" in response)
-				answer = { plan: response.plan, ...(response.feedback ? { feedback: response.feedback } : {}) };
-			// A cancelled plan card keeps planning.
-			else answer = { plan: "revise" };
-			const approved = "plan" in answer && answer.plan !== "revise";
+			if (item.ask) return { result: await signal(item, true, validateAskResponse(item.ask, response)) };
+			if (!item.plan) return { result: "invalid" };
+			const answer = validatePlanResponse(item.plan, response);
 			const current = index[item.sessionId];
-			// Before the call resumes, so the tool calls that follow already see the session out of Plan Mode.
+			const approved = answer.plan !== "revise";
+			if (approved && !current?.planMode) return { result: "invalid" };
+			// The next model request must see the new mode as soon as the parked call resumes.
 			if (approved && current) await writeRecord(item.sessionId, { ...current, planMode: false });
-			const result = await signal(item, true, answer);
-			const fresh =
-				"plan" in answer && answer.plan === "implement_fresh" && result === "delivered" ? item.plan : undefined;
+			let result: ApprovalAnswer | undefined;
+			try {
+				result = await signal(item, true, answer);
+			} finally {
+				const latest = index[item.sessionId];
+				if (approved && result !== "delivered" && latest)
+					await writeRecord(item.sessionId, { ...latest, planMode: true });
+			}
+			const fresh = answer.plan === "implement_fresh" && result === "delivered" ? item.plan : undefined;
 			return { result, ...(fresh ? { fresh } : {}) };
 		},
 		async answerApproval(taskId, decision, rule) {
 			const item = pending.get(taskId);
 			if (!item) return "not_found";
-			// A question answered as if it were an approval is a cancelled one.
-			if (item.ask || item.plan) return signal(item, true, item.ask ? { cancelled: true } : { plan: "revise" });
-			const granted = rule ?? item.suggestedRule;
-			if (decision === "allow_always" && granted) settings.addRule(granted);
-			const current = index[item.sessionId];
-			if (decision === "allow_session" && granted && current) {
-				await writeRecord(item.sessionId, { ...current, grants: [...(current.grants ?? []), granted] });
-			}
-			// First answer wins: Durable keeps one value per key and reports later ones as `duplicate`.
+			if (item.ask || item.plan) return "invalid";
+			const granted = item.suggestedRule;
+			const saving = decision === "allow_session" || decision === "allow_always";
+			if (
+				!["allow", "deny", "allow_session", "allow_always"].includes(decision) ||
+				(saving && !granted) ||
+				(decision === "allow_always" && item.unsandboxed) ||
+				(rule && (rule.tool !== granted?.tool || rule.command !== granted?.command))
+			)
+				throw new RequestError("bad_request", "Invalid approval scope for this request.");
+			if (decision !== "deny" && item.file && approvalFileVersion(item.file.path) !== item.file.version)
+				throw new RequestError("conflict", "The target file changed. Deny this request and review a new one.");
+			// Only the winning answer can install a grant. Never trust a broader client-supplied rule.
 			const result = await signal(item, decision !== "deny");
-			// A new rule may cover other calls that are waiting in this session.
-			if (decision === "allow_session" || decision === "allow_always") await releaseAllowed(item.sessionId);
+			if (result !== "delivered" || !saving || !granted) return result;
+			const current = index[item.sessionId];
+			if (decision === "allow_always") settings.addRule(granted);
+			else if (current) await writeRecord(item.sessionId, { ...current, grants: [...(current.grants ?? []), granted] });
+			await releaseAllowed(item.sessionId);
 			return result;
 		},
 		close: async () => {
@@ -1243,25 +1306,4 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			await harness.close(context);
 		},
 	};
-}
-
-/**
- * What Plan Mode makes of a tool call: "plan-file" for a change to the plan itself (runs without asking), a reason
- * when the call would change something else, undefined when it only reads.
- */
-function planModeVerdict(
-	call: { name: string; arguments: unknown },
-	cwd: string,
-	planPath: string,
-): string | undefined {
-	const input = (call.arguments ?? {}) as { path?: unknown; command?: unknown };
-	if (call.name === "edit" || call.name === "write") {
-		if (typeof input.path === "string" && resolve(cwd, input.path) === planPath) return "plan-file";
-		return `Plan Mode is on: only the plan file (${planPath}) can be changed. Finish the plan and call exit_plan_mode.`;
-	}
-	if (call.name === "bash" || call.name === "powershell") {
-		if (typeof input.command === "string" && readOnlyCommand(input.command)) return undefined;
-		return "Plan Mode is on: only commands that read (ls, cat, grep, rg, find, git status/diff/log, …) can run, one simple command per part, without redirection or substitution.";
-	}
-	return undefined;
 }

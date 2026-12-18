@@ -3,6 +3,7 @@ import {
 	buildSegments,
 	categoryOf,
 	projectSegments,
+	reviewHistory,
 	summarizeCalls,
 	thoughtTitle,
 	turnCalls,
@@ -417,7 +418,7 @@ describe("buildSegments", () => {
 		expect(categoryOf(calls[0]!.display)).toBe("edit");
 	});
 
-	it("collects nested diffs in call order", () => {
+	it("collects nested changes without also counting the script wrapper", () => {
 		const tools: Tools = {
 			a: {
 				toolCallId: "a",
@@ -441,10 +442,117 @@ describe("buildSegments", () => {
 		};
 		const turn = turnFrom([assistant("a", [call("a", "codemode")])], tools);
 		expect(turnChanges(turn, tools)).toEqual([
-			{ path: "x", diff: "+b\n+a" },
+			{ path: "x", diff: "+b" },
 			{ path: "y", diff: "+y" },
 		]);
 		expect(turnCalls(turn).map((c) => c.toolCallId)).toEqual(["a/1"]);
+	});
+
+	it("keeps successful edit and write steps, only offering undo on edit-only files", () => {
+		const tools: Tools = {};
+		const calls = [
+			["edit", "a"],
+			["write", "b"],
+			["edit", "a"],
+			["edit", "/repo/b"],
+			["edit", "c"],
+			["bash", "d"],
+			["edit", "e"],
+		] as const;
+		for (const [i, [name, path]] of calls.entries()) {
+			tools[i] = {
+				toolCallId: String(i),
+				name,
+				args: {},
+				status: i === 6 ? "error" : "done",
+				diffs: [{ path, diff: `+${i}`, ...(i === 4 ? { undone: true } : { undoId: String(i) }) }],
+			};
+		}
+		const turn = turnFrom(
+			[
+				assistant(
+					"a",
+					calls.map(([name], i) => call(String(i), name)),
+				),
+			],
+			tools,
+		);
+		expect(turnChanges(turn, tools, undefined, "/repo")).toEqual([
+			{
+				path: "a",
+				diff: "+0\n+2",
+				editIds: ["0", "2"],
+				parts: [
+					{ path: "a", diff: "+0", undoId: "0" },
+					{ path: "a", diff: "+2", undoId: "2" },
+				],
+			},
+			{
+				path: "b",
+				diff: "+1\n+3",
+				parts: [
+					{ path: "b", diff: "+1" },
+					{ path: "/repo/b", diff: "+3", undoId: "3" },
+				],
+			},
+			{ path: "c", diff: "+4", undone: true },
+		]);
+	});
+
+	it("lists only reviewable finished turns with original numbering and preserves the ordered steps", () => {
+		const user = (id: string) => ({ kind: "user" as const, id, timestamp: 1, imageCount: 0, text: id });
+		const edit = (id: string, diff: string) => ({
+			toolCallId: id,
+			name: "edit",
+			args: {},
+			status: "done" as const,
+			diffs: [{ path: "retry.ts", diff, undoId: id }],
+		});
+		const tools: Tools = {
+			a: edit("a", "- 1 original\n+ 1 draft\n  2 context\n    ..."),
+			b: edit("b", "- 1 draft\n+ 1 final\n  2 context\n    ..."),
+			c: edit("c", "-1 final\n+1 changed"),
+		};
+		const items = [
+			user("one"),
+			assistant("first", [text("No changes")]),
+			user("two"),
+			assistant("second", [call("a", "edit"), call("b", "edit")]),
+			user("three"),
+			assistant("third", [call("c", "edit")]),
+		];
+		const history = reviewHistory({ items, tools, status: "running", cwd: "/repo" });
+		expect(history).toHaveLength(1);
+		expect(history[0]).toMatchObject({
+			key: "turn:second",
+			number: 2,
+			prompt: "two",
+			files: [
+				{
+					combined: true,
+					diff: "- 1 original\n+ 1 final\n  2 context\n    ...",
+					editIds: ["a", "b"],
+					parts: [{ undoId: "a" }, { undoId: "b" }],
+				},
+			],
+		});
+		expect(reviewHistory({ items, tools, status: "idle", cwd: "/repo" }).map((t) => t.number)).toEqual([3, 2]);
+	});
+
+	it.each([
+		["edit", "-1 unrelated\n+1 c"],
+		["edit", "-2 b\n+2 c"],
+		["edit", "-1 b\n+1 a"],
+		["write", "-1 b\n+1 c"],
+		["edit", "-1 b\n+1 c\n+2 d"],
+	])("keeps separate steps for ambiguous, reverted or mixed %s calls (%s)", (name, diff) => {
+		const tools: Tools = {
+			a: { toolCallId: "a", name: "edit", args: {}, status: "done", diffs: [{ path: "x", diff: "-1 a\n+1 b" }] },
+			b: { toolCallId: "b", name, args: {}, status: "done", diffs: [{ path: "x", diff }] },
+		};
+		const turn = turnFrom([assistant("first", [call("a", "edit"), call("b", name)])], tools);
+		expect(turnChanges(turn, tools)[0]?.combined).toBeUndefined();
+		expect(turnChanges(turn, tools)[0]?.parts).toHaveLength(2);
 	});
 
 	describe("net turn diff", () => {

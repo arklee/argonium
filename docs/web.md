@@ -29,6 +29,15 @@
 3. 同一设置区可切换是否让模型写说明，也可指定某个模型始终开启或关闭。它影响网关[下一次请求](sessions.md#工具说明怎样随请求生效)。用 `wc -l README.md` 试验，没写说明时仍能从命令得到标题。详情保留实际命令，便于核对。
 4. 流式输出时向上滚动或选中文字，阅读位置会停住。回到底部继续跟随。长回复和工具的测量方法见[第二阶段核验](sources.md#前端第二阶段)。
 
+## 审批、问答与计划审阅
+
+[待处理区](../packages/web/src/components/PendingInteractions.tsx)位于输入框上方。点标题收起或展开，多个请求用左右箭头切换。草稿和对话输入分开。切换会话或切换请求时，[问答和计划反馈草稿](../packages/web/src/stores/interaction-drafts.ts)留在当前页面内存里，刷新页面会丢失。已处理的请求不能再次提交。
+
+1. **审批。** 核对[文件路径与差异或命令与工作目录](../packages/web/src/components/InteractionCard.tsx)，选择「拒绝」或「允许一次」。展开「更多授权」可查看规则实际覆盖的调用，再决定是否在本会话允许。只有管理员可保存网关级规则。若只允许单次审批，卡片隐藏更多选项。
+2. **问答。** [ask](../packages/web/src/components/AskCard.tsx) 按题显示单选、多选或自由输入。选项题也能填写自己的答案和补充说明。点题号回看，全部答完才能提交。焦点在卡片内时可按数字选项、Enter 继续。在文本框用 ⌘/Ctrl + Enter 继续，普通 Enter 保留给输入。历史里的[已回答摘要](../packages/web/src/components/transcript/InteractionSummary.tsx)可展开核对各题和备注。
+3. **规划。** 输入区开启「规划模式」后，助手可调查和编写计划。提交的[计划卡片](../packages/web/src/components/PlanApprovalCard.tsx)先在对话里展示。点「审阅计划」在右栏读原文，点「展开审阅」扩大阅读区域，宽度足够时显示标题目录。窄屏可点「对话」返回。每个会话复用一个计划标签，和上一阶段的代码审阅分开。
+4. **决定。** 「提出修改」可填写意见并退回。对话和侧栏共享这份草稿。「开始实施」在当前会话继续。「新会话实施」直接启动，通知里的「打开」只负责切到新会话。已处理的标签保留提交时的文本和处理结果。点「打开文件」看磁盘上的文件，若版本已变，需退回修改后再审阅。[网关检查与沙箱范围](gateway.md#规划模式的边界)
+
 ## 窗口如何连上网关
 
 [Shell](../packages/web/src/App.tsx) 优先接收配对链接，再读[连接配置](../packages/web/src/lib/connection.ts)。未配置时显示连接页。有配置时，`useApp.connect` 创建 `WebSocketAgentClient`、`SessionMirror`、缓存管理和事件订阅。连接后刷新会话、项目、模型、用户等，按环境尝试打开上一次的会话。首次 owner 命名由 `AdminSetup` 提示，和 `Onboarding` 分开。
@@ -42,7 +51,7 @@
 1. **列表和正文分开更新。** [app store](../packages/web/src/stores/app.ts) 的 `sessions` 放摘要，`sessionStates` 放镜像发布的状态引用，`activeSessionId` 选中当前视图。[Sidebar](../packages/web/src/components/Sidebar.tsx) 能从摘要判断未打开会话是否等待输入。点开时使用 `attach` 或 `open`，新建时优先复用同一目标的空闲空会话。
 2. **镜像逐条，界面可以合并。** 对已有会话的运行中更新，`pendingStates` 按会话只保留最近一次，用动画帧或 100 毫秒计时器刷新。新建、移除和非运行状态走即时路径。[SessionMirror](../packages/shared/src/session-store.ts) 在此之前已经处理序号、补齐缺口并应用事件。
 3. **订阅到会话，显示到行。** `Shell` 订阅有没有活动会话，`ActiveChat` 订阅活动状态。[ChatView](../packages/web/src/components/ChatView.tsx) 组合顶栏、等待交互、输入框与侧栏。仅流式正文或工具变化时可以跳过外框更新，[SessionContent](../packages/web/src/components/conversation/SessionContent.tsx) 让正文和插槽独立取得最新会话。[users store](../packages/web/src/stores/users.ts) 的项目权限和子代理视图的 `session.readOnly` 是两个判断。
-4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。审批卡位于输入框上方的独立区域，未按草稿一律替换输入框。
+4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。[待处理区](#审批问答与计划审阅)与消息输入框可以同时使用。
 5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
 
 [状态视图](../packages/web/src/lib/session-order.ts)重用已过滤的项目和置顶列表。[会话摘要](../packages/gateway/src/sessions.ts)有待响应交互时优先归入「等你处理」。重试中或无运行但仍有待发输入时归入「等待中」。运行中仅有插话时仍算「运行中」。其余按停止、失败、完成和空闲区分。只有摘要、缺少可靠结束信息时显示空闲。后台命令另看进程条。
@@ -54,9 +63,9 @@
 - **正文。** 顺序追加时复用不变的轮次和行，工具更新可使相关轮次重算。回放替换历史时允许重建。[Markdown](../packages/web/src/components/Markdown.tsx) 保留 Streamdown 和安全链接处理。流式期间[按块切分](../packages/web/src/lib/transcript/stream-blocks.ts)保留以空行结束的稳定前缀，重新解析尾部。常见管线表格暂缓展示最后一行的残片，未闭合代码块先用纯文本，结束后完整解析。单个超长段落仍会产生解析成本。
 - **工具。** [网关投影](../packages/gateway/src/project.ts)提供工具语义与状态。[ProcessGroup](../packages/web/src/components/transcript/ProcessGroup.tsx) 展示连续调用的摘要与失败入口。[ToolCallCard](../packages/web/src/components/ToolCallCard.tsx) 展示单个操作和证据。[标题规则](../packages/web/src/lib/transcript/tool-title.ts)优先采用有效用途说明，审批时使用实际动作。脚本有子调用时按子调用计数，脚本自己的结果和错误仍可查。文件按路径去重，调用另计。内联媒体、子代理等仍可独立展示。
 
-- [进程条](../packages/web/src/components/ProcessBar.tsx)显示仍运行的后台命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)可以展示工具层的差异。当前网关投影没有生成完整的 `turnDiffs`，也未提供草稿中的整轮撤销操作。命令间接改写的文件要另查 Git 或磁盘。
+- [进程条](../packages/web/src/components/ProcessBar.tsx)显示仍运行的后台命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)汇总成功的 `edit` 与 `write`。点文件跳到右栏差异，可[展开审阅](../packages/web/src/components/TurnReview.tsx)、逐行评论或切到工作区 Git 更改。仅 `edit` 支持有条件的撤销。[使用方式与限制](review-mode.md)
 
-[文件导航](../packages/web/src/gui/adapters/file-navigation.ts)由用户点击或快捷键触发。普通文件按目标复用标签，差异按轮次复用。链接经过[分类与解码检查](../packages/web/src/lib/file-links.ts)，文件仍由网关解析读取。工具事件、后台通知、内容刷新和审批卡不触发开关、替换标签或自动聚焦。`session_requested` 仅提示，点击后才切会话。切换会话会使之前的[工作区操作句柄](../packages/web/src/gui/adapters/workspace-command.ts)失效。
+[文件导航](../packages/web/src/gui/adapters/file-navigation.ts)由用户点击或快捷键触发。普通文件按目标复用标签，轮次差异和 Git 工作区共用一个审阅标签，可在[工具栏](../packages/web/src/components/ReviewToolbar.tsx)切换范围。链接经过[分类与解码检查](../packages/web/src/lib/file-links.ts)，文件仍由网关解析读取。工具事件、后台通知、内容刷新和审批卡不触发开关、替换标签或自动聚焦。`session_requested` 仅提示，点击后才切会话。切换会话会使之前的[工作区操作句柄](../packages/web/src/gui/adapters/workspace-command.ts)失效。
 
 ## 界面从哪里装配
 

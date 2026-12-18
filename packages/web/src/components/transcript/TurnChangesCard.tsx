@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { DiffCounts, diffStats } from "@/components/DiffView";
 import { FileIcon } from "@/components/FileIcon";
 import { FilePathMenuItems, OpenFileButton } from "@/components/FileLink";
+import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -13,15 +14,17 @@ import {
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
-import { resolveFileLinkPaths } from "@/lib/file-links";
+import { resolveFilePaths, toolFileTarget } from "@/lib/file-links";
+import type { TurnChange } from "@/lib/transcript/build";
 import { useItemOpen } from "@/lib/transcript/disclosure";
 import { cn } from "@/lib/utils";
+import { UndoEdits } from "./UndoEdits";
 
 export const COLLAPSED_FILE_LIMIT = 3;
 export const AUTO_EXPAND_MAX = 4;
 
 export function splitDisplayPath(path: string, cwd?: string): { dir: string; sep: string; name: string; full: string } {
-	const { relativePath } = resolveFileLinkPaths(path, cwd);
+	const { relativePath } = resolveFilePaths(path, cwd);
 	const slash = Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"));
 	if (slash < 0) return { dir: "", sep: "", name: relativePath, full: relativePath };
 	return {
@@ -49,12 +52,14 @@ export function visibleTurnChanges<T>(
 
 /** Inline summary card listing files changed in a finished turn, with progressive disclosure for long lists. */
 export function TurnChangesCard({
+	sessionId,
 	turnId,
 	changes,
 	cwd,
 }: {
+	sessionId?: string;
 	turnId: string;
-	changes: readonly FileDiff[];
+	changes: readonly TurnChange[];
 	cwd?: string;
 }) {
 	const { t } = useTranslation();
@@ -77,36 +82,43 @@ export function TurnChangesCard({
 
 	const { visible, hiddenCount, collapsible } = visibleTurnChanges(entries, expanded);
 	const title = t("chat.editedFiles", { count: entries.length });
+	const edits = changes.filter((change) => change.editIds?.length);
+	const openChanges = () => files?.open({ turnId, changes, relativeTo: cwd });
 
 	const openDiff = (change: FileDiff) => {
 		files?.open({ turnId, changes, path: change.path, relativeTo: cwd });
 	};
 	const openFile = (change: FileDiff) => {
-		files?.open({ target: change.path, relativeTo: cwd, diffs: [change], view: "file" });
+		files?.open({ ...toolFileTarget(change.path, cwd), relativeTo: cwd, diffs: [change], view: "file" });
 	};
 
 	return (
 		<section
 			aria-label={title}
 			data-turn-changes
-			className="mt-2 overflow-hidden rounded-lg border border-border/70 bg-card/70"
+			className="mt-3 overflow-hidden rounded-xl border border-border/75 bg-card"
 		>
-			<button
-				type="button"
-				disabled={!files}
-				onClick={() => files?.open({ turnId, changes, relativeTo: cwd })}
-				title={t("sidePanel.turnChanges")}
-				className="flex w-full items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-left hover:bg-muted/60"
-			>
-				<FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
-				<span className="min-w-0 truncate text-xs font-medium text-foreground">{title}</span>
-				<DiffCounts added={total.added} removed={total.removed} />
-			</button>
+			<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 bg-muted/35 px-3 py-2">
+				<button
+					type="button"
+					disabled={!files}
+					onClick={openChanges}
+					title={t("sidePanel.turnChanges")}
+					className="flex flex-1 items-center gap-2 text-left"
+				>
+					<FileDiffIcon className="size-4 shrink-0 text-muted-foreground" />
+					<span className="flex flex-wrap items-center gap-x-2 text-sm font-medium whitespace-nowrap">
+						{title}
+						<DiffCounts added={total.added} removed={total.removed} />
+					</span>
+				</button>
+				{sessionId && cwd && edits.length > 0 && <UndoEdits sessionId={sessionId} cwd={cwd} edits={edits} />}
+				<Button type="button" size="sm" variant="outline" disabled={!files} onClick={openChanges}>
+					{t("chat.viewFileChanges")}
+				</Button>
+			</div>
 			<ul
-				className={cn(
-					"divide-y divide-border/40",
-					collapsible && expanded && "argon-scroll-fade max-h-[min(320px,45vh)] overflow-y-auto",
-				)}
+				className={cn("py-1", collapsible && expanded && "argon-scroll-fade max-h-[min(320px,45vh)] overflow-y-auto")}
 			>
 				{visible.map(({ change, stats, display }) => (
 					<ContextMenu key={change.path}>
@@ -120,22 +132,20 @@ export function TurnChangesCard({
 									className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left disabled:cursor-default"
 								>
 									<FileIcon name={display.name} className="size-3.5 shrink-0" />
-									<span className="flex min-w-0 flex-1 items-baseline overflow-hidden text-[0.9em]">
-										{display.sep && (
-											<>
-												{display.dir && <span className="min-w-0 truncate text-muted-foreground">{display.dir}</span>}
-												<span className="shrink-0 text-muted-foreground">{display.sep}</span>
-											</>
-										)}
+									<span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden text-sm">
 										<span className="max-w-full shrink-0 truncate font-medium text-foreground">{display.name}</span>
+										{display.dir && (
+											<span className="min-w-0 truncate text-xs text-muted-foreground">{display.dir}</span>
+										)}
 									</span>
+									{change.undone && <span className="text-xs text-muted-foreground">{t("chat.undone")}</span>}
 									<DiffCounts added={stats.added} removed={stats.removed} />
 								</button>
 								<OpenFileButton
-									target={change.path}
+									{...toolFileTarget(change.path, cwd)}
 									relativeTo={cwd}
 									diffs={[change]}
-									className="mr-1.5 opacity-0 group-hover/change:opacity-100 focus-visible:opacity-100"
+									className="mr-1.5 opacity-0 group-hover/change:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
 								/>
 							</li>
 						</ContextMenuTrigger>

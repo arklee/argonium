@@ -14,7 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { useComposer } from "@/lib/composer-insert";
-import { fileLinkIconName, resolveFileLinkPaths } from "@/lib/file-links";
+import { fileLinkIconName, resolveFileLinkPaths, resolveFilePaths } from "@/lib/file-links";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useDesktop } from "@/stores/desktop";
@@ -52,6 +52,7 @@ export function FileLink({
 /** Icon button next to a tool call or changed file that opens it in the file panel. */
 export function OpenFileButton({
 	target,
+	literal,
 	relativeTo,
 	diffs,
 	className,
@@ -59,6 +60,7 @@ export function OpenFileButton({
 }: {
 	target: string;
 	relativeTo?: string;
+	literal?: boolean;
 	diffs?: FileDiff[];
 	className?: string;
 	onOpen?: () => void;
@@ -74,7 +76,7 @@ export function OpenFileButton({
 			title={t("files.open")}
 			onClick={(e) => {
 				e.stopPropagation();
-				if (files.open({ target, relativeTo, diffs })) onOpen?.();
+				if (files.open({ target, relativeTo, diffs, literal })) onOpen?.();
 			}}
 			className={cn("shrink-0 text-muted-foreground", className)}
 		>
@@ -92,7 +94,9 @@ export function FilePathMenuItems({ target, cwd, markdown }: { target: string; c
 	const isLocalDesktop = useDesktop((s) => s.available && (!s.connections.length || s.activeId === "local"));
 	const openLocalPath = useDesktop((s) => s.openLocalPath);
 	const revealLocalPath = useDesktop((s) => s.revealLocalPath);
-	const { absolutePath, relativePath, fileName } = resolveFileLinkPaths(target, cwd, markdown);
+	const { absolutePath, relativePath, fileName } = markdown
+		? resolveFileLinkPaths(target, cwd, true)
+		: resolveFilePaths(target, cwd);
 	const composer = useComposer();
 
 	const copy = (text: string) =>

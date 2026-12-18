@@ -1,13 +1,15 @@
 import type { AssistantBlock, Interaction, InteractionResponse } from "@argonium/shared";
-import { ExternalLink, ShieldQuestion } from "lucide-react";
+import { ChevronDown, ExternalLink, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
+import { DiffStat } from "@/components/DiffView";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { agentColor, agentColorText } from "@/lib/agent-color";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useRemoteEnvironmentName } from "@/stores/desktop";
+import { useIsAdmin } from "@/stores/users";
 import { displayFor, rendererFor, type ToolView } from "@/tools";
 import { AskCard } from "./AskCard";
 import { PlanApprovalCard } from "./PlanApprovalCard";
@@ -39,10 +41,12 @@ export function InteractionCard({
 
 	const secondsLeft = useCountdown(interaction);
 	const frame = (title: string, body: ReactNode, actions: ReactNode) => (
-		<div className="rounded-xl border bg-card p-3 shadow-sm">
-			<div className="mb-2 flex items-center gap-2 text-sm font-medium">
-				<ShieldQuestion className="size-4 text-amber-600 dark:text-amber-400" />
-				<span className="min-w-0 flex-1 whitespace-pre-wrap">{title}</span>
+		<div className="p-3 @min-[28rem]/request:px-4">
+			<div className="mb-2.5 flex items-start gap-2 text-sm font-semibold">
+				{interaction.kind === "tool_approval" && (interaction.unsandboxed || interaction.requestedMode) && (
+					<ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+				)}
+				<span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{title}</span>
 				{interaction.subagent && (
 					<span
 						className={cn(
@@ -62,58 +66,19 @@ export function InteractionCard({
 				)}
 			</div>
 			{body}
-			<div className="mt-3 flex items-start justify-end gap-2">{actions}</div>
+			<div className="mt-3 flex flex-wrap items-start justify-end gap-2">{actions}</div>
 		</div>
-	);
-
-	const approvalActions = ({
-		toolName,
-		suggestedRule: rule,
-		sessionGrantLabel,
-		onceOnly,
-		unsandboxed,
-	}: Extract<Interaction, { kind: "tool_approval" }>) => (
-		<>
-			<Button variant="ghost" size="sm" onClick={() => onRespond({ decision: "deny" })}>
-				{t("approval.deny")}
-			</Button>
-			<div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-				{!onceOnly && !unsandboxed && rule && (
-					<Button
-						variant="ghost"
-						size="sm"
-						title={t("approval.ruleDescription")}
-						onClick={() => onRespond({ decision: "allow_always", rule })}
-					>
-						<Trans
-							t={t}
-							i18nKey="approval.alwaysAllow"
-							shouldUnescape
-							tOptions={{ interpolation: { escapeValue: true } }}
-							values={{ rule: rule.command ?? rule.tool }}
-							components={{ rule: <code className="font-mono text-xs" /> }}
-						/>
-					</Button>
-				)}
-				{!onceOnly && (
-					<Button variant="outline" size="sm" onClick={() => onRespond({ decision: "allow_session" })}>
-						{sessionGrantLabel ?? t("approval.allowSession", { tool: toolName })}
-					</Button>
-				)}
-				<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
-					{t("approval.allow")}
-				</Button>
-			</div>
-		</>
 	);
 
 	switch (interaction.kind) {
 		case "ask":
-			return <AskCard interaction={interaction} onRespond={onRespond} />;
+			return <AskCard sessionId={sessionId} interaction={interaction} onRespond={onRespond} />;
 		case "tui":
 			return <TuiCard sessionId={sessionId} interaction={interaction} />;
 		case "plan_approval":
-			return <PlanApprovalCard interaction={interaction} cwd={sessionCwd} onRespond={onRespond} />;
+			return (
+				<PlanApprovalCard sessionId={sessionId} interaction={interaction} cwd={sessionCwd} onRespond={onRespond} />
+			);
 		case "tool_approval": {
 			const view: ToolView = {
 				toolCallId: interaction.toolCallId,
@@ -126,33 +91,52 @@ export function InteractionCard({
 			};
 			const renderer = rendererFor(view);
 			const summary = renderer.summary?.(view) ?? view.display.summary ?? "";
-			// The path belongs in the question for file changes; other previews show the call themselves.
+			const file =
+				view.display.kind === "file_change" && view.display.files.length === 1
+					? view.display.files[0]?.path
+					: undefined;
 			const title = interaction.unsandboxed
 				? t("approval.unsandboxedQuestion", { tool: interaction.toolName })
 				: interaction.requestedMode
 					? t("approval.escalatedQuestion", { tool: interaction.toolName, mode: interaction.requestedMode })
 					: view.display.title === "send_input"
 						? t("approval.stdinQuestion")
-						: view.display.kind === "file_change" && summary
-							? t("approval.questionWithSummary", { tool: interaction.toolName, summary })
-							: t("approval.question", { tool: interaction.toolName });
+						: file && (view.display.title === "edit" || view.display.title === "write")
+							? t(view.display.title === "edit" ? "approval.editFile" : "approval.writeFile", { path: file })
+							: view.display.kind === "file_change" && (file || summary)
+								? t("approval.questionWithSummary", { tool: interaction.toolName, summary: file || summary })
+								: t("approval.question", { tool: interaction.toolName });
 			const Preview = renderer.Preview;
-			const workdir = (interaction.args as { workdir?: unknown } | null)?.workdir;
+			const workdir =
+				(interaction.args as { workdir?: unknown } | null)?.workdir ??
+				(view.display.kind === "shell" ? (view.display.cwd ?? sessionCwd) : undefined);
 			return frame(
 				title,
 				<>
 					{interaction.unsandboxed && (
-						<p className="mb-2 text-sm text-muted-foreground">{t("approval.unsandboxedDescription")}</p>
+						<p className="mb-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+							{t("approval.unsandboxedDescription")}
+						</p>
 					)}
 					{typeof workdir === "string" && workdir && (
-						<p className="mb-2 text-sm break-all">{t("approval.workdir", { path: workdir })}</p>
+						<p className="mb-2 font-mono text-xs text-muted-foreground break-all">
+							{t("approval.workdir", { path: workdir })}
+						</p>
 					)}
 					{interaction.justification && (
-						<p className="mb-2 text-sm text-muted-foreground">
+						<p className="mb-2 text-sm text-muted-foreground break-words">
 							{t("approval.justification", { reason: interaction.justification })}
 						</p>
 					)}
-					<div className="argon-detail max-h-80 overflow-auto rounded-md bg-muted p-2">
+					{interaction.diffs?.length ? (
+						<div className="mb-1.5 flex justify-between text-xs text-muted-foreground">
+							<span>
+								{t("approval.preview")} · {interaction.toolName}
+							</span>
+							<DiffStat diffs={interaction.diffs} />
+						</div>
+					) : null}
+					<div className="argon-detail max-h-[min(25dvh,17rem)] overflow-auto rounded-lg border border-border/70 bg-background/75 p-2.5">
 						{Preview ? (
 							<Preview view={view} diffs={interaction.diffs} />
 						) : (
@@ -162,7 +146,7 @@ export function InteractionCard({
 						)}
 					</div>
 				</>,
-				approvalActions(interaction),
+				<ApprovalActions interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "network_access": {
@@ -173,34 +157,7 @@ export function InteractionCard({
 			return frame(
 				t("approval.networkQuestion", { host }),
 				<p className="text-sm text-muted-foreground">{t("approval.networkDescription")}</p>,
-				<>
-					<Button variant="ghost" size="sm" onClick={() => onRespond({ decision: "deny" })}>
-						{t("approval.deny")}
-					</Button>
-					<div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
-						<Button
-							variant="ghost"
-							size="sm"
-							title={t("approval.hostRuleDescription")}
-							onClick={() => onRespond({ decision: "allow_always" })}
-						>
-							<Trans
-								t={t}
-								i18nKey="approval.alwaysAllow"
-								shouldUnescape
-								tOptions={{ interpolation: { escapeValue: true } }}
-								values={{ rule: interaction.host }}
-								components={{ rule: <code className="font-mono text-xs" /> }}
-							/>
-						</Button>
-						<Button variant="outline" size="sm" onClick={() => onRespond({ decision: "allow_session" })}>
-							{t("approval.allowHostSession")}
-						</Button>
-						<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
-							{t("approval.allow")}
-						</Button>
-					</div>
-				</>,
+				<ApprovalActions interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "confirm":
@@ -300,4 +257,76 @@ function useCountdown(interaction: Interaction): number | undefined {
 	}, [duration]);
 	if (duration === undefined) return undefined;
 	return Math.max(0, Math.ceil((duration - (now - shownAt)) / 1000));
+}
+
+function ApprovalActions({
+	interaction,
+	onRespond,
+}: {
+	interaction: Extract<Interaction, { kind: "tool_approval" | "network_access" }>;
+	onRespond: (response: InteractionResponse) => void;
+}) {
+	const { t } = useTranslation();
+	const admin = useIsAdmin();
+	const [more, setMore] = useState(false);
+	const tool = interaction.kind === "tool_approval" ? interaction : undefined;
+	const rule = tool?.suggestedRule;
+	const scope =
+		interaction.kind === "network_access"
+			? interaction.host
+			: rule?.command
+				? t("approval.commandScope", { prefix: rule.command })
+				: rule
+					? t("approval.toolScope", { tool: rule.tool })
+					: (tool?.sessionGrantLabel ?? t("approval.allowSession", { tool: interaction.toolName }));
+	const permanent =
+		admin && (interaction.kind === "network_access" || (!!rule && !tool?.unsandboxed && !tool?.requestedMode));
+	return (
+		<div className="w-full min-w-0 space-y-2">
+			<div className="flex flex-wrap items-center gap-1.5">
+				<Button variant="ghost" size="sm" onClick={() => onRespond({ decision: "deny" })}>
+					{t("approval.deny")}
+				</Button>
+				<div className="flex-1" />
+				{!tool?.onceOnly && (
+					<Button variant="outline" size="sm" aria-expanded={more} onClick={() => setMore(!more)}>
+						{t("approval.more")}
+						<ChevronDown className={cn("size-3.5", more && "rotate-180")} />
+					</Button>
+				)}
+				<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
+					{t("approval.once")}
+				</Button>
+			</div>
+			{!tool?.onceOnly && (
+				<div hidden={!more} className="space-y-2 rounded-lg border bg-muted/30 p-2.5">
+					<div className="flex items-start gap-1.5 text-xs leading-5">
+						<ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+						<span className="min-w-0 break-words" title={tool?.sessionGrantLabel}>
+							{scope}
+						</span>
+					</div>
+					<div className="flex flex-wrap justify-end gap-2">
+						<Button size="sm" variant="outline" onClick={() => onRespond({ decision: "allow_session" })}>
+							{t("approval.session")}
+						</Button>
+						{permanent && (
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => onRespond({ decision: "allow_always", ...(rule ? { rule } : {}) })}
+							>
+								{t("approval.permanent")}
+							</Button>
+						)}
+					</div>
+					{permanent && (
+						<p className="text-xs leading-5 text-muted-foreground">
+							{t(tool ? "approval.ruleDescription" : "approval.hostRuleDescription")}
+						</p>
+					)}
+				</div>
+			)}
+		</div>
+	);
 }

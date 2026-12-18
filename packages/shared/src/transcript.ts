@@ -8,6 +8,10 @@ export interface FileDiff {
 	/** Path as named by the tool, matching display.files[].path; source path for a move. */
 	path: string;
 	diff: string;
+	/** Only a successful edit with a gateway-held, verifiable original may carry this handle. */
+	undoId?: string;
+	/** The original diff stays visible after undo. */
+	undone?: boolean;
 }
 
 /** Net change of one file over a turn. */
@@ -231,7 +235,13 @@ export interface BackgroundProcess {
 	startedAt: number;
 }
 
+export type InteractionResult =
+	| { kind: "ask"; questions: { title: string; answer: string; notes?: string }[]; cancelled: boolean }
+	| { kind: "plan"; decision: "implement" | "implement_fresh" | "revise"; feedback?: string };
+
 export interface ToolCallState {
+	/** Structured human response for the transcript, independent of the model-facing text. */
+	interactionResult?: InteractionResult;
 	process?: ExecProcess;
 	toolCallId: string;
 	name: string;

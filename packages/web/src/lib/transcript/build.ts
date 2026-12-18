@@ -1,5 +1,7 @@
-import type { FileDiff, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
+import type { FileDiff, SessionState, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
+import { resolveFilePaths } from "@/lib/file-links";
 import { childToolsOf, displayFor } from "@/tools/registry";
+import { combineReplacements } from "./review";
 import type {
 	AssistantItem,
 	BuildOptions,
@@ -582,25 +584,65 @@ export function turnDiffFor(
 	return diff;
 }
 
-/**
- * Files changed in a turn. With the backend's net diff, one diff per file from before the turn to after it;
- * otherwise (or for a file it could not diff) the calls' own diffs joined per path.
- */
-export function turnChanges(turn: Turn, tools: Tools, net?: TurnDiff): FileDiff[] {
-	const byPath = new Map<string, string[]>();
+export interface TurnChange extends FileDiff {
+	/** All contributing calls must be undoable edits. Never undo just part of a mixed file. */
+	editIds?: string[];
+	parts?: FileDiff[];
+	combined?: boolean;
+}
+
+/** One row per file. Keep individual edits separate for comments on repeated line numbers. */
+export function turnChanges(turn: Turn, tools: Tools, net?: TurnDiff, cwd?: string): TurnChange[] {
+	const byPath = new Map<string, FileDiff[]>();
+	const written = new Set<string>();
 	for (const id of turnToolIds(turn, tools)) {
 		const tool = tools[id];
-		if (tool?.status !== "done") continue;
+		if (tool?.status !== "done" || (tool.name !== "edit" && tool.name !== "write")) continue;
 		for (const diff of tool.diffs ?? []) {
-			const list = byPath.get(diff.path);
-			if (list) list.push(diff.diff);
-			else byPath.set(diff.path, [diff.diff]);
+			const key = net ? diff.path : resolveFilePaths(diff.path, cwd).absolutePath;
+			if (tool.name === "write") written.add(key);
+			const list = byPath.get(key) ?? [];
+			list.push(tool.name === "edit" ? diff : { path: diff.path, diff: diff.diff });
+			byPath.set(key, list);
 		}
 	}
 	if (net)
 		return net.files.flatMap((file) => {
-			const diff = file.diff ?? byPath.get(file.path)?.join("\n");
+			const diff =
+				file.diff ??
+				byPath
+					.get(file.path)
+					?.map((d) => d.diff)
+					.join("\n");
 			return diff ? [{ path: file.path, diff }] : [];
 		});
-	return [...byPath].map(([path, diffs]) => ({ path, diff: diffs.join("\n") }));
+	return [...byPath].map(([key, diffs]) => {
+		const combined = written.has(key) ? undefined : combineReplacements(diffs);
+		return {
+			path: diffs[0]!.path,
+			diff: combined ?? diffs.map((d) => d.diff).join("\n"),
+			...(combined ? { combined: true } : {}),
+			...(diffs.every((d) => d.undoId) ? { editIds: diffs.map((d) => d.undoId!) } : {}),
+			...(diffs.every((d) => d.undone) ? { undone: true } : {}),
+			...(diffs.length > 1 ? { parts: diffs } : {}),
+		};
+	});
+}
+
+/** Reuse the transcript's turn boundaries, including completed tool calls before a stop or failure. */
+export function reviewHistory(session: Pick<SessionState, "items" | "tools" | "turnDiffs" | "cwd" | "status">) {
+	let number = 0;
+	const { items, tools, turnDiffs, cwd, status } = session;
+	return buildSegments(items, tools, { running: status === "running", isPinned: () => false })
+		.flatMap((segment) => {
+			if (segment.type !== "turn") return [];
+			number++;
+			const { turn } = segment;
+			if (turn.status === "running") return [];
+			const files = turnChanges(turn, tools, turnDiffFor(turn, tools, turnDiffs), cwd);
+			return files.length
+				? [{ key: `turn:${turn.id}`, number, prompt: turn.user?.text.trim().split("\n")[0]?.slice(0, 100), files }]
+				: [];
+		})
+		.reverse();
 }

@@ -4,7 +4,7 @@
  */
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type {
 	GlobalEvent,
 	MethodName,
@@ -40,6 +40,7 @@ export const CAPABILITIES: string[] = [
 	"providers.instances",
 	"onboarding",
 	"sessions.continue",
+	"sessions.undoEdits",
 	"sessions.sendPending",
 	"system.notifications",
 	"interaction.ask",
@@ -216,6 +217,12 @@ export function createHandler(options: {
 		"sessions.abort": async ({ sessionId }) => {
 			await registry.abort(sessionId);
 			return empty;
+		},
+		"sessions.undoEdits": async ({ sessionId, editIds }) => {
+			const result = (await registry.open(sessionId)).undoEdits(editIds);
+			if (result.restored.length)
+				broadcast({ type: "fs_changed", directories: [...new Set(result.restored.map((path) => dirname(path)))] });
+			return result;
 		},
 		"subagents.steer": async ({ sessionId, target, text, clientMessageId }) => ({
 			disposition: await registry.steerSubagent(sessionId, target, text, clientMessageId),

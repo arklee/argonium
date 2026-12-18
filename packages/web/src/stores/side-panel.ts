@@ -1,4 +1,4 @@
-import type { FileDiff } from "@argonium/shared";
+import type { Interaction } from "@argonium/shared";
 import { create } from "zustand";
 import {
 	currentPage,
@@ -8,9 +8,18 @@ import {
 	pushPage,
 	withoutSession,
 } from "@/gui/runtime/navigation";
+import type { TurnChange } from "@/lib/transcript/build";
 import { useSlots } from "@/slots/registry";
 import type { TerminalLaunch } from "@/stores/terminal-workspace";
 import { useFileWorkspace } from "./file-workspace";
+
+let reviewId = 0;
+
+export interface ReviewFocus {
+	id: string;
+	step?: number;
+	index: number;
+}
 
 /** A slot is a factory. Several independently selected tabs can use the same factory. */
 export interface WorkspaceTab {
@@ -18,7 +27,10 @@ export interface WorkspaceTab {
 	slot: string;
 	fileKey?: string;
 	terminal?: TerminalLaunch;
-	changes?: { files: readonly FileDiff[]; path?: string; cwd: string };
+	/** One tab per session, shared by turn diffs and the Git view until closed. */
+	review?: { id: number };
+	plan?: { sessionId: string; interaction: Extract<Interaction, { kind: "plan_approval" }> };
+	changes?: { files: readonly TurnChange[]; path?: string; cwd: string; focus?: ReviewFocus };
 }
 
 export type SidePanelTabId = "files" | "git" | "terminal" | "tree" | (string & {});
@@ -168,17 +180,25 @@ export const useSidePanel = create<SidePanelState>((set, get) => {
 		},
 		selectTab(page) {
 			const { tabs, detached } = get();
-			const index = tabs.findIndex((entry) => entry.key === page.key);
+			const reviewing = !!page.changes || page.slot === "git";
+			const index = tabs.findIndex((entry) =>
+				reviewing ? !!entry.review : page.plan ? !!entry.plan : entry.key === page.key,
+			);
+			const previous = tabs[index];
+			let next = previous ?? page;
+			if (page.plan) next = page;
+			if (reviewing && page !== previous && (page.changes || previous?.key !== page.key)) {
+				next = { ...page, review: previous?.review ?? { id: ++reviewId } };
+			}
 			set({
 				open: true,
 				tab: page.slot,
 				selected: page.key,
-				tabs:
-					index < 0
-						? [...tabs, page]
-						: page.changes && page !== tabs[index]
-							? tabs.map((entry, i) => (i === index ? page : entry))
-							: tabs,
+				tabs: !previous
+					? [...tabs, next]
+					: next === previous
+						? tabs
+						: tabs.map((entry, i) => (i === index ? next : entry)),
 				detached: detached.filter((entry) => entry.key !== page.key),
 			});
 		},

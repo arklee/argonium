@@ -108,6 +108,7 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 				imageCount: after.imageCount ?? 0,
 				...(after.durationMs === undefined ? {} : { durationMs: after.durationMs }),
 				...(after.diffs ? { diffs: after.diffs } : {}),
+				...(after.interactionResult && { interactionResult: after.interactionResult }),
 			});
 		}
 		// "pending" calls come into being with their assistant item.

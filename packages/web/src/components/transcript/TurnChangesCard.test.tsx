@@ -128,11 +128,23 @@ describe("TurnChangesCard", () => {
 			<TurnChangesCard turnId="t1" changes={[makeDiff("/repo/src/App.tsx", 3, 1)]} cwd="/repo" />,
 		);
 		expect(html).toContain("Edited 1 file");
+		expect(html).toContain("View changes");
+		expect(html).not.toContain(">Undo<");
 		expect(html).toContain(">src<");
 		expect(html).toContain(">App.tsx<");
 		expect(html).toContain("+3");
 		expect(html).toContain("-1");
 		expect(html).not.toContain("aria-expanded=");
+	});
+
+	it("keeps the historical counts and filename after an edit was undone", () => {
+		const html = renderToStaticMarkup(
+			<TurnChangesCard sessionId="s" turnId="t" cwd="/repo" changes={[{ ...makeDiff("src/a#1.ts"), undone: true }]} />,
+		);
+		expect(html).toContain(">a#1.ts<");
+		expect(html).toContain("Undone");
+		expect(html).toContain("+2");
+		expect(html).not.toContain(">Undo<");
 	});
 
 	it("renders all 4 files without an expand toggle", () => {

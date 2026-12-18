@@ -1,5 +1,5 @@
 import type { BranchPoint, SessionState, TranscriptItem } from "@argonium/shared";
-import { ArrowDown, CircleAlert } from "lucide-react";
+import { ArrowDown, CircleAlert, Compass, MessageCircleQuestion } from "lucide-react";
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
@@ -8,6 +8,7 @@ import { Markdown } from "@/components/Markdown";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { SubagentNoticeLine } from "@/components/subagents/SubagentNotice";
 import { isPinnedCall, ToolCallCard } from "@/components/ToolCallCard";
+import { InteractionSummary } from "@/components/transcript/InteractionSummary";
 import { Notice } from "@/components/transcript/Notice";
 import { ProcessGroup, sameTools } from "@/components/transcript/ProcessGroup";
 import { StatusLine } from "@/components/transcript/StatusLine";
@@ -34,16 +35,39 @@ import { useApp } from "@/stores/app";
 import { childToolsOf } from "@/tools/registry";
 
 const emptyTools: Tools = {};
-const isPinned = (call: CallRef) => isPinnedCall(call);
+const isPinned = (call: CallRef) => call.name === "ask" || call.name === "exit_plan_mode" || isPinnedCall(call);
 
 const PinnedRow = memo(
-	function PinnedRow({ call, tools, pending }: { call: CallRef; tools: Tools; pending: ReadonlySet<string> }) {
+	function PinnedRow({
+		call,
+		tools,
+		pending,
+		waiting,
+	}: {
+		call: CallRef;
+		tools: Tools;
+		pending: ReadonlySet<string>;
+		waiting?: "ask" | "plan_approval";
+	}) {
+		const { t } = useTranslation();
+		const result = tools[call.toolCallId]?.interactionResult;
+		if (result) return <InteractionSummary result={result} />;
+		if (waiting) {
+			const Icon = waiting === "ask" ? MessageCircleQuestion : Compass;
+			return (
+				<div className="flex items-center gap-2 text-[13px] text-muted-foreground">
+					<Icon className="size-4 text-primary" />
+					{t(waiting === "ask" ? "ask.title" : "planMode.waiting")}
+				</div>
+			);
+		}
 		return (
 			<ToolCallCard call={call} tool={tools[call.toolCallId]} pinned awaitingApproval={pending.has(call.toolCallId)} />
 		);
 	},
 	(prev, next) =>
 		prev.pending === next.pending &&
+		prev.waiting === next.waiting &&
 		prev.call.args === next.call.args &&
 		prev.call.argsText === next.call.argsText &&
 		sameTools(prev.tools, next.tools),
@@ -156,6 +180,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 		() => new Set(session?.pendingInteractions.flatMap((i) => (i.kind === "tool_approval" ? [i.toolCallId] : []))),
 		[session?.pendingInteractions],
 	);
+	const waiting = !!session?.pendingInteractions.length;
 	// Manual compaction runs while idle, so it gets the status line too.
 	const idle = !active && !compacting;
 	// For drawing only: a run that ends and is continued right away (an extension resuming it) stays one run
@@ -175,14 +200,14 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 		() =>
 			liveStatus(
 				{
-					status: running ? "running" : "idle",
+					status: running && !waiting ? "running" : "idle",
 					compacting,
 					retry: session?.retry,
 					workingMessage: session?.workingMessage,
 				},
 				sendingNow,
 			),
-		[running, compacting, session?.retry, session?.workingMessage, sendingNow],
+		[running, waiting, compacting, session?.retry, session?.workingMessage, sendingNow],
 	);
 	// The timer counts the stretch that runs: from the user message, or from the subagent results that resumed
 	// the turn (decisions D55).
@@ -278,12 +303,24 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				);
 			case "turnNotice":
 				return row.item.subagent ? <SubagentNoticeLine info={row.item.subagent} /> : <Notice item={row.item} />;
-			case "pinned":
-				return <PinnedRow call={row.call} tools={toolsFor([row.call.toolCallId])} pending={pendingApprovals} />;
+			case "pinned": {
+				const request = session?.pendingInteractions.find(
+					(i) => (i.kind === "ask" || i.kind === "plan_approval") && i.toolCallId === row.call.toolCallId,
+				);
+				return (
+					<PinnedRow
+						call={row.call}
+						tools={toolsFor([row.call.toolCallId])}
+						pending={pendingApprovals}
+						waiting={request?.kind === "ask" || request?.kind === "plan_approval" ? request.kind : undefined}
+					/>
+				);
+			}
 			case "footer": {
 				const last = row.key === lastFooterKey && row.last;
 				return (
 					<TurnFooter
+						sessionId={sessionId}
 						turn={row.turn}
 						tools={turnTools(row.turn)}
 						turnDiff={turnDiffFor(row.turn, sessionTools, session?.turnDiffs)}
@@ -387,7 +424,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				aria-hidden={!showScrollToBottom}
 				onClick={scrollToBottom}
 				className={cn(
-					"absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded-full border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-all duration-150 hover:bg-muted",
+					"absolute bottom-3 right-[max(0.25rem,calc((100%-49rem)/2))] z-10 size-6 rounded-full border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-all duration-150 hover:bg-muted",
 					showScrollToBottom ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
 				)}
 			>

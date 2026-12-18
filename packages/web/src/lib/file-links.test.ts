@@ -6,6 +6,7 @@ import {
 	formatBytes,
 	languageFor,
 	resolveFileLinkPaths,
+	toolFileTarget,
 	wrapFileHref,
 } from "./file-links";
 
@@ -175,4 +176,10 @@ it.each([
 	"%2500hidden",
 ])("rejects unsafe or malformed file-link wrappers %s", (payload) => {
 	expect(fileLinkTarget(`https://argon-file.invalid/?target=${payload}`)).toBeUndefined();
+});
+
+it("opens a tool file literally, keeping real anchors and leaving home expansion to the gateway", () => {
+	expect(toolFileTarget("./src/file#L1", "/repo")).toEqual({ target: "/repo/src/file#L1", literal: true });
+	expect(toolFileTarget("a:12", "/repo")).toEqual({ target: "/repo/a:12", literal: true });
+	expect(toolFileTarget("~/notes", "/repo")).toEqual({ target: "~/notes" });
 });

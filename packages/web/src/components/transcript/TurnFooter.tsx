@@ -114,6 +114,7 @@ function TurnMeta({ turn }: { turn: Turn }) {
 }
 
 interface TurnFooterProps {
+	sessionId?: string;
 	turn: Turn;
 	tools: Tools;
 	/** The backend's net file changes for this turn, when it reports them (turnDiffFor). */
@@ -128,14 +129,24 @@ interface TurnFooterProps {
 }
 
 /** Under a turn that is not running: failure or stop notice, changed files, then actions and time. */
-function TurnFooterView({ turn, tools, turnDiff, cwd, last, locate, regenerate, continueTurn }: TurnFooterProps) {
+function TurnFooterView({
+	sessionId,
+	turn,
+	tools,
+	turnDiff,
+	cwd,
+	last,
+	locate,
+	regenerate,
+	continueTurn,
+}: TurnFooterProps) {
 	const { t } = useTranslation();
 	const lastItem = turn.items.at(-1);
 	const replies = turn.entries.flatMap((entry) => (entry.type === "reply" ? [entry] : []));
 	const finals = replies.filter((reply) => reply.final);
 	const text = (finals.length ? finals : replies).map((reply) => reply.text).join("\n\n");
 	const failed = turn.status === "failed";
-	const changes = useMemo(() => turnChanges(turn, tools, turnDiff), [turn, tools, turnDiff]);
+	const changes = useMemo(() => turnChanges(turn, tools, turnDiff, cwd), [turn, tools, turnDiff, cwd]);
 	return (
 		<div className="group">
 			{failed && <RequestFailure message={turn.errorMessage} retry={regenerate} continueTurn={continueTurn} />}
@@ -153,7 +164,7 @@ function TurnFooterView({ turn, tools, turnDiff, cwd, last, locate, regenerate, 
 					)}
 				</div>
 			)}
-			{changes.length > 0 && <TurnChangesCard turnId={turn.id} changes={changes} cwd={cwd} />}
+			{changes.length > 0 && <TurnChangesCard sessionId={sessionId} turnId={turn.id} changes={changes} cwd={cwd} />}
 			<div className="mt-1 flex min-h-7 items-center gap-0.5">
 				<div
 					className={cn(
@@ -180,6 +191,7 @@ function TurnFooterView({ turn, tools, turnDiff, cwd, last, locate, regenerate, 
 export const TurnFooter = memo(
 	TurnFooterView,
 	(prev, next) =>
+		prev.sessionId === next.sessionId &&
 		prev.last === next.last &&
 		prev.cwd === next.cwd &&
 		prev.locate === next.locate &&

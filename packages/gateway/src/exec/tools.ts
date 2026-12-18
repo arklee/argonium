@@ -42,7 +42,7 @@ const RUNNER_NOTE = "[sandbox: the sandbox could not start this command; it did 
 export interface ShellHost {
 	jobs: JobManager;
 	/** The session a conversation belongs to, where it works and under what policy. */
-	session(conversationId: unknown): { sessionId: string; cwd: string; policy: ExecPolicy };
+	session(conversationId: unknown): { sessionId: string; cwd: string; planning?: boolean; policy: ExecPolicy };
 	/** Commands are held to their policy by the operating system, so the model is told how to ask its way out. */
 	sandboxed(): boolean;
 	shellPath(): string | undefined;
@@ -142,10 +142,11 @@ export function createShellTools(host: ShellHost) {
 			const session = host.session(api.conversationId);
 			const { sessionId, cwd } = session;
 			// Asked for and approved (the gate let the call through): this one command runs under no restriction.
-			const policy: ExecPolicy = (args as { unsandboxed?: boolean }).unsandboxed
-				? { ...session.policy, mode: "full-access" }
-				: session.policy;
-			const prefix = host.commandPrefix()?.trim();
+			const policy: ExecPolicy =
+				!session.planning && (args as { unsandboxed?: boolean }).unsandboxed
+					? { ...session.policy, mode: "full-access" }
+					: session.policy;
+			const prefix = session.planning ? undefined : host.commandPrefix()?.trim();
 			const job = host.jobs.start({
 				sessionId,
 				command: prefix ? `${prefix}\n${args.command}` : args.command,
@@ -175,7 +176,8 @@ export function createShellTools(host: ShellHost) {
 					say(describeEnd(now.end));
 					const exitCode = now.end.kind === "exited" ? now.end.exitCode : null;
 					const verdict = now.sandboxed ? sandboxVerdict(api.retainedOutput().text, exitCode) : undefined;
-					if (verdict === "denied") say(DENIED_NOTE);
+					if (verdict === "denied")
+						say(session.planning ? "[sandbox: Plan Mode only allows read-only commands.]" : DENIED_NOTE);
 					if (verdict === "runner") say(RUNNER_NOTE);
 					return {
 						isError: now.end.kind !== "exited" || exitCode !== 0,

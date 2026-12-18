@@ -29,9 +29,18 @@
 2. [openEngine](../packages/gateway/src/engine.ts) 注册读写编辑、命令、交互、子代理等工具。工具任务进入 `Approvals` 扩展的 `beforeTool`。例如需要人工决定的写入会先尝试生成[差异预览](../packages/gateway/src/diffs.ts)，然后记录待决项，等待 Durable 信号，期限一天。这里没有预先拉起一个空等审批的命令进程。
 3. [投影](../packages/gateway/src/project.ts)把待决项变成 `pendingInteractions`。主会话用休眠任务过滤过期项，子代理的审批也可出现在父会话。[PendingInteractions](../packages/web/src/components/PendingInteractions.tsx) 检查连接、同步和成员权限，提交 `interactions.respond`。
 4. `SessionRegistry.respond` 检查当前是否还在等待，按任务找到原调用，通过 `answerApproval` 或 `answerQuestion` 发信号。正常重复回答只有首次送达返回 `accepted: true`。重启时 Durable 重新执行等待中的判断，重建内存里的待决项。网关的进程内字典本身不持久化。
-5. 允许一次、会话授权和长期授权的影响范围不同。`allow_session` 把规则写入会话索引的 `grants`，`allow_always` 有可用规则时写入**网关级**设置。前者跨重新连接保留，后者可能影响其他会话。
+5. 「允许一次」只批准本次调用。网关核对当前请求对应的工具和命令前缀，拒绝客户端扩大范围，只有成功送达的回答能保存规则。`allow_session` 把规则写入会话索引的 `grants`，重连后仍然有效。`allow_always` 写入**网关级**设置，要求管理员权限，出沙箱请求不能保存为长期授权。
 
-[ask 和 exit_plan_mode](../packages/gateway/src/interactive-tools.ts) 共用等待机制。计划模式只允许文件工具写指定的 `plans/<sessionId>.md`，对 shell 另作只读命令判断。`exit_plan_mode` 读取非空计划，用户可要求修订、在本会话实施或在新会话实施。最后一条路径由 `implementFresh` 在同目录建会话并发 `session_requested`，正在显示原会话的 Web 给出「打开」提示，点击后才导航。其他设备的事件不会替当前用户切换会话。
+等待审批的 `edit` 和 `write` 记录目标文件的实际路径、文件标识、大小及时间戳。[网关](../packages/gateway/src/engine.ts)在接受授权和恢复执行时均核对[这些信息](../packages/gateway/src/diffs.ts)。如果等待期间有人新建、替换或修改了文件，旧请求会被拦下。此时可以拒绝请求，让助手重新读取并提出变更。检查与写入之间没有加锁，仍可能发生并发写入。
+
+## 规划模式的边界
+
+[ask 和 exit_plan_mode](../packages/gateway/src/interactive-tools.ts) 共用等待机制。问答按题核对选项和文字，保留备注。提交后的答案、计划决定和修改意见随工具结果回放。
+
+- [规划检查](../packages/gateway/src/plan-mode.ts)只给当前会话的 `plans/<sessionId>.md` 开放读写例外。拒绝计划目录或文件为符号链接、计划文件有多个硬链接等情况。其他文件按只读策略检查，`edit` 和 `write` 不能修改工作区。已在等待普通审批的调用恢复时也要过规划检查。
+- 新发起的 shell 调用需要通过[只读命令判断](../packages/gateway/src/permissions.ts)。规划期间不拼接用户配置的命令前缀，不接受出沙箱请求。有系统沙箱时，即便原会话选择完全访问，也按只读策略启动。沙箱不可用或关闭时只有工具和命令规则，无法提供操作系统级隔离。已有进程、人工终端和网络访问策略保持原状。
+- `exit_plan_mode` 提交非空计划，在 Durable 中记住本次审阅的文本。等待审阅时不能通过切换开关直接退出。批准前重新读取文件，若内容改变或文件不可读，仍能退回修改。退回后继续规划，批准后退出规划模式。
+- 「新会话实施」由 `implementFresh` 在同目录启动，发送已审阅的计划，沿用权限级别，不继承原会话单独保存的授权。`session_requested` 让正在显示原会话的 Web 给出「打开」提示，点击后才导航。
 
 ## 三种后台工作
 

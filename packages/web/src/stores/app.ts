@@ -1180,6 +1180,14 @@ export const useApp = create<AppState>((set, get) => ({
 			});
 			if (!accepted) toast.warning(t("notifications.answered"));
 		} catch (error) {
+			if (
+				error instanceof AgentClientError &&
+				error.code === "conflict" &&
+				("plan" in response || "decision" in response)
+			) {
+				toast.error(t("plan" in response ? "planMode.changed" : "approval.changed"));
+				return;
+			}
 			toast.error(errorMessage(error));
 		}
 	},

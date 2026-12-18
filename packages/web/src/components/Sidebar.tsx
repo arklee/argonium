@@ -240,7 +240,6 @@ const SessionRow = memo(function SessionRow({
 	const unseenOutcome = useApp((s) => s.unseenSessions[session.sessionId]);
 	// A tracked session's mirror is fresher than the list; other sessions fall back to the summary.
 	const awaitingInput = useApp((s) => {
-		if (s.activeSessionId === session.sessionId) return false;
 		const state = s.sessionStates[session.sessionId];
 		return state ? state.pendingInteractions.length > 0 : Boolean(session.awaitingInput);
 	});

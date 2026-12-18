@@ -5,6 +5,7 @@ import { useApp } from "@/stores/app";
 import { moveDrafts, pruneDrafts } from "@/stores/editor-drafts";
 import { useFileWorkspace } from "@/stores/file-workspace";
 import { useGitWorkspace } from "@/stores/git-workspace";
+import { watchInteractionDrafts } from "@/stores/interaction-drafts";
 import { useReviewComments } from "@/stores/review-comments";
 import { emptyPanel, useSidePanel } from "@/stores/side-panel";
 import { restoreTerminals } from "@/stores/terminal-workspace";
@@ -112,7 +113,14 @@ export function watchWorkspaces() {
 			for (const { panel } of inactive.values())
 				panel.mainViews = panel.mainViews.filter((page) => !removed.has(page.tab));
 	});
-	const commands = [stopSlots, watchComposer(), watchFileNavigation(), gitHistory.watch(), openTerminal.watch()];
+	const commands = [
+		stopSlots,
+		watchInteractionDrafts(),
+		watchComposer(),
+		watchFileNavigation(),
+		gitHistory.watch(),
+		openTerminal.watch(),
+	];
 	return () => {
 		for (const stop of commands) stop();
 		stopEnvironment();

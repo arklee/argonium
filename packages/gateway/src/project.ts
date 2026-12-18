@@ -6,11 +6,13 @@
  */
 
 import type {
+	AskAnswer,
 	AskPrompt,
 	AssistantBlock,
 	FileDiff,
 	ImageData,
 	Interaction,
+	InteractionResult,
 	ModelInfo,
 	PermissionMode,
 	PermissionRule,
@@ -66,7 +68,15 @@ export interface DurableMessage {
 	toolName?: string;
 	isError?: boolean;
 	durationMs?: number;
-	details?: { diff?: string; calls?: NestedCall[] };
+	details?: {
+		diff?: string;
+		calls?: NestedCall[];
+		prompts?: AskPrompt[];
+		answers?: AskAnswer[];
+		cancelled?: boolean;
+		planDecision?: "implement" | "implement_fresh" | "revise";
+		feedback?: string;
+	};
 }
 /** A call a script made, as its result lists it (`CodemodeToolDetails`). */
 interface NestedCall {
@@ -111,6 +121,8 @@ export interface PendingApproval {
 	suggestedRule?: PermissionRule;
 	/** What the call would change, for file-changing tools. */
 	diffs?: FileDiff[];
+	/** Gateway-only identity of the file at the time this approval was requested. */
+	file?: { path: string; version: string };
 	/** The call was made by a subagent: the conversation it runs in. */
 	subagent?: string;
 	/** An `ask` call: its questions. The answer is not an approval. */
@@ -135,6 +147,7 @@ export interface SessionMeta {
 	branchPoints(userMessages: number): SessionState["userBranches"];
 	/** The change a file-changing call was about to make, worked out before it ran (diffs.ts). */
 	previewOf(toolCallId: string): FileDiff[] | undefined;
+	editOf?(toolCallId: string): FileDiff | undefined;
 	/** The session's background jobs, oldest first: running ones and those that ended recently (exec/jobs.ts). */
 	jobs?(): readonly JobInfo[];
 	/** The session's subagents, oldest first (subagents.ts). */
@@ -256,14 +269,38 @@ export function projectSession(
 		} else if (entry.kind === "pi.tool-result" && message.toolCallId) {
 			const previous = tools[message.toolCallId];
 			const path = (previous?.args as { path?: unknown } | undefined)?.path;
+			const name = previous?.name ?? message.toolName ?? "";
+			const details = message.details;
+			let interactionResult: InteractionResult | undefined;
+			if (!message.isError && name === "ask" && details?.prompts) {
+				const questions = details.prompts.map((prompt) => {
+					const answer = details.answers?.find((a) => a.id === prompt.id);
+					const choices = answer?.selections.map((id) => prompt.choices.find((c) => c.id === id)?.label) ?? [];
+					return {
+						title: prompt.title,
+						answer: [...choices, answer?.customAnswer ?? answer?.text].filter(Boolean).join(", "),
+						...(answer?.notes && { notes: answer.notes }),
+					};
+				});
+				interactionResult = { kind: "ask", questions, cancelled: !!details.cancelled };
+			}
+			if (!message.isError && name === "exit_plan_mode" && details?.planDecision)
+				interactionResult = {
+					kind: "plan",
+					decision: details.planDecision,
+					...(details.feedback && { feedback: details.feedback }),
+				};
 			// `edit` reports the change it made; for `write` the preview taken before it ran is the change.
-			const diffs =
-				message.details?.diff && typeof path === "string"
+			const edit = previous?.name === "edit" ? meta.editOf?.(message.toolCallId) : undefined;
+			const diffs = edit
+				? [edit]
+				: message.details?.diff && typeof path === "string"
 					? [{ path, diff: message.details.diff }]
 					: meta.previewOf(message.toolCallId);
 			tools[message.toolCallId] = {
 				toolCallId: message.toolCallId,
-				name: previous?.name ?? message.toolName ?? "",
+				name,
+				...(interactionResult && { interactionResult }),
 				args: previous?.args,
 				status: message.isError ? "error" : "done",
 				output: textOf(message.content),
@@ -281,6 +318,12 @@ export function projectSession(
 					// Cut for display: no longer JSON.
 				}
 				const display = args === undefined ? undefined : toolDisplay(call.name, args);
+				const nestedEdit = call.status === "ok" && call.name === "edit" ? meta.editOf?.(id) : undefined;
+				const nestedDiffs = nestedEdit
+					? [nestedEdit]
+					: call.status === "ok" && (call.name === "write" || call.name === "edit")
+						? meta.previewOf(id)
+						: undefined;
 				tools[id] = {
 					toolCallId: id,
 					parentToolCallId: message.toolCallId,
@@ -289,6 +332,7 @@ export function projectSession(
 					status: call.status === "ok" ? "done" : "error",
 					...(call.error ? { output: call.error } : {}),
 					...(call.durationMs === undefined ? {} : { durationMs: call.durationMs }),
+					...(nestedDiffs ? { diffs: nestedDiffs } : {}),
 					...(display ? { display } : {}),
 				};
 			}

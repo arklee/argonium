@@ -1,16 +1,17 @@
 import type { FileDiff } from "@argonium/shared";
 import { useMemo } from "react";
 import { currentPage, type MainHistory } from "@/gui/runtime/navigation";
+import type { TurnChange } from "@/lib/transcript/build";
 import { useApp } from "@/stores/app";
 import { fileWorkspace, useFileWorkspace } from "@/stores/file-workspace";
-import { useSidePanel } from "@/stores/side-panel";
+import { type ReviewFocus, useSidePanel } from "@/stores/side-panel";
 import { bindWorkspaceCommand, type WorkspaceBinding, type WorkspaceCommands } from "./workspace-command";
 
 /** Web-only UI3 contract. A resolution base is not a workspace selector. */
 export type FileLocation =
 	| { target: string; relativeTo?: string; literal?: boolean; diffs?: FileDiff[]; view?: "file" | "changes" }
 	| { path: string; commentId: string }
-	| { turnId: string; changes: readonly FileDiff[]; path?: string; relativeTo?: string };
+	| { turnId: string; changes: readonly TurnChange[]; path?: string; relativeTo?: string; focus?: ReviewFocus };
 
 export type FileNavigation = WorkspaceBinding<FileLocation>;
 
@@ -37,7 +38,12 @@ export const fileNavigationService: NonNullable<WorkspaceCommands["files.open"]>
 				panel.selectTab({
 					key: `turn:${location.turnId}`,
 					slot: "files",
-					changes: { files: location.changes, cwd: location.relativeTo ?? cwd, path: location.path },
+					changes: {
+						files: location.changes,
+						cwd: location.relativeTo ?? cwd,
+						path: location.path,
+						focus: location.focus,
+					},
 				});
 			return;
 		}
