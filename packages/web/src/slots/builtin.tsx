@@ -1,5 +1,6 @@
-import { ChartPie, FileText, GitBranch, ListTodo, SquareTerminal } from "lucide-react";
+import { ChartPie, FileText, GitBranch, ListTodo, ListTree, SquareTerminal } from "lucide-react";
 import { ContextPanel } from "@/components/ContextPanel";
+import { ExecutionPanel } from "@/components/ExecutionPanel";
 import { FileEditorMainView, FilesTab } from "@/components/FilePanel";
 import { GitTab } from "@/components/GitTab";
 import { JobsPanel } from "@/components/JobsPanel";
@@ -55,6 +56,13 @@ export function registerBuiltinSlots(): void {
 		icon: ListTodo,
 		title: (t) => t("jobs.title"),
 		component: JobsPanel,
+	});
+	registerSlot("sidePanel.tab", {
+		id: "execution",
+		order: 45,
+		icon: ListTree,
+		title: (t) => t("execution.title"),
+		component: ExecutionPanel,
 	});
 	registerSlot("sidePanel.tab", {
 		id: "context",

@@ -427,7 +427,10 @@ function summarizeGroup(steps: readonly Step[], tools: Tools, live: boolean): Gr
 	// A script still running may yet be replaced by the calls it makes: counting it would name it, then them.
 	const counted = calls.filter((call) => {
 		const tool = tools[call.toolCallId];
-		if (tool?.status === "error" || tool?.status === "blocked" || tool?.process?.status === "failed") return false;
+		// Commands which exited with an error did run. Rejected commands and failed edits did not take effect.
+		if (tool?.status === "blocked") return false;
+		if (call.display.kind === "shell") return true;
+		if (tool?.status === "error" || tool?.process?.status === "failed") return false;
 		if (call.display.kind === "script" || call.display.kind === "file_change") return tool?.status === "done";
 		return true;
 	});

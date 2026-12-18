@@ -35,7 +35,6 @@ import { useApp } from "@/stores/app";
 import { childToolsOf } from "@/tools/registry";
 
 const emptyTools: Tools = {};
-const isPinned = (call: CallRef) => call.name === "ask" || call.name === "exit_plan_mode" || isPinnedCall(call);
 
 const PinnedRow = memo(
 	function PinnedRow({
@@ -134,6 +133,7 @@ export function Transcript({ session, compact }: { session: SessionState; compac
 			running={session.status === "running"}
 			compact={compact}
 			session={session}
+			activityPanel={active && !compact}
 			sendingItem={sendingItem}
 			actions={actions}
 		/>
@@ -141,6 +141,7 @@ export function Transcript({ session, compact }: { session: SessionState; compac
 }
 
 interface ViewProps extends Conversation {
+	activityPanel?: boolean;
 	session?: Pick<
 		SessionState,
 		| "sessionId"
@@ -158,7 +159,7 @@ interface ViewProps extends Conversation {
 }
 
 /** Both sources use the same grouping, streaming, virtualization and scroll anchoring. */
-function TranscriptView({ items, running: active, compact, session, sendingItem, actions }: ViewProps) {
+function TranscriptView({ items, running: active, compact, session, sendingItem, actions, activityPanel }: ViewProps) {
 	const { t } = useTranslation();
 	const sessionId = session?.sessionId;
 	const sessionTools = session?.tools ?? emptyTools;
@@ -190,7 +191,12 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const committed = useRef<Projection | undefined>(undefined);
 	const projection = useMemo(() => {
 		const prev = committed.current;
-		return projectSegments(items, sessionTools, { running: running && !sendingNow, isPinned }, prev?.segments);
+		return projectSegments(
+			items,
+			sessionTools,
+			{ running: running && !sendingNow, isPinned: isPinnedCall },
+			prev?.segments,
+		);
 	}, [items, sessionTools, running, sendingNow]);
 	const segments = useMemo(
 		() => (sendingItem ? projection.segments.concat({ type: "item", item: sendingItem }) : projection.segments),
@@ -288,6 +294,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 			case "group":
 				return (
 					<ProcessGroup
+						usePanel={activityPanel}
 						group={row.group}
 						onToggle={anchorGroup}
 						cwd={session?.cwd}

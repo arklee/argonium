@@ -14,6 +14,7 @@ function itemEntryId(item: TranscriptItem): string {
 
 function rowHasEntry(row: Row, ids: ReadonlySet<string>): boolean {
 	if (row.kind === "status") return false;
+	if (ids.has(row.key)) return true;
 	if (row.kind === "user" || row.kind === "notice" || row.kind === "turnNotice") {
 		return ids.has(itemEntryId(row.item)) || ids.has(row.item.id);
 	}

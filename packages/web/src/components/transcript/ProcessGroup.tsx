@@ -10,6 +10,7 @@ import { useToolLevel } from "@/lib/transcript/tool-level";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import type { CallRef, Group, Step, Tools } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
+import { showExecution } from "@/stores/execution";
 
 export function sameTools(a: Tools, b: Tools) {
 	if (a === b) return true;
@@ -43,6 +44,7 @@ const Action = memo(
 		a.container === b.container,
 );
 interface Props {
+	usePanel?: boolean;
 	group: Group;
 	tools: Tools;
 	pending: ReadonlySet<string>;
@@ -51,14 +53,17 @@ interface Props {
 }
 
 /** One disclosure between visible replies. The evidence is only mounted while it is being read. */
-function Activity({ group, tools, pending, onToggle, cwd }: Props) {
+function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 	const { t } = useTranslation();
 	const phrase = usePhrase();
 	const id = useTranscriptSessionId();
 	const level = useToolLevel();
-	const [open, setOpen] = useItemOpen(`group:${group.key}`, level !== "compact");
+	const [expanded, setOpen] = useItemOpen(`group:${group.key}`, level !== "compact");
 	const root = useRef<HTMLDivElement>(null);
 	const operations = group.steps.flatMap((s) => (s.type === "thought" ? [] : [s]));
+	const target =
+		usePanel && level === "compact" && id && operations[0] ? { id, callId: operations[0].call.toolCallId } : undefined;
+	const open = !target && expanded;
 	const failed = operations.filter(({ call }) => ["error", "blocked"].includes(callState(tools[call.toolCallId])));
 	const approval = operations.find(({ call }) => pending.has(call.toolCallId));
 	const waiting = operations
@@ -75,10 +80,12 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 	const purpose = single && actionTitle(single.display, single.args, single.name, t, Boolean(approval));
 	const summary = purpose || phrase(group.summary.counts) || (operations.length ? t("tools.preferences") : undefined);
 	const toggle = () => {
+		if (target) return showExecution(target.id, target.callId);
 		onToggle(group.key);
 		setOpen(!open);
 	};
 	const revealFailure = () => {
+		if (target && failed[0]) return showExecution(target.id, failed[0].call.toolCallId, true);
 		onToggle(group.key);
 		setOpen(true);
 		for (const { call } of failed) setItemOpen(id, `call:${call.toolCallId}`, true);
@@ -91,7 +98,8 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 			<div className="flex min-h-8 items-center gap-2">
 				<button
 					type="button"
-					aria-expanded={open}
+					aria-expanded={target ? undefined : open}
+					title={target ? t("execution.open") : undefined}
 					onClick={toggle}
 					className="-ml-1.5 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				>
@@ -108,7 +116,9 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 							)}
 						</>
 					)}
-					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+					{(!target || !failed.length) && (
+						<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+					)}
 				</button>
 				{failed.length > 0 && (
 					<button
@@ -118,6 +128,7 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					>
 						<TriangleAlert className="size-3.5" />
 						{t("tools.failures", { count: failed.length })}
+						{target && <ChevronRight className="size-3.5 text-muted-foreground" />}
 					</button>
 				)}
 			</div>
@@ -146,6 +157,7 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 export const ProcessGroup = memo(
 	Activity,
 	(a, b) =>
+		a.usePanel === b.usePanel &&
 		a.pending === b.pending &&
 		a.cwd === b.cwd &&
 		a.onToggle === b.onToggle &&

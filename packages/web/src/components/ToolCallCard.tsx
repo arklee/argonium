@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { DiffStat } from "@/components/DiffView";
 import { OpenFileButton } from "@/components/FileLink";
+import { CopyButton } from "@/components/MessageActions";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { CallIcon, type CallState, useToolVerb } from "@/components/ToolSummary";
 import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
@@ -28,11 +29,12 @@ export interface ToolCallProps {
 	cwd?: string;
 	container?: boolean;
 	awaitingApproval?: boolean;
+	evidenceOnly?: boolean;
 }
 
 /** Whether a call must stay in view outside process folds (images, search sources, subagents). */
 export function isPinnedCall(call: CallRef): boolean {
-	if (mediaKind(call.source, call.name)) return true;
+	if (call.name === "ask" || call.name === "exit_plan_mode" || mediaKind(call.source, call.name)) return true;
 	const view = { name: call.name, source: call.source, display: call.display } as ToolView;
 	const renderer = rendererFor(view);
 	return renderer.pinned ?? Boolean(renderer.Inline);
@@ -207,6 +209,7 @@ function ToolCard({
 	container,
 	cwd,
 	awaitingApproval,
+	evidenceOnly,
 }: ToolCallProps & { view: ToolView; renderer: ToolRenderer }) {
 	const { t } = useTranslation();
 	const { tool, display } = view;
@@ -225,10 +228,67 @@ function ToolCard({
 	const workdir = display.kind === "shell" ? (display.cwd ?? cwd) : undefined;
 	const summary = renderer.summary?.(view) ?? display.summary ?? "";
 	const range = display.kind === "file_read" ? readRangeLabel(display.offset, display.limit) : undefined;
-	const body = <renderer.Body view={view} />;
-	const exitCode =
-		tool?.process?.exitCode ??
-		(display.kind === "shell" && tool?.output ? /\[exit code: (-?\d+)\]\s*$/.exec(tool.output)?.[1] : undefined);
+	const marker =
+		display.kind === "shell" && tool?.output ? /(?:^|\n)\[exit code: (-?\d+)\]\s*$/.exec(tool.output) : null;
+	const exitCode = tool?.process?.exitCode ?? marker?.[1];
+	// Keep the raw tool result intact. In the activity panel the exit code already appears in the header.
+	const result =
+		evidenceOnly && tool?.output && marker
+			? { ...view, tool: { ...tool, output: tool.output.slice(0, marker.index) } }
+			: view;
+	const body = <renderer.Body view={result} />;
+	const evidence = (open || evidenceOnly) && (
+		<div
+			className={cn(
+				PROCESS_DETAIL,
+				"text-[13px] leading-relaxed",
+				evidenceOnly &&
+					display.kind === "shell" &&
+					"[&_pre.argon-scroll-fade]:whitespace-pre [&_pre.argon-scroll-fade]:break-normal",
+			)}
+		>
+			<div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+				<span>{view.name}</span>
+				{workdir && <span className="select-text break-all">{workdir}</span>}
+				{file && <span className="select-text break-all">{file}</span>}
+				{exitCode !== undefined && <span>{t("tools.processExit", { code: String(exitCode) })}</span>}
+			</div>
+			{evidenceOnly && display.kind === "shell" && (
+				<div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+					<span className="flex items-center gap-1">
+						{t("execution.copyCommand")}
+						<CopyButton text={display.command} className="size-5" />
+					</span>
+					{result.tool?.output && (
+						<span className="flex items-center gap-1">
+							{t("execution.copyOutput")}
+							<CopyButton text={result.tool.output} className="size-5" />
+						</span>
+					)}
+				</div>
+			)}
+			{view.args !== undefined && (
+				<details open={level === "detailed" || awaitingApproval}>
+					<summary className="cursor-pointer text-xs text-muted-foreground">{t("tools.parameters")}</summary>
+					<pre className="select-text font-mono fs-code whitespace-pre-wrap wrap-anywhere">
+						{JSON.stringify(view.args, null, 2)}
+					</pre>
+				</details>
+			)}
+			{awaitingApproval ? body : <ToolPresentation view={view} fallback={body} />}
+			{!active &&
+				!awaitingApproval &&
+				!diffs &&
+				!tool?.imageCount &&
+				!tool?.extensionView?.result?.length &&
+				!result.tool?.output && (
+					<p className="text-xs text-muted-foreground">
+						{tool?.output === undefined ? t("tools.missingResult") : t("tools.emptyResult")}
+					</p>
+				)}
+		</div>
+	);
+	if (evidenceOnly) return evidence;
 	const line = (
 		<div data-failed={error || undefined} data-operation={call.name}>
 			<div className="group/file flex min-w-0 items-center">
@@ -280,35 +340,7 @@ function ToolCard({
 					/>
 				) : null}
 			</div>
-			{open && (
-				<div className={cn(PROCESS_DETAIL, "text-[13px] leading-relaxed")}>
-					<div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-						<span>{view.name}</span>
-						{workdir && <span className="select-text break-all">{workdir}</span>}
-						{file && <span className="select-text break-all">{file}</span>}
-						{exitCode !== undefined && <span>{t("tools.processExit", { code: String(exitCode) })}</span>}
-					</div>
-					{view.args !== undefined && (
-						<details open={level === "detailed" || awaitingApproval}>
-							<summary className="cursor-pointer text-xs text-muted-foreground">{t("tools.parameters")}</summary>
-							<pre className="select-text font-mono fs-code whitespace-pre-wrap wrap-anywhere">
-								{JSON.stringify(view.args, null, 2)}
-							</pre>
-						</details>
-					)}
-					{awaitingApproval ? body : <ToolPresentation view={view} fallback={body} />}
-					{!active &&
-						!awaitingApproval &&
-						!diffs &&
-						!tool?.imageCount &&
-						!tool?.extensionView?.result?.length &&
-						!tool?.output && (
-							<p className="text-xs text-muted-foreground">
-								{tool?.output === undefined ? t("tools.missingResult") : t("tools.emptyResult")}
-							</p>
-						)}
-				</div>
-			)}
+			{open && evidence}
 		</div>
 	);
 	if (!pinned) return line;
