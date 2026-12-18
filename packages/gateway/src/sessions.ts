@@ -17,9 +17,11 @@ import {
 import type { Conversation } from "@earendil-works/pi-durable";
 import { branchPoints, neighbour } from "./branches.ts";
 import { log } from "./config.ts";
+import { OWNER_ID } from "./devices.ts";
 import { eventsBetween } from "./diff.ts";
 import { context, type Engine, type SessionRecord } from "./engine.ts";
 import { jobIdOf } from "./exec/jobs.ts";
+import type { ModelChoice } from "./models.ts";
 import {
 	type DurableView,
 	entryBefore,
@@ -487,17 +489,52 @@ export class SessionRegistry {
 		return queue;
 	}
 
-	async setModel(id: string, model: { provider: string; modelId: string }) {
-		await this.open(id);
-		await this.engine.setModel(id, model);
+	/** The web client reuses empty sessions when switching projects. Leave started chats and pinned drafts alone. */
+	async syncDrafts(user?: string, except?: string) {
+		for (const [id, value] of this.loaded) {
+			const record = this.engine.sessions()[id];
+			if (
+				!record ||
+				id === except ||
+				record.parent ||
+				record.deleted ||
+				record.messageCount ||
+				(user !== undefined && (record.createdBy ?? OWNER_ID) !== user)
+			)
+				continue;
+			const session = await value.catch(() => undefined);
+			if (!session || session.running || session.state.items.length) continue;
+			const owner = record.createdBy ?? OWNER_ID;
+			const model = this.engine.defaultFor(owner);
+			const level = this.engine.settings.levelFor(owner, { provider: model.provider, id: model.modelId });
+			if (
+				session.state.model?.provider === model.provider &&
+				session.state.model.id === model.modelId &&
+				session.state.thinkingLevel === level
+			)
+				continue;
+			await this.engine.setModel(id, model, level, "draft");
+		}
 	}
 
-	async setThinkingLevel(id: string, level: string) {
+	async setModel(id: string, model: ModelChoice, user: string, sessionOnly = false, level?: string) {
 		const session = await this.open(id);
-		const offered = session.state.availableThinkingLevels;
-		if (offered.length > 0 && !offered.includes(level))
-			throw new RequestError("bad_request", `This model has no thinking level "${level}".`);
-		await this.engine.setThinkingLevel(id, level);
+		if (session.state.readOnly) throw new RequestError("bad_request", "Read-only session");
+		const ref = { provider: model.provider, id: model.modelId };
+		const settings = this.engine.settings;
+		await this.engine.setModel(id, model, level ?? settings.levelFor(user, ref), sessionOnly ? "temporary" : "normal");
+		if (!sessionOnly) {
+			settings.saveDefaults(user, { defaultModel: ref });
+			await this.syncDrafts(user, id);
+		}
+	}
+
+	async setThinkingLevel(id: string, level: string, user: string) {
+		const session = await this.open(id);
+		if (session.state.readOnly) throw new RequestError("bad_request", "Read-only session");
+		const model = await this.engine.setThinkingLevel(id, level);
+		this.engine.settings.rememberLevel(user, { provider: model.provider, id: model.modelId }, level);
+		await this.syncDrafts(user, id);
 	}
 
 	async setPermissionMode(id: string, mode: PermissionMode) {

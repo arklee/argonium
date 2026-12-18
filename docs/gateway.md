@@ -92,3 +92,9 @@
 5. **刷新和删除。** 提供方变化触发 `providers_changed`、刷新已加载会话及 Web 模型列表。删除前界面调 `providers.references` 列出相关设置和正在引用该实例的非空主会话数，确认后调 `providers.remove`。网关清理已识别的默认模型、轮换列表、子代理和搜索模型设置，未重写全部对话或自定义类型文件。旧会话继续用已删除实例发消息可得到 `run:no_model`。
 
 新会话优先用仍可选的默认模型，否则用列表首项。Pi 的 `getAvailable()` 没列出真实模型或设置 `ARGONIUM_FAUX=1` 时，网关会列出 `faux`。后一个开关不会移除真实模型。兼容实例可省略密钥。显式引用的环境变量缺失时，网关会从可用列表中排除此实例。真实订阅登录和续期仍待实测。
+
+**默认模型和思考级别。** [settings.ts](../packages/gateway/src/settings.ts) 在 `settings.json` 的 `preferences` 下按网关用户保存个人选择。客户端用 `models.setDefaults` 修改个人默认值，`settings.get` 返回合并了网关基础设置的结果。会话中选模型会同时更新个人默认值，传入 `sessionOnly` 时只改当前会话。未发送消息的普通草稿跟随本人默认值。其他已开始的会话、临时指定了模型的草稿和子代理保留原选择。
+
+思考级别按用户、实例 ID 和模型 ID 记忆。新会话和切换模型时优先用记忆值，再用个人或网关默认值，最后回退到 `medium`。网关按模型能力调整级别。删除实例会清理相关偏好。
+
+**运行中切换。** [engine.ts](../packages/gateway/src/engine.ts) 将下一轮的选择写入会话文档 `argonium.selection`。输入栏显示下次使用的模型，当前运行沿用 `pi.agent`。回复完成后在 `afterRun` 应用选择，中止、失败和重启恢复时通过空闲状态检查补上。[验证用例](../packages/gateway/src/model-selection.test.ts)覆盖运行中切换和中止。

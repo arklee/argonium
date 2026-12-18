@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { homedir, hostname, platform } from "node:os";
 import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
 import { AuthFlows } from "./auth.ts";
-import type { GatewayConfig } from "./config.ts";
+import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
 import { CAPABILITIES, createHandler } from "./methods.ts";
@@ -115,7 +115,10 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 	// Signing in or out, or editing a provider, changes what sessions may run with and what their model offers.
 	engine.models.onChanged(() => {
 		server?.broadcastGlobalEvent({ type: "providers_changed" });
-		void registry.refreshAll();
+		void registry
+			.refreshAll()
+			.then(() => registry.syncDrafts())
+			.catch((error) => log("Could not refresh session models", error));
 	});
 	const workspace = createWorkspace({
 		home: config.home,
@@ -146,6 +149,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 	// Listeners are in place: continue whatever the last process left unfinished.
 	engine.start();
 	await registry.resumeAll();
+	await registry.syncDrafts();
 	await server.listen();
 	const { provider, modelId } = engine.models.model;
 

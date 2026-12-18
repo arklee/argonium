@@ -169,7 +169,7 @@ interface AppState {
 		action: TuiAction,
 		sessionId: string,
 	): Promise<TuiActionResult | undefined>;
-	setModel(model: ModelRef): Promise<void>;
+	setModel(model: ModelRef, thinkingLevel?: ThinkingLevel, sessionOnly?: boolean): Promise<void>;
 	setThinkingLevel(level: ThinkingLevel): Promise<void>;
 	setPermissionMode(mode: PermissionMode): Promise<void>;
 	setSkillEnabled(path: string, enabled: boolean): Promise<void>;
@@ -1217,11 +1217,22 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 
-	async setModel(model) {
+	async setModel(model, thinkingLevel, sessionOnly) {
 		const sessionId = await activeLoadedSessionId();
 		if (!client || !sessionId) return;
 		// The backend also saves it as the default for new sessions (decisions D49).
-		await client.request("sessions.setModel", { sessionId, model }).catch((e) => toast.error(errorMessage(e)));
+		const gateway = client;
+		try {
+			if (gateway.hasCapability("models.preferences")) {
+				await gateway.request("sessions.setModel", { sessionId, model, thinkingLevel, sessionOnly });
+			} else {
+				await gateway.request("sessions.setModel", { sessionId, model });
+				if (thinkingLevel && (thinkingLevel !== "max" || canSaveMax(gateway.connection)))
+					await gateway.request("sessions.setThinkingLevel", { sessionId, level: thinkingLevel });
+			}
+		} catch (e) {
+			toast.error(errorMessage(e));
+		}
 	},
 
 	async setThinkingLevel(level) {

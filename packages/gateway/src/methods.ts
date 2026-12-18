@@ -13,6 +13,7 @@ import type {
 	OnboardingState,
 	ProjectPrefs,
 } from "@argonium/shared";
+import { isKnownThinkingLevel } from "@argonium/shared";
 import { accessTo, isAdmin } from "./access.ts";
 import { agentInfo, agentsDirOf, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
@@ -39,6 +40,8 @@ export const CAPABILITIES: string[] = [
 	"subagents.mention",
 	"subagents.async",
 	"providers.instances",
+	"models.preferences",
+	"models.maxThinking",
 	"onboarding",
 	"sessions.continue",
 	"sessions.undoEdits",
@@ -81,8 +84,13 @@ export function createHandler(options: {
 	const settingsNaming = (id: string): { label: string; clear: () => void }[] => {
 		const { pi, argon } = engine.settings;
 		const found: { label: string; clear: () => void }[] = [];
-		if (pi.defaultModel?.provider === id)
-			found.push({ label: "Default model", clear: () => engine.settings.update({ pi: { defaultModel: undefined } }) });
+		if (pi.defaultModel?.provider === id || engine.settings.hasDefault(id))
+			found.push({
+				label: "Default model",
+				clear: () => {
+					if (pi.defaultModel?.provider === id) engine.settings.update({ pi: { defaultModel: undefined } });
+				},
+			});
 		const patterns = pi.enabledModels ?? [];
 		if (patterns.some((pattern) => pattern.startsWith(`${id}/`)))
 			found.push({
@@ -207,8 +215,9 @@ export function createHandler(options: {
 				...(itemId ? { itemId } : {}),
 			}),
 		}),
-		"sessions.setThinkingLevel": async ({ sessionId, level }) => {
-			await registry.setThinkingLevel(sessionId, level);
+		"sessions.setThinkingLevel": async ({ sessionId, level }, client) => {
+			if (!isKnownThinkingLevel(level)) throw new RequestError("bad_request", "Unknown thinking level");
+			await registry.setThinkingLevel(sessionId, level, client.userId);
 			return empty;
 		},
 		"sessions.setPermissionMode": async ({ sessionId, mode }) => {
@@ -340,6 +349,7 @@ export function createHandler(options: {
 		"users.remove": ({ userId }) => {
 			if (userId === OWNER_ID) throw new RequestError("bad_request", "The owner cannot be removed.");
 			if (!devices.removeUser(userId)) throw new RequestError("not_found", `No such user: ${userId}`);
+			engine.settings.forgetUser(userId);
 			return empty;
 		},
 		"devices.revoke": ({ deviceId }) => {
@@ -349,11 +359,25 @@ export function createHandler(options: {
 
 		// ---- environment ------------------------------------------------------------------------------------------
 		"models.list": () => ({ models: engine.models.list() }),
-		"sessions.setModel": async ({ sessionId, model }) => {
+		"models.setDefaults": async (patch, client) => {
+			const { defaultModel, defaultThinkingLevel } = patch;
+			if (defaultModel && !engine.models.has({ provider: defaultModel.provider, modelId: defaultModel.id }))
+				throw new RequestError("bad_request", "Unknown model");
+			if (defaultThinkingLevel !== undefined && !isKnownThinkingLevel(defaultThinkingLevel))
+				throw new RequestError("bad_request", "Unknown thinking level");
+			engine.settings.saveDefaults(client.userId, patch);
+			await registry.syncDrafts(client.userId);
+			broadcast({ type: "model_defaults_changed" });
+			return empty;
+		},
+		"sessions.setModel": async ({ sessionId, model, sessionOnly, thinkingLevel }, client) => {
+			if (thinkingLevel !== undefined && !isKnownThinkingLevel(thinkingLevel))
+				throw new RequestError("bad_request", "Unknown thinking level");
 			const choice = { provider: model.provider, modelId: model.id };
 			if (!engine.models.has(choice))
 				throw new RequestError("bad_request", `Unknown model: ${model.provider}/${model.id}`);
-			await registry.setModel(sessionId, choice);
+			await registry.setModel(sessionId, choice, client.userId, sessionOnly, thinkingLevel);
+			if (!sessionOnly) broadcast({ type: "model_defaults_changed" });
 			return empty;
 		},
 		"projects.list": async () => {
@@ -382,12 +406,17 @@ export function createHandler(options: {
 		},
 		// Every project is trusted: the gateway loads nothing from a project but its instruction files.
 		"projects.setTrust": () => empty,
-		"settings.get": () => ({ pi: settingsOf().pi, resources: [], argon: settingsOf().argon }),
+		"settings.get": (_, client) => ({
+			pi: settingsOf().piFor(client.userId),
+			resources: [],
+			argon: settingsOf().argon,
+		}),
 		"settings.update": async ({ pi, argon }) => {
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
 			engine.recheckExternalApprovals();
 			// A new default permission mode shows in every session that follows it.
 			await registry.refreshAll();
+			if (pi && ("defaultModel" in pi || "defaultThinkingLevel" in pi)) await registry.syncDrafts();
 			return empty;
 		},
 		"providers.list": async (_, client) => {
@@ -424,6 +453,8 @@ export function createHandler(options: {
 			await changeProviders(() => engine.models.remove(id));
 			// Nothing is left pointing at a provider that is gone: what named it falls back to what there is.
 			for (const entry of naming) entry.clear();
+			engine.settings.forgetProvider(id);
+			broadcast({ type: "model_defaults_changed" });
 			return { cleared: naming.map((entry) => entry.label) };
 		},
 		"providers.discoverModels": async ({ baseUrl, apiKey, providerId, api, headers }) => {

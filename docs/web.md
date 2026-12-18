@@ -42,6 +42,8 @@
 
 在「设置 → 供应商」添加账号。同一类型可添加多个实例，例如「个人」和「公司」。点「管理模型」可直接修改可见列表，展开「连接设置」可修改地址和认证。内置供应商列出自带的目录。兼容接口通过「从该地址获取」预览模型，勾选后保存。全选和取消只作用于当前筛选结果。手动输入模型 ID 后按回车或点加号，可设置显示名称、上下文长度和推理能力。[目录合并逻辑](../packages/web/src/components/settings/provider-catalog.ts)
 
+[模型选择器](../packages/web/src/components/ModelCombobox.tsx) 支持按账号筛选，搜索账号、模型名和 ID。收藏按网关环境、用户、实例和模型区分，保存在当前客户端。切换时勾选「仅本会话」可保留个人默认值。运行中修改会在下一轮生效。详见[持久化行为](gateway.md#提供方和模型)。
+
 ## 窗口如何连上网关
 
 [Shell](../packages/web/src/App.tsx) 优先接收配对链接，再读[连接配置](../packages/web/src/lib/connection.ts)。未配置时显示连接页。有配置时，`useApp.connect` 创建 `WebSocketAgentClient`、`SessionMirror`、缓存管理和事件订阅。连接后刷新会话、项目、模型、用户等，按环境尝试打开上一次的会话。首次 owner 命名由 `AdminSetup` 提示，和 `Onboarding` 分开。

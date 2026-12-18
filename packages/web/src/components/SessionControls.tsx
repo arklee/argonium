@@ -32,18 +32,15 @@ export const toolbarButton =
 
 export function ModelPicker({ session }: { session: SessionState }) {
 	const setModel = useApp((s) => s.setModel);
-	const setThinkingLevel = useApp((s) => s.setThinkingLevel);
+	const allowTemporary = useApp((s) => s.hasCapability("models.preferences"));
 	return (
 		<ModelCombobox
-			value={
-				session.model && session.modelPool
-					? { provider: session.modelPool, id: session.model.id, pool: true }
-					: session.model
-			}
+			align="start"
+			value={session.model}
 			cwd={session.cwd}
-			onChange={(model, thinkingLevel) =>
-				void setModel(model).then(() => (thinkingLevel ? setThinkingLevel(thinkingLevel) : undefined))
-			}
+			allowTemporary={allowTemporary}
+			running={session.status === "running" && allowTemporary}
+			onChange={(model, level, sessionOnly) => void setModel(model, level, sessionOnly)}
 			className={`${toolbarButton} min-w-0 max-w-48 gap-1 [&>svg]:size-3.5`}
 		/>
 	);

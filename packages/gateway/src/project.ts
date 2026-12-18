@@ -178,7 +178,8 @@ export function projectSession(
 	if (meta.name !== undefined) state.name = meta.name;
 	const live = (view.docs["pi.live"] ?? {}) as LiveDoc;
 	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
-	const agent = view.docs["pi.agent"] as
+	const pending = (view.docs["argonium.selection"] as { next?: unknown } | undefined)?.next;
+	const agent = (pending ?? view.docs["pi.agent"]) as
 		| { model?: { provider: string; modelId: string }; thinkingLevel?: string }
 		| undefined;
 

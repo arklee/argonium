@@ -881,6 +881,13 @@ export const en = {
 		zoomOut: "Zoom out",
 	},
 	models: {
+		allAccounts: "All accounts",
+		starred: "Favorites",
+		noStars: "Star a model to add it here",
+		star: "Favorite {{name}}",
+		temporary: "Only this chat",
+		temporaryHint: "Keep the default model for new chats unchanged",
+		nextTurn: "Changes take effect on the next turn.",
 		connectProvider: "Connect a provider…",
 		empty: "No models available",
 		manageProviders: "Manage providers…",

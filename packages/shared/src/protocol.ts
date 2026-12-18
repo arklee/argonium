@@ -172,6 +172,7 @@ export type Capability =
 	| "planMode"
 	| "models.catalogRefresh"
 	| "models.maxThinking"
+	| "models.preferences"
 	| "providers.builtinModels"
 	| "providers.instances"
 	| "providers.account"
@@ -307,6 +308,8 @@ export interface ModelRef {
 }
 
 export interface ModelInfo extends ModelRef {
+	/** The account label of the provider instance. */
+	providerName?: string;
 	name: string;
 	reasoning: boolean;
 	/** In display order. Absent on older backends. */
@@ -2328,6 +2331,7 @@ export type GlobalEvent =
 	| { type: "tools_status"; status: SearchToolsStatus }
 	/** Providers, their auth state or their models changed (login, logout, plugin changes). */
 	| { type: "providers_changed" }
+	| { type: "model_defaults_changed" }
 	| { type: "auth_flow"; flow: AuthFlow }
 	/**
 	 * An extension in `fromSessionId` started or switched to another session (pi's newSession / fork /
@@ -3030,7 +3034,14 @@ export interface Methods {
 	 * last report per session for extensions' getEditorText. With several clients the last report wins.
 	 */
 	"sessions.reportEditorText": { params: { sessionId: string; text: string }; result: Record<string, never> };
-	"sessions.setModel": { params: { sessionId: string; model: ModelRef }; result: Record<string, never> };
+	"models.setDefaults": {
+		params: Pick<PiSettings, "defaultModel" | "defaultThinkingLevel">;
+		result: Record<string, never>;
+	};
+	"sessions.setModel": {
+		params: { sessionId: string; model: ModelRef; sessionOnly?: boolean; thinkingLevel?: ThinkingLevel };
+		result: Record<string, never>;
+	};
 	"sessions.setThinkingLevel": {
 		params: { sessionId: string; level: ThinkingLevel };
 		result: Record<string, never>;

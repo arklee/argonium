@@ -426,6 +426,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 
 	const describe = (model: Model<string>): ModelInfo => ({
 		provider: model.provider,
+		providerName: state.providers[model.provider]?.name,
 		id: model.id,
 		name: model.name,
 		reasoning: model.reasoning,

@@ -19,6 +19,7 @@ import {
 	defineExtension,
 	defineSignal,
 	defineTool,
+	GenerationTask,
 	Harness,
 	hook,
 	InboxDoc,
@@ -35,6 +36,7 @@ import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-sch
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
+import { OWNER_ID } from "./devices.ts";
 import { approvalFileVersion, openPreviews } from "./diffs.ts";
 import { EditUndo } from "./edit-undo.ts";
 import { JobManager } from "./exec/jobs.ts";
@@ -137,6 +139,20 @@ const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject> }>({
 	checkpointWhen: () => false,
 });
 
+/** A choice made mid-run is visible to clients immediately, but never changes a tool loop in flight. */
+const Selection = defineDoc<{
+	temporary?: boolean;
+	next?: { model: { provider: string; modelId: string }; thinkingLevel: string };
+}>({
+	kind: "argonium.selection",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({}),
+	checkpointWhen: () => false,
+});
+
 export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" | "invalid";
 export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
 
@@ -165,10 +181,11 @@ export interface Engine {
 	showBranch(id: string, conversationId: number | string): Promise<SessionRecord>;
 	/** One short model answer outside any conversation (session titles). Undefined when the model cannot be reached. */
 	ask(model: ModelChoice, systemPrompt: string, text: string): Promise<string | undefined>;
-	/** Applies from the next model request; a running request keeps what it started with. */
-	setModel(id: string, model: ModelChoice): Promise<void>;
+	/** Configure the next run. Automatic changes never override an explicitly pinned draft. */
+	setModel(id: string, model: ModelChoice, level: string, mode: "temporary" | "normal" | "draft"): Promise<void>;
+	defaultFor(user: string): ModelChoice;
 	sessionsUsingProvider(provider: string): Promise<number>;
-	setThinkingLevel(id: string, level: string): Promise<void>;
+	setThinkingLevel(id: string, level: string): Promise<ModelChoice>;
 	/** The mode a session's tool calls are checked against. */
 	permissionMode(id: string): PermissionMode;
 	/** Change a session's mode; calls already waiting that the new mode lets through run. */
@@ -690,6 +707,27 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 	});
 
+	async function applySelection(id: Conversation["id"], answered = false) {
+		await harness.commit(async (tx) => {
+			const selection = await tx.doc(Selection, id);
+			if (!selection.next || (!answered && (await tx.doc(LiveDoc, id)).run)) return;
+			Object.assign(await tx.doc(AgentDoc, id), selection.next);
+			delete selection.next;
+		}, context);
+	}
+	const modelSelection = defineExtension({
+		name: "argonium-model-selection",
+		hooks: [
+			hook(GenerationTask, {
+				afterRun: async (_run, api) => {
+					// Commit before queued follow-ups can start.
+					if ((await harness.snapshot(Selection, api.conversationId, context))?.next)
+						await applySelection(api.conversationId, true);
+					return undefined;
+				},
+			}),
+		],
+	});
 	const Approvals = defineExtension({
 		name: "argonium-approvals",
 		hooks: [
@@ -917,6 +955,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	});
 	registry.install(codingTools);
 	registry.install(Approvals);
+	registry.install(modelSelection);
 	// What a subagent is told about being one, and what the others are told they can start.
 	const childOf = (conversationId: unknown) => {
 		const key = String(conversationId);
@@ -977,7 +1016,14 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// Read at every use: a setting changed in a client applies from the next request.
 			settings: () => ({
 				// Every conversation's extensions; a subagent's adds its rules to these.
-				extensions: [promptExtension, codingTools, Approvals, subagentsExtension, ...(installed ? [codemode] : [])],
+				extensions: [
+					promptExtension,
+					codingTools,
+					Approvals,
+					modelSelection,
+					subagentsExtension,
+					...(installed ? [codemode] : []),
+				],
 				steeringMode: settings.pi.steeringMode,
 				followUpMode: settings.pi.followUpMode,
 				compaction: { enabled: settings.pi.compaction },
@@ -1047,11 +1093,19 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		if (job.end?.kind === "killed" && !byUser) return;
 		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet);
 	});
-	const startingAgent = (model: ModelChoice, cwd: string) => {
+	const defaultFor = (user: string) => {
+		const ref = settings.piFor(user).defaultModel;
+		const choice = ref && { provider: ref.provider, modelId: ref.id };
+		return choice && models.has(choice) ? choice : models.model;
+	};
+	const levelFor = (model: ModelChoice, level?: string) => {
 		const known = models.models.getModel(model.provider, model.modelId);
-		const wanted = settings.pi.defaultThinkingLevel ?? "medium";
+		const wanted = level ?? settings.pi.defaultThinkingLevel ?? "medium";
 		// A model that cannot reason gets "off"; one that can gets the nearest level it supports.
-		const thinkingLevel = known ? clampThinkingLevel(known as never, wanted as never) : undefined;
+		return known ? clampThinkingLevel(known as never, wanted as never) : undefined;
+	};
+	const startingAgent = (model: ModelChoice, cwd: string, level?: string) => {
+		const thinkingLevel = levelFor(model, level);
 		return { model, cwd, ...(thinkingLevel ? { thinkingLevel } : {}) };
 	};
 	const conversationOf = async (id: string) => {
@@ -1175,9 +1229,13 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return record;
 			});
 		},
+		defaultFor,
 		async createSession(cwd, createdBy) {
+			const user = createdBy ?? OWNER_ID;
+			const model = defaultFor(user);
+			const level = settings.levelFor(user, { provider: model.provider, id: model.modelId });
 			const conversation = await harness.createConversation(
-				{ ownership: { kind: "ownerless" }, agent: startingAgent(models.model, cwd) },
+				{ ownership: { kind: "ownerless" }, agent: startingAgent(model, cwd, level) },
 				context,
 			);
 			const id = sessionIdOf(conversation.id as never);
@@ -1250,26 +1308,47 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			let count = 0;
 			for (const record of Object.values(index)) {
 				if (record.deleted || record.parent || !record.messageCount) continue;
-				const agent = (await harness.snapshot(AgentDoc, record.conversationId as never, context)) as
+				const pending = await harness.snapshot(Selection, record.conversationId as never, context);
+				const agent = (pending?.next ?? (await harness.snapshot(AgentDoc, record.conversationId as never, context))) as
 					| { model?: ModelChoice }
 					| undefined;
 				if (agent?.model?.provider === provider) count++;
 			}
 			return count;
 		},
-		async setModel(id, model) {
-			const conversation = await required(id);
-			const agent = (await harness.snapshot(AgentDoc, conversation.id, context)) as
-				| { thinkingLevel?: string }
-				| undefined;
-			const known = models.models.getModel(model.provider, model.modelId);
-			// The level the session had may not exist on the new model.
-			const thinkingLevel =
-				known && agent?.thinkingLevel ? clampThinkingLevel(known as never, agent.thinkingLevel as never) : undefined;
-			await conversation.configure({ model, ...(thinkingLevel ? { thinkingLevel } : {}) }, context);
+		async setModel(id, model, level, mode) {
+			const chat = await required(id);
+			const thinkingLevel = levelFor(model, level);
+			await harness.commit(async (tx) => {
+				const selection = await tx.doc(Selection, chat.id);
+				const { run } = await tx.doc(LiveDoc, chat.id);
+				if (mode === "draft" && (selection.temporary || run)) return;
+				selection.temporary = mode === "temporary";
+				const next = { model: { ...model }, thinkingLevel: thinkingLevel ?? "off" };
+				if (run && !run.afterRun) selection.next = next;
+				else {
+					Object.assign(await tx.doc(AgentDoc, chat.id), next);
+					delete selection.next;
+				}
+			}, context);
 		},
 		async setThinkingLevel(id, level) {
-			await (await required(id)).configure({ thinkingLevel: level as never }, context);
+			const chat = await required(id);
+			return harness.commit(async (tx) => {
+				const selection = await tx.doc(Selection, chat.id);
+				const agent = await tx.doc(AgentDoc, chat.id);
+				const model = selection.next?.model ?? agent.model;
+				if (!model || !models.info(model)?.thinkingLevels?.includes(level))
+					throw new Error("Unsupported thinking level");
+				const { run } = await tx.doc(LiveDoc, chat.id);
+				const next = { model: { provider: model.provider, modelId: model.modelId }, thinkingLevel: level };
+				if (run && !run.afterRun) selection.next = next;
+				else {
+					Object.assign(agent, next);
+					delete selection.next;
+				}
+				return next.model;
+			}, context);
 		},
 		permissionMode: modeOf,
 		async setPermissionMode(id, mode) {
@@ -1336,12 +1415,32 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// The protocol's clients keep the whole transcript for now, so the window is effectively unbounded.
 			// Paging through Durable's windowed view is a later protocol change.
 			const watch = await conversation.watch(context, { min: 5000, max: 10000 });
-			listener(watch.value as unknown as DurableView);
+			// Durable's conversation watch includes only built-in documents. Subscribe to our selection separately.
+			let selection = await harness.watchDoc(Selection, conversation.id, context);
+			if (!selection) {
+				await harness.commit(async (tx) => {
+					await tx.doc(Selection, conversation.id);
+				}, context);
+				selection = await harness.watchDoc(Selection, conversation.id, context);
+			}
+			const publish = async () => {
+				const view = watch.value as unknown as DurableView;
+				const chosen = selection?.value;
+				if (chosen?.next && !(view.docs["pi.live"] as { run?: unknown } | undefined)?.run) {
+					// Aborts and failures skip afterRun. This also covers recovery after a restart.
+					await applySelection(conversation.id);
+				}
+				listener(chosen?.next ? { ...view, docs: { ...view.docs, "argonium.selection": chosen } } : view);
+			};
+			await publish();
 			watch.start(async (call) => {
-				if (call.kind === "value") listener(call.value as unknown as DurableView);
+				if (call.kind === "value") await publish();
+			});
+			selection?.start(async (call) => {
+				if (call.kind === "value") await publish();
 			});
 			return async () => {
-				await watch.stop();
+				await Promise.all([watch.stop(), selection?.stop()]);
 			};
 		},
 		async compact(id, instructions) {

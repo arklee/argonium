@@ -5,10 +5,20 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ArgonSettings, PermissionRule, PiSettings } from "@argonium/shared";
+import type { ArgonSettings, ModelRef, PermissionRule, PiSettings, ThinkingLevel } from "@argonium/shared";
 import type { GatewayConfig } from "./config.ts";
 
+export type ModelDefaults = Pick<PiSettings, "defaultModel" | "defaultThinkingLevel">;
+type Preferences = ModelDefaults & { levels?: Record<string, ThinkingLevel> };
+
 export interface SettingsStore {
+	piFor(user: string): PiSettings;
+	levelFor(user: string, model: ModelRef): ThinkingLevel;
+	saveDefaults(user: string, patch: ModelDefaults): void;
+	rememberLevel(user: string, model: ModelRef, level: ThinkingLevel): void;
+	hasDefault(provider: string): boolean;
+	forgetProvider(provider: string): void;
+	forgetUser(user: string): void;
 	readonly pi: PiSettings;
 	readonly argon: ArgonSettings;
 	update(change: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> }): void;
@@ -18,9 +28,11 @@ export interface SettingsStore {
 
 export function openSettings(config: GatewayConfig): SettingsStore {
 	const file = join(config.home, "settings.json");
-	const stored: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> } = existsSync(file)
-		? JSON.parse(readFileSync(file, "utf8"))
-		: {};
+	const stored: {
+		preferences?: Record<string, Preferences>;
+		pi?: Partial<PiSettings>;
+		argon?: Partial<ArgonSettings>;
+	} = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 	const save = () => writeFileSync(file, JSON.stringify(stored, null, "\t"), { mode: 0o600 });
 	const piDefaults: PiSettings = {
 		steeringMode: "one-at-a-time",
@@ -40,7 +52,54 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 		permissions: { defaultMode: config.permission === "auto" ? "full-access" : "workspace-write", rules: [] },
 		sandbox: { allowedDomains: [] },
 	};
+	stored.preferences ??= {};
+	const preferences = stored.preferences;
 	return {
+		piFor(user) {
+			const { defaultModel, defaultThinkingLevel } = preferences[user] ?? {};
+			const pi = this.pi;
+			return {
+				...pi,
+				defaultModel: defaultModel ?? pi.defaultModel,
+				defaultThinkingLevel: defaultThinkingLevel ?? pi.defaultThinkingLevel,
+			};
+		},
+		levelFor(user, model) {
+			return (
+				preferences[user]?.levels?.[JSON.stringify([model.provider, model.id])] ??
+				this.piFor(user).defaultThinkingLevel ??
+				"medium"
+			);
+		},
+		saveDefaults(user, patch) {
+			preferences[user] ??= {};
+			const pref = preferences[user];
+			if ("defaultModel" in patch) pref.defaultModel = patch.defaultModel;
+			if ("defaultThinkingLevel" in patch) pref.defaultThinkingLevel = patch.defaultThinkingLevel;
+			save();
+		},
+		rememberLevel(user, model, level) {
+			preferences[user] ??= {};
+			const pref = preferences[user];
+			pref.levels ??= {};
+			pref.levels[JSON.stringify([model.provider, model.id])] = level;
+			save();
+		},
+		hasDefault(provider) {
+			return Object.values(preferences).some((p) => p.defaultModel?.provider === provider);
+		},
+		forgetProvider(provider) {
+			for (const pref of Object.values(preferences)) {
+				if (pref.defaultModel?.provider === provider) delete pref.defaultModel;
+				if (pref.levels)
+					for (const key of Object.keys(pref.levels)) if (JSON.parse(key)[0] === provider) delete pref.levels[key];
+			}
+			save();
+		},
+		forgetUser(user) {
+			delete preferences[user];
+			save();
+		},
 		get pi() {
 			return { ...piDefaults, ...stored.pi };
 		},

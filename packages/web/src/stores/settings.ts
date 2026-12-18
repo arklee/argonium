@@ -269,6 +269,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		if (event.type === "resources_changed" && get().open) {
 			void get().refreshSettings();
 		}
+		if (event.type === "model_defaults_changed" && get().open) void get().refreshSettings();
 		if (event.type === "providers_changed" && get().open) {
 			void get().refreshProviders();
 			void get().refreshPlugins();
@@ -396,7 +397,12 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		const current = get().settings;
 		if (current) set({ settings: { ...current, pi: { ...current.pi, ...patch } } });
 		try {
-			await getClient().request("settings.update", { pi: patch });
+			if (
+				getClient().hasCapability("models.preferences") &&
+				Object.keys(patch).every((key) => key === "defaultModel" || key === "defaultThinkingLevel")
+			)
+				await getClient().request("models.setDefaults", patch);
+			else await getClient().request("settings.update", { pi: patch });
 		} catch (e) {
 			toast.error(t("notifications.save", { error: errorMessage(e) }));
 		}

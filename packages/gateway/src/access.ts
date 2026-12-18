@@ -25,6 +25,7 @@ const READ = new Set<string>([
 	"devices.list",
 	"users.list",
 	"models.list",
+	"models.setDefaults",
 	"projects.list",
 	"onboarding.get",
 	"onboarding.update",
