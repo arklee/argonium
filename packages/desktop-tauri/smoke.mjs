@@ -45,6 +45,7 @@ function check(binary, fragment) {
 	});
 	const result = JSON.parse(output.match(/ARGONIUM_SMOKE (.+)/)[1]);
 	assert(result.rendered && result.crypto && result.connected);
+	assert.equal(result.chrome, "darwin");
 	assert.equal(result.local, !fragment);
 	console.log(binary.split("/").at(-1), result);
 }

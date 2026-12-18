@@ -94,7 +94,10 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 	}, [selected]);
 	return (
 		<>
-			<div className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2">
+			<div
+				data-tauri-drag-region="deep"
+				className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2"
+			>
 				<div
 					ref={active}
 					role="tablist"
@@ -129,6 +132,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 								<ContextMenuTrigger asChild>
 									{/* biome-ignore lint/a11y/noStaticElementInteractions: Drag handle around separate selection and close buttons. */}
 									<div
+										data-tauri-drag-region="false"
 										draggable
 										className={cn(
 											"group/tab flex h-8 max-w-44 shrink-0 items-center rounded-lg text-[13px] text-muted-foreground hover:bg-muted/60 hover:text-foreground",

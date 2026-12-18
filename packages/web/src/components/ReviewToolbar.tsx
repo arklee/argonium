@@ -39,6 +39,7 @@ export function ReviewToolbar({
 	const activeStyle = "bg-card text-foreground shadow-xs ring-1 ring-border/65 hover:bg-card";
 	return (
 		<div
+			data-tauri-drag-region={expanded || onlyReview ? "deep" : undefined}
 			className={cn(
 				"@container/toolbar flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 px-2 py-2",
 				(expanded || onlyReview) && "window-side-panel-header",

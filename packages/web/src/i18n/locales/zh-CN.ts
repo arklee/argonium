@@ -3320,6 +3320,7 @@ export const zhCN = {
 		decidedBy: "由扩展 <path>{{path}}</path> 决定。",
 	},
 	window: {
+		menu: "应用菜单",
 		close: "关闭",
 		maximize: "最大化",
 		minimize: "最小化",

@@ -535,9 +535,12 @@ export function Sidebar() {
 				)}
 			>
 				{/* Keeps its width while the sidebar slides shut, so the content does not reflow. */}
-				<div style={{ width }} className="flex h-full flex-col">
-					<div className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3">
-						<Mark className="size-5 text-primary" />
+				<div style={{ width }} className="@container/sidebar flex h-full flex-col">
+					<div
+						data-tauri-drag-region="deep"
+						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
+					>
+						<Mark className="size-5 text-primary @max-[248px]/sidebar:hidden" />
 						<span className="text-[16px] font-semibold tracking-tight">Argonium</span>
 					</div>
 					<div className="px-3 pt-3 pb-4">

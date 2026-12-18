@@ -163,6 +163,7 @@ export function PlanReview({
 	return (
 		<div className="@container/plan flex min-h-0 flex-1 flex-col">
 			<div
+				data-tauri-drag-region={expanded ? "deep" : undefined}
 				className={cn(
 					"flex min-h-12 shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2",
 					expanded && "window-side-panel-header",

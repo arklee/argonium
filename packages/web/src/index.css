@@ -545,7 +545,7 @@ body {
 	padding-top: 48px;
 }
 
-/* Keep Linux window buttons usable while trying window chrome in onboarding. */
+/* Keep window buttons usable during onboarding. */
 :root:has(.window-onboarding-drag) .window-controls {
 	z-index: 60;
 }
@@ -589,7 +589,8 @@ body {
 	--sidebar-toggle-space: calc(var(--sidebar-toggle-left) + 28px + 6px);
 }
 :root[data-window-chrome="darwin"] {
-	--sidebar-toggle-left: 74px;
+	/* The native group ends at x=72 on macOS with 14px buttons. */
+	--sidebar-toggle-left: 82px;
 }
 .sidebar-toggle {
 	position: fixed;
@@ -627,6 +628,11 @@ body {
 		calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 150px)) + 12px)
 	);
 }
+:root[data-window-chrome="win32"]:has(.window-controls) {
+	/* App menu, three caption buttons, and a gap before the toolbar. */
+	--caption-width: clamp(32px, 9vw, 46px);
+	--window-controls-space: calc(36px + 3 * var(--caption-width) + 8px);
+}
 
 :root[data-window-chrome="linux"] {
 	/* Three 40px buttons, gaps and the right inset of .window-controls. */
@@ -643,6 +649,9 @@ body {
 }
 :root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) .window-offline-banner {
 	padding-right: var(--window-controls-space);
+}
+:root[data-window-chrome][data-sidebar-collapsed] .window-offline-banner:not(:empty) {
+	padding-left: var(--sidebar-toggle-space);
 }
 
 /* Keep content at its expanded width while the outer panel slides shut. */

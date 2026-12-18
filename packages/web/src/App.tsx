@@ -49,7 +49,7 @@ export function App() {
 	useExtensionClientSlots();
 	return (
 		<TooltipProvider delayDuration={300}>
-			<div className="window-drag-strip" aria-hidden="true" />
+			<div data-tauri-drag-region="" className="window-drag-strip" aria-hidden="true" />
 			<WindowControls />
 			<RenderBoundary fallback={(error) => <AppCrashFallback error={error} />}>
 				<Shell />

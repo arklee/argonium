@@ -29,7 +29,7 @@ async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Resu
         let mut gateway = host.gateway.lock().unwrap();
         gateway.local = false;
         let local = gateway.url();
-        let mut result = json!({"local":local,"smoke":host.smoke});
+        let mut result = json!({"local":local,"smoke":host.smoke,"chrome":window_chrome()});
         if let Some(fragment) = gateway.fragment.take() {
             result["fragment"] = json!(fragment);
         } else if gateway.runtime.is_some()
@@ -143,6 +143,21 @@ fn smoke_result(app: AppHandle, result: Value) {
 #[tauri::command]
 fn focus_main(app: AppHandle) {
     focus(&app);
+}
+
+// Use the same layout hints as the Web header. Keep the system frame on Linux.
+fn window_chrome() -> Option<&'static str> {
+    match env::consts::OS {
+        "macos" => Some("darwin"),
+        "windows" => Some("win32"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+fn show_window_menu(window: WebviewWindow) -> Result<(), String> {
+    let menu = window.menu().ok_or("No window menu")?;
+    window.popup_menu(&menu).map_err(err)
 }
 
 fn focus(app: &AppHandle) {
@@ -302,7 +317,7 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
     });
     app.set_menu(menu(app.handle(), settings)?)?;
     let handle = app.handle().clone();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(app.config().product_name.clone().unwrap_or_default())
         .inner_size(1280., 840.)
         .min_inner_size(380., 480.)
@@ -315,8 +330,18 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
                 let _ = handle.opener().open_url(url.as_str(), None::<String>);
             }
             tauri::webview::NewWindowResponse::Deny
-        })
-        .build()?;
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        // This inset centers the native buttons on the 48pt header.
+        .traffic_light_position(tauri::LogicalPosition::new(12., 26.));
+    #[cfg(windows)]
+    let builder = builder.decorations(false);
+    let _window = builder.build()?;
+    #[cfg(windows)]
+    _window.hide_menu()?;
     let handle = app.handle().clone();
     if smoke {
         std::thread::spawn(move || {
@@ -375,6 +400,7 @@ fn main() {
             files,
             notify,
             focus_main,
+            show_window_menu,
             smoke_result
         ])
         .setup(move |app| setup(app, smoke))

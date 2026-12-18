@@ -56,7 +56,10 @@ function Frame({ session }: { session: SessionState }) {
 			className="@container/panels relative flex min-h-0 flex-1"
 		>
 			<div className={cn("flex min-w-0 flex-1 flex-col", panelVisible && "@max-[42.5rem]/panels:invisible")}>
-				<header className="window-chat-header @container/header flex h-12 shrink-0 items-center gap-2 px-5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3">
+				<header
+					data-tauri-drag-region="deep"
+					className="window-chat-header @container/header flex h-12 shrink-0 items-center gap-2 px-5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3"
+				>
 					{!empty && (
 						<div
 							className="hidden max-w-[30%] items-center gap-2 text-[13px] text-muted-foreground @md/header:flex"

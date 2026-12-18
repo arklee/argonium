@@ -1,5 +1,6 @@
 // Desktop-only entrypoint. No framework imports or privileged plugins in the shared Web app.
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 const listeners = new Set();
 const notices = new Map();
@@ -10,6 +11,8 @@ const boot = await invoke("bootstrap", {
 	remote: localStorage.getItem(remoteKey) === "true",
 	active: active(),
 });
+if (boot.chrome) document.documentElement.dataset.windowChrome = boot.chrome;
+const nativeWindow = getCurrentWindow();
 if (boot.error)
 	window.alert(`Could not start the local gateway. You can still connect to another gateway.\n${boot.error}`);
 if (boot.fragment) {
@@ -25,6 +28,16 @@ function files(action, path) {
 	return invoke("files", { action, path });
 }
 window.argonDesktop = {
+	caption:
+		boot.chrome === "win32"
+			? {
+					isMaximized: () => nativeWindow.isMaximized(),
+					minimize: () => nativeWindow.minimize().catch(report),
+					toggleMaximize: () => nativeWindow.toggleMaximize().catch(report),
+					close: () => nativeWindow.close().catch(report),
+					showMenu: () => invoke("show_window_menu").catch(report),
+				}
+			: undefined,
 	...(boot.token
 		? {
 				pickDirectory: (path) => files("pick", path),
@@ -92,6 +105,7 @@ if (boot.smoke) {
 			invoke("smoke_result", {
 				result: {
 					connected,
+					chrome: document.documentElement.dataset.windowChrome,
 					denied,
 					rendered: !!document.querySelector("#root > *"),
 					local: !!isLocal(),

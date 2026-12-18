@@ -1,0 +1,11 @@
+{
+	"identifier": "caption",
+	"platforms": ["windows"],
+	"windows": ["main"],
+	"permissions": [
+		"core:window:allow-is-maximized",
+		"core:window:allow-minimize",
+		"core:window:allow-toggle-maximize",
+		"core:window:allow-close"
+	]
+}

@@ -461,4 +461,9 @@ export interface ArgonDesktopBridge {
 	updates?: DesktopUpdatesBridge;
 	/** Linux only. */
 	window?: DesktopWindowBridge;
+	/** Window buttons for shells that draw their own Windows title bar. */
+	caption?: Pick<DesktopWindowBridge, "minimize" | "toggleMaximize" | "close"> & {
+		isMaximized(): Promise<boolean>;
+		showMenu(): void;
+	};
 }

@@ -3398,6 +3398,7 @@ export const en = {
 		decidedBy: "Decided by the extension <path>{{path}}</path>.",
 	},
 	window: {
+		menu: "Application menu",
 		close: "Close",
 		maximize: "Maximize",
 		minimize: "Minimize",

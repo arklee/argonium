@@ -209,7 +209,10 @@ function OnboardingFlow({
 	);
 
 	return (
-		<div className="window-onboarding-drag fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-sm sm:p-8">
+		<div
+			data-tauri-drag-region=""
+			className="window-onboarding-drag fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4 backdrop-blur-sm sm:p-8"
+		>
 			<div
 				role="dialog"
 				aria-modal="true"
