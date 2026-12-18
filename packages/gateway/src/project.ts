@@ -184,6 +184,7 @@ export function projectSession(
 		| undefined;
 
 	const items: TranscriptItem[] = [];
+	let contextTokens: number | null = null;
 	const tools: Record<string, ToolCallState> = {};
 	const seen = new Set<string>();
 	const unique = (id: string) => {
@@ -207,12 +208,16 @@ export function projectSession(
 			if (block.type !== "toolCall" || tools[block.toolCallId]) continue;
 			tools[block.toolCallId] = { toolCallId: block.toolCallId, name: block.name, args: block.args, status: "pending" };
 		}
+		const usage = cached?.usage ?? usageOf(message);
+		if (usage && !streaming) {
+			state.lastUsage = usage;
+			const tokens = usage.totalTokens || usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+			if (tokens > 0 && message.stopReason !== "aborted" && message.stopReason !== "error") contextTokens = tokens;
+		}
 		if (cached) {
 			items.push(cached);
-			if (cached.usage) state.lastUsage = cached.usage;
 			return;
 		}
-		const usage = usageOf(message);
 		const row: MessageRow = {
 			kind: "assistant",
 			// A streamed answer and its committed entry carry the same message timestamp, so the item keeps its id
@@ -233,10 +238,10 @@ export function projectSession(
 		};
 		items.push(row);
 		if (entry) committedRows.set(entry, { message, row });
-		if (usage && !streaming) state.lastUsage = usage;
 	};
 
 	for (const entry of view.entries) {
+		if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") contextTokens = null;
 		const message = entry.model?.[entry.model.length - 1];
 		if (!message) continue;
 		const entryId = String(entry.id);
@@ -510,9 +515,7 @@ export function projectSession(
 				: state.availableThinkingLevels[0]!;
 		if (info?.contextWindow) {
 			// The last answer's request is the best measure of what the next one starts from.
-			const tokens = state.lastUsage
-				? state.lastUsage.input + state.lastUsage.cacheRead + state.lastUsage.cacheWrite + state.lastUsage.output
-				: null;
+			const tokens = contextTokens;
 			state.contextUsage = {
 				tokens,
 				contextWindow: info.contextWindow,

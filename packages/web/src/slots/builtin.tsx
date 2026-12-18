@@ -1,7 +1,7 @@
-import { Activity, FileText, GitBranch, ListTodo, SquareTerminal } from "lucide-react";
+import { ChartPie, FileText, GitBranch, ListTodo, SquareTerminal } from "lucide-react";
+import { ContextPanel } from "@/components/ContextPanel";
 import { FileEditorMainView, FilesTab } from "@/components/FilePanel";
 import { GitTab } from "@/components/GitTab";
-import { SessionInspectorMainView, SessionInspectorTab } from "@/components/inspector/SessionInspectorPanel";
 import { JobsPanel } from "@/components/JobsPanel";
 import { TerminalTab } from "@/components/TerminalTab";
 import { canExpandEditor, fileNavigationService } from "@/gui/adapters/file-navigation";
@@ -57,12 +57,11 @@ export function registerBuiltinSlots(): void {
 		component: JobsPanel,
 	});
 	registerSlot("sidePanel.tab", {
-		id: "tree",
+		id: "context",
 		order: 50,
-		owner: { capability: "sessions.tree" },
-		icon: Activity,
-		title: (t) => t("sidePanel.inspector"),
-		component: SessionInspectorTab,
-		main: { scope: "session", component: SessionInspectorMainView },
+		owner: { capability: "sessions.contextBreakdown" },
+		icon: ChartPie,
+		title: (t) => t("context.title"),
+		component: ContextPanel,
 	});
 }

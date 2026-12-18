@@ -79,7 +79,7 @@ afterEach(() => {
 	useTreeView.setState(useTreeView.getInitialState(), true);
 });
 
-const nativeActions = ["chat.fork", "chat.locateInTree", "chat.editAndResend", "chat.regenerate", "chat.continue"];
+const nativeActions = ["chat.fork", "chat.editAndResend", "chat.regenerate", "chat.continue"];
 it("uses native rows for controlled text without inheriting files, images, optimistic messages, or actions", () => {
 	useApp.setState({ sendingPrompt: { sessionId: "parent", userCount: 1, text: "In flight" } });
 	const items = [{ ...user, text: "@private.ts\n\nQuestion" }, assistant];
@@ -99,6 +99,7 @@ it("uses native rows for controlled text without inheriting files, images, optim
 it("limits native controls to the active writable session and resolves child images and file links against the child", () => {
 	const main = renderToStaticMarkup(<Transcript session={parent} />);
 	for (const token of nativeActions) expect(main).toContain(token);
+	expect(main).not.toContain("chat.locateInTree");
 	expect(main).toContain('data-image-session="parent"');
 	const nested = renderToStaticMarkup(<Transcript session={child} compact />);
 	for (const token of nativeActions) expect(nested).not.toContain(token);
@@ -117,15 +118,12 @@ it("rechecks a bound action after session or connection changes", async () => {
 	const forkMessage = vi.fn(async () => {});
 	const continueTurn = vi.fn(async () => {});
 	const switchBranch = vi.fn(async () => {});
-	const locateEntry = vi.fn(async () => {});
 	useApp.setState({ editMessage, forkMessage, continueTurn, switchBranch });
-	useTreeView.setState({ locateEntry });
 	const initial = useApp.getState();
 	const actions = transcriptActions("parent", connection)!;
 	const invoke = async () => {
 		actions.fork("u");
 		actions.resume?.();
-		actions.locate?.("a");
 		actions.switchBranch("u", 1);
 		return actions.edit("u", "changed");
 	};
@@ -141,13 +139,10 @@ it("rechecks a bound action after session or connection changes", async () => {
 		useApp.setState(initial, true);
 	}
 	expect(await invoke()).toBe(true);
-	for (const fn of [forkMessage, continueTurn, locateEntry, switchBranch, editMessage])
-		expect(fn).toHaveBeenCalledTimes(1);
-	expect(locateEntry).toHaveBeenCalledWith("parent", "a");
+	for (const fn of [forkMessage, continueTurn, switchBranch, editMessage]) expect(fn).toHaveBeenCalledTimes(1);
 	expect(forkMessage).toHaveBeenCalledWith("parent", "u");
 	expect(transcriptActions("parent", undefined)).toBeUndefined();
 	expect(transcriptActions("parent", { ...connection, capabilities: [] })).toMatchObject({
-		locate: undefined,
 		resume: undefined,
 	});
 });

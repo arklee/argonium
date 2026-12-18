@@ -66,8 +66,8 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
 	return format.format(value);
 }
 
-export function formatPercent(percent: number): string {
-	return formatNumber(percent / 100, { style: "percent" });
+export function formatPercent(percent: number, maximumFractionDigits = 0): string {
+	return formatNumber(percent / 100, { style: "percent", maximumFractionDigits });
 }
 
 export function formatCurrency(value: number): string {

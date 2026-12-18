@@ -17,6 +17,7 @@ import {
 import type { Conversation } from "@earendil-works/pi-durable";
 import { branchPoints, neighbour } from "./branches.ts";
 import { log } from "./config.ts";
+import { contextBreakdown } from "./context-breakdown.ts";
 import { OWNER_ID } from "./devices.ts";
 import { eventsBetween } from "./diff.ts";
 import { context, type Engine, type SessionRecord } from "./engine.ts";
@@ -713,6 +714,22 @@ export class SessionRegistry {
 		if (!record) throw new SessionNotFound(id);
 		const sources = await this.engine.branchViews(id);
 		return sessionTree(id, sources, record.branches ?? [], record.conversationId, record.labels);
+	}
+
+	async contextBreakdown(id: string) {
+		const session = await this.open(id);
+		const [{ messages, head }, sessionUsage] = await Promise.all([
+			session.conversation.context(context),
+			this.engine.sessionModelUsage(id),
+		]);
+		const snapshot = contextBreakdown(
+			id,
+			messages,
+			session.state.contextUsage?.contextWindow ?? 0,
+			this.engine.settings.pi.compaction,
+			head?.kind === "pi.compaction" ? head.model?.[0]?.timestamp : undefined,
+		);
+		return { ...snapshot, sessionUsage };
 	}
 
 	async getTree(id: string) {

@@ -6,7 +6,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { FileDiff, InteractionResponse, PermissionMode, PermissionRule, PlanModeState } from "@argonium/shared";
+import type {
+	FileDiff,
+	InteractionResponse,
+	PermissionMode,
+	PermissionRule,
+	PlanModeState,
+	UsageInfo,
+} from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
@@ -27,6 +34,7 @@ import {
 	LiveDoc,
 	section,
 	ToolTask,
+	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -36,6 +44,7 @@ import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-sch
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
+import { compactionTokens } from "./context-breakdown.ts";
 import { OWNER_ID } from "./devices.ts";
 import { approvalFileVersion, openPreviews } from "./diffs.ts";
 import { EditUndo } from "./edit-undo.ts";
@@ -203,6 +212,7 @@ export interface Engine {
 	compact(id: string, instructions?: string): Promise<boolean>;
 	/** The change a file-changing tool call was about to make, taken just before it ran. Kept in memory only. */
 	previewOf(toolCallId: string): FileDiff[] | undefined;
+	sessionModelUsage(id: string): Promise<UsageInfo | undefined>;
 	/** A snapshot of every conversation of a session, a fork always after the conversation it came from. */
 	branchViews(id: string): Promise<{ conversationId: number | string; view: DurableView }[]>;
 	planMode(id: string): PlanModeState;
@@ -1026,7 +1036,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				],
 				steeringMode: settings.pi.steeringMode,
 				followUpMode: settings.pi.followUpMode,
-				compaction: { enabled: settings.pi.compaction },
+				compaction: { ...compactionTokens, enabled: settings.pi.compaction },
 				retry: { enabled: settings.pi.retry },
 			}),
 		},
@@ -1463,6 +1473,26 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				.filter((item) => item.sessionId === sessionId)
 				.map(({ rawTaskId: _raw, sessionId: _session, ...item }) => item),
 		onApprovalsChanged: (listener) => void approvalListeners.add(listener),
+		async sessionModelUsage(id) {
+			const record = index[id];
+			if (!record) return;
+			// Each fork starts with an empty ledger. Summing these includes summaries and inactive branches
+			// without charging the shared prefix twice or counting other sessions on the same harness.
+			const total: UsageInfo = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, costTotal: 0 };
+			for (const conversationId of conversationsOf(record.branches ?? [], record.conversationId)) {
+				const ledger = await harness.snapshot(UsageDoc, conversationId as never, context);
+				if (!ledger) continue;
+				for (const usage of Object.values(ledger.models)) {
+					total.input += usage.input;
+					total.output += usage.output;
+					total.cacheRead += usage.cacheRead;
+					total.cacheWrite += usage.cacheWrite;
+					total.totalTokens += usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+					total.costTotal += usage.cost.total;
+				}
+			}
+			return total;
+		},
 		async branchViews(id) {
 			const record = index[id];
 			if (!record) return [];

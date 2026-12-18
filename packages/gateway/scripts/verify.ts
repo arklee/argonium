@@ -809,6 +809,7 @@ async function main() {
 	cloneView.client.close();
 
 	const before = f.state.items.length;
+	const originalUsage = (await req("sessions.getContextBreakdown", { sessionId: sid })).sessionUsage;
 	const last = users().at(-1)!;
 	await req("sessions.editMessage", { sessionId: sid, itemId: last.id, text: "改过的问题", clientMessageId: "f-6" });
 	await f.until("edited answer", () => f.idle() && f.lastAnswer().includes("改过的问题"));
@@ -819,6 +820,17 @@ async function main() {
 			users().at(-1)?.kind === "user" &&
 			(users().at(-1) as { text: string }).text === "改过的问题" &&
 			canonical(f.state) === canonical(g.state),
+	);
+	const breakdown = await req("sessions.getContextBreakdown", { sessionId: sid });
+	check(
+		"上下文按当前分支分类，会话用量保留原分支且不重复计算共享历史",
+		!!originalUsage &&
+			!!f.state.lastUsage &&
+			originalUsage.totalTokens > 0 &&
+			breakdown.sessionUsage?.totalTokens === originalUsage.totalTokens + f.state.lastUsage.totalTokens &&
+			breakdown.categories.some((category) => category.key === "toolCalls") &&
+			breakdown.categories.reduce((n, category) => n + category.tokens, 0) === breakdown.totalTokens,
+		JSON.stringify([originalUsage?.totalTokens, f.state.lastUsage?.totalTokens, breakdown.sessionUsage?.totalTokens]),
 	);
 	const editedId = users().at(-1)!.id;
 	const points = f.state.userBranches ?? [];

@@ -50,6 +50,7 @@ export const CAPABILITIES: string[] = [
 	"interaction.ask",
 	"planMode",
 	"sessions.tree",
+	"sessions.contextBreakdown",
 ];
 
 const ONBOARDING_VERSION = 1;
@@ -187,6 +188,7 @@ export function createHandler(options: {
 		"sessions.fork": ({ sessionId, itemId }) => registry.fork(sessionId, itemId),
 		"sessions.clone": ({ sessionId }) => registry.clone(sessionId),
 		"sessions.getTree": ({ sessionId }) => registry.getTree(sessionId),
+		"sessions.getContextBreakdown": ({ sessionId }) => registry.contextBreakdown(sessionId),
 		"sessions.navigateTree": ({ sessionId, targetId, toLatestLeaf }) =>
 			registry.navigateTree(sessionId, targetId, toLatestLeaf === true),
 		"sessions.setEntryLabel": async ({ sessionId, entryId, label }) => {

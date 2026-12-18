@@ -1,6 +1,5 @@
 import type { ConnectionState } from "@argonium/shared";
 import { useApp } from "@/stores/app";
-import { useTreeView } from "@/stores/tree-view";
 
 /**
  * Only the active, writable native conversation supplies actions. Its compact children and
@@ -40,11 +39,6 @@ export function transcriptActions(sessionId: string, connection: ConnectionState
 		switchBranch(itemId: string, direction: -1 | 1) {
 			void idle()?.switchBranch(sessionId, itemId, direction);
 		},
-		locate: connection.capabilities.includes("sessions.tree")
-			? (itemId: string) => {
-					if (target()) void useTreeView.getState().locateEntry(sessionId, itemId);
-				}
-			: undefined,
 		resume: connection.capabilities.includes("sessions.continue") ? () => void idle()?.continueTurn() : undefined,
 	};
 }

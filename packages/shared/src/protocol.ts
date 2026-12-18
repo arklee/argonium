@@ -876,6 +876,7 @@ export type ContextBreakdownCategoryKey =
 	| "systemTools"
 	| "mcpTools"
 	| "messages"
+	| "toolCalls"
 	| "autocompactBuffer"
 	| "freeSpace";
 
@@ -888,6 +889,10 @@ export interface ContextBreakdownCategory {
 }
 
 export interface ContextBreakdownSnapshot {
+	/** Model spend across this session's branches, including compaction. */
+	sessionUsage?: UsageInfo;
+	/** The total also includes token estimates for entries without provider usage. */
+	estimated?: boolean;
 	sessionId: string;
 	totalTokens: number | null;
 	contextWindow: number;

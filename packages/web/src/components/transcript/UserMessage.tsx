@@ -1,5 +1,5 @@
 import type { BranchPoint } from "@argonium/shared";
-import { ChevronLeft, ChevronRight, GitFork, LocateFixed } from "lucide-react";
+import { ChevronLeft, ChevronRight, GitFork } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileTag } from "@/components/Attachments";
@@ -95,13 +95,6 @@ export function UserMessage({
 				)}
 				<div className="flex gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
 					<CopyButton text={item.text} />
-					{actions?.locate && item.id !== "sending" && (
-						<IconAction
-							title={t("chat.locateInTree")}
-							icon={LocateFixed}
-							onClick={() => actions.locate?.(item.entryId ?? item.id)}
-						/>
-					)}
 					{actions && item.id !== "sending" && (
 						<>
 							<IconAction title={t("chat.fork")} icon={GitFork} onClick={() => actions.fork(item.id)} />

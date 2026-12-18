@@ -1,5 +1,5 @@
 import type { TurnDiff } from "@argonium/shared";
-import { ChevronRight, CircleAlert, CircleStop, Clock, LocateFixed, StepForward } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleStop, Clock, StepForward } from "lucide-react";
 import { memo, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
@@ -122,26 +122,14 @@ interface TurnFooterProps {
 	cwd?: string;
 	/** The transcript's last turn: its actions show without hover. */
 	last: boolean;
-	locate?: (itemId: string) => void;
 	regenerate?: () => void;
 	/** Resume a failed or stopped last turn in place. */
 	continueTurn?: () => void;
 }
 
 /** Under a turn that is not running: failure or stop notice, changed files, then actions and time. */
-function TurnFooterView({
-	sessionId,
-	turn,
-	tools,
-	turnDiff,
-	cwd,
-	last,
-	locate,
-	regenerate,
-	continueTurn,
-}: TurnFooterProps) {
+function TurnFooterView({ sessionId, turn, tools, turnDiff, cwd, last, regenerate, continueTurn }: TurnFooterProps) {
 	const { t } = useTranslation();
-	const lastItem = turn.items.at(-1);
 	const replies = turn.entries.flatMap((entry) => (entry.type === "reply" ? [entry] : []));
 	const finals = replies.filter((reply) => reply.final);
 	const text = (finals.length ? finals : replies).map((reply) => reply.text).join("\n\n");
@@ -173,13 +161,6 @@ function TurnFooterView({
 					)}
 				>
 					{text.trim() !== "" && <CopyButton text={text} />}
-					{locate && lastItem && (
-						<IconAction
-							title={t("chat.locateInTree")}
-							icon={LocateFixed}
-							onClick={() => locate(lastItem.entryId ?? lastItem.id)}
-						/>
-					)}
 					{regenerate && !failed && <IconAction title={t("chat.regenerate")} icon={RotateCcw} onClick={regenerate} />}
 				</div>
 				<TurnMeta turn={turn} />
@@ -194,7 +175,6 @@ export const TurnFooter = memo(
 		prev.sessionId === next.sessionId &&
 		prev.last === next.last &&
 		prev.cwd === next.cwd &&
-		prev.locate === next.locate &&
 		prev.turnDiff === next.turnDiff &&
 		prev.regenerate === next.regenerate &&
 		prev.continueTurn === next.continueTurn &&

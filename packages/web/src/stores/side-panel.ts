@@ -34,7 +34,7 @@ export interface WorkspaceTab {
 	changes?: { files: readonly TurnChange[]; path?: string; cwd: string; focus?: ReviewFocus };
 }
 
-export type SidePanelTabId = "files" | "git" | "terminal" | "tree" | (string & {});
+export type SidePanelTabId = "files" | "git" | "terminal" | "context" | (string & {});
 
 export const SIDE_PANEL_MIN_WIDTH = 320;
 /** Room the chat keeps beside the panel. */

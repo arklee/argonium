@@ -5,28 +5,11 @@ import { useScrollAnchor } from "@/lib/scroll-anchor";
 import { readingPosition, rememberPosition, transcriptCache } from "@/lib/transcript/cache";
 import { capturePosition, resolvePosition } from "@/lib/transcript/reading-position";
 import type { Row } from "@/lib/transcript/types";
-import { useApp } from "@/stores/app";
-import { useSidePanel } from "@/stores/side-panel";
-import { findTreeNodeForEntry, useTreeView } from "@/stores/tree-view";
+
+import { useTreeView } from "@/stores/tree-view";
 
 function itemEntryId(item: TranscriptItem): string {
 	return item.entryId ?? item.id;
-}
-
-/** The entry a row stands for, for syncing the session tree with the scroll position. */
-function rowEntryId(rows: readonly Row[], index: number): string | undefined {
-	for (let i = Math.min(index, rows.length - 1); i >= 0; i -= 1) {
-		const row = rows[i];
-		if (!row || row.kind === "status") continue;
-		if (row.kind === "user" || row.kind === "notice") {
-			if (row.item.id !== "sending") return itemEntryId(row.item);
-			continue;
-		}
-		if (row.kind === "turnNotice") return itemEntryId(row.item);
-		const first = row.turn.items[0];
-		return first ? itemEntryId(first) : undefined;
-	}
-	return undefined;
 }
 
 function rowHasEntry(row: Row, ids: ReadonlySet<string>): boolean {
@@ -166,49 +149,10 @@ export function useReading(
 		}, 800);
 	}, [count, clearSmoothScroll, cancelLocate]);
 
-	// Bidirectional sync between chat transcript and session tree.
+	// Background jobs can jump back to the corresponding tool call.
 	const scrollChatRequest = useTreeView((s) =>
 		!compact && sessionId && s.scrollChatRequest?.sessionId === sessionId ? s.scrollChatRequest : undefined,
 	);
-	// Auto-follow, replay and row measurements must never navigate the tree.
-	const scrollSyncTimerRef = useRef<number | undefined>(undefined);
-
-	function syncTreeOnGesture() {
-		if (compact || !sessionId || scrollSyncTimerRef.current !== undefined) return;
-		const panel = useSidePanel.getState();
-		if (!panel.open || panel.tab !== "tree" || !useTreeView.getState().syncWithChat) return;
-		const offset = lastOffset.current;
-		scrollSyncTimerRef.current = window.setTimeout(() => {
-			scrollSyncTimerRef.current = undefined;
-
-			if (lastOffset.current === offset || performance.now() < locatingUntilRef.current) return;
-			const treeState = useTreeView.getState();
-			if (!treeState.syncWithChat || useApp.getState().activeSessionId !== sessionId) return;
-			const panelState = useSidePanel.getState();
-			if (panelState !== panel) return;
-			const currentHandle = list.current;
-			if (!currentHandle) return;
-			const idx = currentHandle.findItemIndex(lastOffset.current + currentHandle.viewportSize * 0.35);
-			const entryId = rowEntryId(rowsRef.current, idx);
-			if (!entryId) return;
-			const node = findTreeNodeForEntry(treeState.snapshots[sessionId], entryId);
-			const current = treeState.scrollHighlight;
-			if (node && (current?.sessionId !== sessionId || current.nodeId !== node.id)) {
-				treeState.setScrollHighlight(sessionId, node.id);
-				treeState.requestFocusNode(sessionId, node.id);
-			}
-		}, 100);
-	}
-
-	useEffect(() => {
-		return () => {
-			if (scrollSyncTimerRef.current !== undefined) {
-				window.clearTimeout(scrollSyncTimerRef.current);
-				scrollSyncTimerRef.current = undefined;
-			}
-		};
-	}, []);
-
 	useEffect(() => {
 		const handle = list.current;
 		if (!handle || !scrollChatRequest || scrollChatRequest.sessionId !== sessionId || count === 0) return;
@@ -223,8 +167,7 @@ export function useReading(
 		}
 		const targetRow = rows[targetIndex];
 		// Handled once: the list remounts on every session switch, and a request left in the store would scroll
-		// it back to that entry each time. Kept until handled, since it may be made while the list is not
-		// mounted (leaving the expanded inspector).
+		// it back to that entry each time. Kept until handled, since the list may not be mounted yet.
 		if (useTreeView.getState().scrollChatRequest?.nonce !== scrollChatRequest.nonce) return;
 		useTreeView.setState({ scrollChatRequest: undefined });
 		if (!targetRow) return;
@@ -292,7 +235,6 @@ export function useReading(
 			const target = event.target;
 			if (target instanceof HTMLElement && (target.closest("input, textarea") || target.isContentEditable)) return;
 			if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", " ", "Home", "End"].includes(event.key)) {
-				syncTreeOnGesture();
 				cancelLocate();
 			}
 			if (event.key === "ArrowUp" || event.key === "PageUp" || (event.key === " " && event.shiftKey)) unpin();
@@ -309,12 +251,8 @@ export function useReading(
 				});
 		},
 		onPointerDown: cancelLocate,
-		onPointerMove: (event) => {
-			if (event.buttons === 1 && event.target === event.currentTarget) syncTreeOnGesture();
-		},
 		onWheel: (event) => {
 			if (event.deltaY !== 0) {
-				syncTreeOnGesture();
 				cancelLocate();
 			}
 			if (event.deltaY < 0) unpin();
@@ -323,7 +261,6 @@ export function useReading(
 			touchY.current = event.touches[0]?.clientY;
 		},
 		onTouchMove: (event) => {
-			syncTreeOnGesture();
 			const y = event.touches[0]?.clientY;
 			if (y !== undefined && touchY.current !== undefined && y > touchY.current) unpin();
 			touchY.current = y;

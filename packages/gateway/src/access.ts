@@ -17,6 +17,7 @@ const READ = new Set<string>([
 	"sessions.attach",
 	"sessions.detach",
 	"sessions.getTree",
+	"sessions.getContextBreakdown",
 	"sessions.getImages",
 	"sessions.commands",
 	"sessions.completeCommand",
