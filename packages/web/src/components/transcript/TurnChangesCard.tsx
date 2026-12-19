@@ -96,9 +96,9 @@ export function TurnChangesCard({
 		<section
 			aria-label={title}
 			data-turn-changes
-			className="mt-3 overflow-hidden rounded-xl border border-border/75 bg-card"
+			className="mt-3 overflow-hidden rounded-xl border border-border/75 bg-card shadow-2xs dark:bg-white/[0.02]"
 		>
-			<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 bg-muted/35 px-3 py-2">
+			<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 bg-muted/25 px-3 py-1.5">
 				<button
 					type="button"
 					disabled={!files}
@@ -113,7 +113,7 @@ export function TurnChangesCard({
 					</span>
 				</button>
 				{sessionId && cwd && edits.length > 0 && <UndoEdits sessionId={sessionId} cwd={cwd} edits={edits} />}
-				<Button type="button" size="sm" variant="outline" disabled={!files} onClick={openChanges}>
+				<Button type="button" size="xs" variant="outline" disabled={!files} onClick={openChanges}>
 					{t("chat.viewFileChanges")}
 				</Button>
 			</div>

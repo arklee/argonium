@@ -97,7 +97,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 		<>
 			<div
 				data-tauri-drag-region="deep"
-				className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/60 px-2"
+				className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/70 bg-sidebar/55 px-2.5"
 			>
 				<div
 					ref={active}
@@ -136,8 +136,9 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 										data-tauri-drag-region="false"
 										draggable
 										className={cn(
-											"group/tab flex h-8 max-w-44 shrink-0 items-center rounded-lg text-[13px] text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-											chosen && "bg-sidebar-accent/75 font-medium text-primary",
+											"group/tab flex h-7.5 max-w-44 shrink-0 items-center rounded-lg text-[12.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground",
+											chosen &&
+												"bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/80 hover:bg-background dark:bg-white/[0.09] dark:ring-white/[0.08]",
 										)}
 										onDragStart={(e) => {
 											dragging.current = page.key;
@@ -278,13 +279,13 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 			</div>
 			{!tabs.length && (
 				<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6">
-					<div className="w-full max-w-60 space-y-1">
-						<h3 className="mb-3 px-3 text-xs font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
+					<div className="w-full max-w-64 space-y-0.5 rounded-2xl border border-border/70 bg-card/50 p-2 shadow-2xs">
+						<h3 className="px-3 pt-1.5 pb-2 text-[11.5px] font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
 						{factories.map(({ id, label, Icon, open, preload }) => (
 							<Button
 								key={id}
 								variant="ghost"
-								className="h-10 w-full justify-start gap-3 rounded-xl px-3 hover:bg-sidebar-accent/60"
+								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-[13px] hover:bg-foreground/[0.05]"
 								onPointerEnter={preload}
 								onFocus={preload}
 								onClick={open}
@@ -297,10 +298,10 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 							<Button
 								key={page.key}
 								variant="ghost"
-								className="w-full justify-start gap-3"
+								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-[13px]"
 								onClick={() => selectTab(page)}
 							>
-								<SquareTerminal />
+								<SquareTerminal className="size-4 text-muted-foreground" />
 								{t("sidePanel.resume")} · <TerminalName launch={page.terminal!} />
 							</Button>
 						))}
@@ -388,7 +389,7 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 					setOpen(false);
 				}}
 			>
-				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border bg-card">
+				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border/75 bg-background">
 					<div
 						className={cn(
 							"contents",

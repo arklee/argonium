@@ -22,11 +22,21 @@ function readEntries(key: string, type: "string" | "number"): [string, string | 
 	}
 }
 
+function readStrings(key: string): ReadonlySet<string> {
+	try {
+		const items = JSON.parse(localStorage.getItem(key) ?? "[]");
+		return new Set(Array.isArray(items) ? items.filter((x): x is string => typeof x === "string") : []);
+	} catch {
+		return new Set();
+	}
+}
+
 function readLayout(key: string) {
 	return {
 		key,
 		labels: new Map(readEntries(key, "string")),
 		order: readEntries(`${key}.order`, "number"),
+		collapsed: readStrings(`${key}.collapsed`),
 	};
 }
 
@@ -39,9 +49,13 @@ export function useProjectLayout(gateway?: string, environment?: string) {
 	return useMemo(() => readLayout(key), [key, revision]);
 }
 
-export function saveProjectLayout(key: string, change: { labels: Map<string, string> } | { order: ProjectOrder }) {
+export function saveProjectLayout(
+	key: string,
+	change: { labels: Map<string, string> } | { order: ProjectOrder } | { collapsed: Iterable<string> },
+) {
 	if ("labels" in change) localStorage.setItem(key, JSON.stringify([...change.labels]));
-	else localStorage.setItem(`${key}.order`, JSON.stringify(change.order));
+	else if ("order" in change) localStorage.setItem(`${key}.order`, JSON.stringify(change.order));
+	else localStorage.setItem(`${key}.collapsed`, JSON.stringify([...change.collapsed]));
 	useRevision.setState((n) => n + 1);
 }
 

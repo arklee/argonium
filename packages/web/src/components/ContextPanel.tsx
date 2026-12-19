@@ -107,9 +107,9 @@ function SessionContext({ session }: { session: SessionState }) {
 	const disabled = session.compacting || session.status === "running" || !session.items.length;
 	return (
 		<div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
-			<div className="mx-auto max-w-md space-y-5">
-				<div className="px-1">
-					<h2 className="text-sm font-medium">{t("context.window")}</h2>
+			<div className="mx-auto max-w-md space-y-4">
+				<div className="rounded-xl border border-border/75 bg-card p-4 shadow-2xs dark:bg-white/[0.02]">
+					<h2 className="text-[13px] font-medium text-muted-foreground">{t("context.window")}</h2>
 					<div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
 						<span
 							className={cn("text-[26px] font-semibold tracking-tight tabular-nums", used >= 90 && "text-destructive")}
@@ -121,7 +121,7 @@ function SessionContext({ session }: { session: SessionState }) {
 							{windowSize ? formatTokens(windowSize) : "—"} tokens
 						</span>
 					</div>
-					<div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
+					<div className="mt-3 flex h-2 overflow-hidden rounded-full bg-foreground/[0.08]" aria-hidden="true">
 						{categories.map((key) => {
 							const tokens = groups.get(key)?.tokens;
 							return tokens ? (
@@ -135,7 +135,7 @@ function SessionContext({ session }: { session: SessionState }) {
 						})}
 					</div>
 					{windowSize > 0 && (
-						<p className="mt-2 text-xs text-muted-foreground">
+						<p className="mt-2.5 text-xs text-muted-foreground">
 							{t("context.free", { tokens: `${formatTokens(Math.max(0, windowSize - total))} tokens` })}
 						</p>
 					)}
@@ -156,18 +156,18 @@ function SessionContext({ session }: { session: SessionState }) {
 				) : !snapshot.categories.length ? (
 					<p className="px-1 text-[13px] text-muted-foreground">{t("context.empty")}</p>
 				) : (
-					<section className="border-t pt-4">
-						<h3 className="mb-1 px-1 text-[13px] font-medium">{t("context.composition")}</h3>
-						<div className="-mx-1">
+					<section className="space-y-2">
+						<h3 className="px-1 text-[12.5px] font-medium text-muted-foreground">{t("context.composition")}</h3>
+						<div className="rounded-xl border border-border/75 bg-card px-2 py-1.5 shadow-2xs dark:bg-white/[0.02]">
 							{categories.map((k) => (
 								<BreakdownRow key={k} name={k} group={groups.get(k)} />
 							))}
 						</div>
-						<p className="mt-2 px-1 text-xs leading-5 text-muted-foreground">{t("context.estimate")}</p>
+						<p className="px-1 text-xs leading-5 text-muted-foreground">{t("context.estimate")}</p>
 					</section>
 				)}
 				{auto && (
-					<section className="space-y-2 border-t px-1 pt-4">
+					<section className="space-y-2.5 rounded-xl border border-border/75 bg-card p-4 shadow-2xs dark:bg-white/[0.02]">
 						<div className="flex items-center justify-between gap-3 text-[13px] font-medium">
 							{t("context.auto")}
 							<span className="text-xs text-muted-foreground">

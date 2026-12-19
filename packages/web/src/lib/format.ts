@@ -74,6 +74,7 @@ export function formatCurrency(value: number): string {
 	return formatNumber(value, {
 		style: "currency",
 		currency: "USD",
+		currencyDisplay: "narrowSymbol",
 		minimumFractionDigits: 3,
 		maximumFractionDigits: 3,
 	});

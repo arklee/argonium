@@ -8,6 +8,7 @@
 /* Cut an inset, rounded opening into the opaque page without syncing DOM geometry over IPC. */
 :root:not([data-material="solid"]) .window-sidebar:not(.fixed) {
 	position: relative;
+	border-right: 0;
 	background: transparent;
 	--muted-foreground: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
 	--sidebar-accent: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);

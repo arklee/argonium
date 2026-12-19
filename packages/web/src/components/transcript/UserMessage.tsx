@@ -71,7 +71,7 @@ export function UserMessage({
 				</div>
 			)}
 			{body && (
-				<div className="conversation-text max-w-[88%] select-text rounded-2xl rounded-br-md bg-sidebar-accent/75 px-[18px] py-2.5 whitespace-pre-wrap wrap-anywhere">
+				<div className="conversation-text max-w-[88%] select-text rounded-2xl bg-foreground/[0.055] px-4 py-2.5 text-foreground whitespace-pre-wrap wrap-anywhere dark:bg-white/[0.075]">
 					{body}
 				</div>
 			)}

@@ -98,16 +98,16 @@ export function ProvidersSection() {
 					)
 				}
 			>
-				<div className="space-y-3 py-3">
-					{((providers?.length ?? 0) > 1 || query) && (
+				{((providers?.length ?? 0) > 1 || query) && (
+					<div className="py-3">
 						<Input
 							type="search"
 							placeholder={t("settings.providers.find")}
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
 						/>
-					)}
-				</div>
+					</div>
+				)}
 				{query && results.length === 0 && (
 					<p className="py-6 text-center text-sm text-muted-foreground">{t("models.noMatch")}</p>
 				)}

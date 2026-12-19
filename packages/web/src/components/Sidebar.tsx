@@ -2,6 +2,8 @@ import type { SessionSummary } from "@argonium/shared";
 import {
 	Archive,
 	ArrowDownToLine,
+	ChevronRight,
+	Folder,
 	FolderOpen,
 	FolderPlus,
 	Loader2,
@@ -287,10 +289,10 @@ const SessionRow = memo(function SessionRow({
 							}}
 							title={[title, showProject && session.cwd, relativeTime(session.modifiedAt)].filter(Boolean).join("\n")}
 							className={cn(
-								"flex w-full min-w-0 items-center gap-2 rounded-lg py-2 pr-9 text-left text-[13px] text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent/60 data-[state=open]:bg-sidebar-accent/60",
+								"flex w-full min-w-0 items-center gap-2 rounded-lg py-1.5 pr-9 text-left text-[13px] text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent/60",
 								// Rows under a project line up with its name, past the folder icon.
 								showProject ? "pl-2" : "pl-7.5",
-								active && "bg-sidebar-accent font-medium text-sidebar-primary hover:bg-sidebar-accent",
+								active && "bg-sidebar-accent font-medium text-sidebar-foreground hover:bg-sidebar-accent",
 							)}
 						>
 							<span className="min-w-0 flex-1 truncate">{title}</span>
@@ -406,6 +408,40 @@ function DeleteProjectSessionsDialog({ cwd: requested, close }: { cwd: string | 
 	);
 }
 
+function CollapsedProjectStatus({ sessions }: { sessions: SessionSummary[] }) {
+	const { t } = useTranslation();
+	const status = useApp((s) => {
+		let running = false;
+		for (const item of sessions) {
+			const state = s.sessionStates[item.sessionId];
+			const awaiting = state ? state.pendingInteractions.length > 0 : Boolean(item.awaitingInput);
+			if (awaiting) return "awaiting" as const;
+			if (item.running || state?.status === "running") running = true;
+		}
+		return running ? ("running" as const) : ("idle" as const);
+	});
+	return (
+		<span className="mr-1 flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground/70">
+			{status === "awaiting" ? (
+				<span
+					role="img"
+					aria-label={t("sidebar.statusAwaitingInput")}
+					title={t("sidebar.statusAwaitingInput")}
+					className="argon-breathe size-2 rounded-full bg-amber-500 dark:bg-amber-400"
+				/>
+			) : status === "running" ? (
+				<span
+					role="img"
+					aria-label={t("sidebar.statusRunning")}
+					title={t("sidebar.statusRunning")}
+					className="argon-breathe size-2 rounded-full bg-neutral-500 dark:bg-neutral-400"
+				/>
+			) : null}
+			<span>{sessions.length}</span>
+		</span>
+	);
+}
+
 function dismissDrawer() {
 	const sidebar = useSidebar.getState();
 	if (sidebar.narrow) sidebar.setCollapsed(true);
@@ -447,7 +483,18 @@ export function Sidebar() {
 	);
 	const [byStatus, setByStatus] = useState(false);
 	const gateway = useApp((s) => s.gatewayUrl);
-	const { key: groupKey, labels, order } = useProjectLayout(gateway, environment?.id);
+	const { key: groupKey, labels, order, collapsed: collapsedProjects } = useProjectLayout(gateway, environment?.id);
+	const setProjectCollapsed = (cwd: string, nextCollapsed: boolean) => {
+		if (collapsedProjects.has(cwd) === nextCollapsed) return;
+		const next = new Set(collapsedProjects);
+		if (nextCollapsed) next.add(cwd);
+		else next.delete(cwd);
+		try {
+			saveProjectLayout(groupKey, { collapsed: next });
+		} catch {
+			toast.error(t("sidebar.collapseError"));
+		}
+	};
 	const rows = useMemo(() => projectSections(groups, labels, order), [groups, labels, order]);
 	const [editGroup, setEditGroup] = useState<{ key: string; cwd: string; name: string; error?: boolean }>();
 	const pendingGroup = useRef<string>(undefined);
@@ -537,7 +584,7 @@ export function Sidebar() {
 				style={{ width, marginRight: collapsed && !narrow ? -savedWidth : 0 }}
 				className={cn(
 					"window-sidebar shrink-0 overflow-hidden bg-sidebar text-sidebar-foreground",
-					narrow ? "fixed inset-y-0 left-0 z-30 shadow-xl" : "relative z-10",
+					narrow ? "fixed inset-y-0 left-0 z-30 shadow-xl" : "relative z-10 border-r border-sidebar-border/75",
 					!resizing && "panel-motion",
 				)}
 			>
@@ -546,13 +593,13 @@ export function Sidebar() {
 						data-tauri-drag-region="deep"
 						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
 					>
-						<Mark className="size-5 text-primary @max-[248px]/sidebar:hidden" />
-						<span className="text-[16px] font-semibold tracking-tight">Argonium</span>
+						<Mark className="size-4 text-foreground/85 @max-[248px]/sidebar:hidden" />
+						<span className="text-[14.5px] font-semibold tracking-tight text-sidebar-foreground/90">Argonium</span>
 					</div>
-					<div className="px-3 pt-3 pb-4">
+					<div className="space-y-1.5 px-3 pt-1 pb-2.5">
 						<button
 							type="button"
-							className="mb-1 flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+							className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] font-medium text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
 							aria-label={t("common.newSession")}
 							title={t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
 							onClick={() => {
@@ -561,12 +608,14 @@ export function Sidebar() {
 							}}
 							disabled={!environment}
 						>
-							<SquarePen className="size-4 text-primary" />
+							<SquarePen className="size-3.5 text-muted-foreground" />
 							{t("common.newSession")}
-							<kbd className="ml-auto text-xs font-normal text-muted-foreground">{shortcutLabels.newSession}</kbd>
+							<kbd className="ml-auto text-[11px] font-normal text-muted-foreground/75">
+								{shortcutLabels.newSession}
+							</kbd>
 						</button>
 						<div className="relative flex items-center">
-							<Search className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" />
+							<Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground/80" />
 							<input
 								type="text"
 								aria-label={t("sidebar.search")}
@@ -576,7 +625,7 @@ export function Sidebar() {
 								onKeyDown={(e) => {
 									if (!e.nativeEvent.isComposing && e.key === "Escape") useApp.setState({ search: "" });
 								}}
-								className="h-9 w-full rounded-lg py-1 pr-7 pl-9 text-sm text-sidebar-foreground outline-none transition-colors placeholder:text-muted-foreground hover:bg-sidebar-accent/65 focus:bg-sidebar-accent/75 focus:ring-1 focus:ring-sidebar-border"
+								className="h-8 w-full rounded-lg bg-foreground/[0.04] py-1 pr-7 pl-8 text-[13px] text-sidebar-foreground ring-1 ring-inset ring-foreground/[0.06] outline-none transition-colors placeholder:text-muted-foreground/75 hover:bg-foreground/[0.06] focus:bg-background focus:ring-foreground/20"
 							/>
 							{search && (
 								<button
@@ -590,31 +639,34 @@ export function Sidebar() {
 							)}
 						</div>
 					</div>
-					<div className="mx-5 mb-2 flex items-center gap-5 border-b border-sidebar-border">
-						{[false, true].map((mode) => (
-							<button
-								key={String(mode)}
-								type="button"
-								aria-pressed={byStatus === mode}
-								onClick={() => setByStatus(mode)}
-								className={cn(
-									"border-b-2 border-transparent py-2 text-[13px] font-medium text-muted-foreground hover:text-foreground",
-									byStatus === mode && "border-primary text-primary",
-								)}
-							>
-								{t(mode ? "sidebar.byStatus" : "sidebar.projectsTitle")}
-							</button>
-						))}
+					<div className="mb-2 flex items-center justify-between gap-2 px-3">
+						<div className="inline-flex items-center rounded-lg bg-foreground/[0.045] p-0.5">
+							{[false, true].map((mode) => (
+								<button
+									key={String(mode)}
+									type="button"
+									aria-pressed={byStatus === mode}
+									onClick={() => setByStatus(mode)}
+									className={cn(
+										"rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
+										byStatus === mode &&
+											"bg-background text-foreground shadow-2xs ring-1 ring-black/[0.04] dark:bg-white/[0.11] dark:ring-white/[0.06]",
+									)}
+								>
+									{t(mode ? "sidebar.byStatus" : "sidebar.projectsTitle")}
+								</button>
+							))}
+						</div>
 						<Button
 							variant="ghost"
-							size="icon-sm"
-							className="ml-auto text-muted-foreground"
+							size="icon-xs"
+							className="size-7 rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
 							aria-label={t("common.addProject")}
 							title={t("common.addProject")}
 							onClick={() => void promptAddProject()}
 							disabled={!environment}
 						>
-							<FolderPlus />
+							<FolderPlus className="size-3.5" />
 						</Button>
 					</div>
 					<nav key={String(byStatus)} className="flex-1 overflow-y-auto px-3 pb-2">
@@ -672,7 +724,8 @@ export function Sidebar() {
 						{!byStatus &&
 							rows.map(({ group, heading }, index) => {
 								const folderless = group.cwd === FOLDERLESS;
-								const GroupIcon = folderless ? MessageSquare : FolderOpen;
+								const isCollapsed = !query && collapsedProjects.has(group.cwd);
+								const GroupIcon = folderless ? MessageSquare : isCollapsed ? Folder : FolderOpen;
 								const displayName = group.name?.trim() || projectTitle(group.cwd);
 								const canMoveUp = !query && canMoveProject(rows[index], rows[index - 1]);
 								const canMoveDown = !query && canMoveProject(rows[index], rows[index + 1]);
@@ -682,7 +735,7 @@ export function Sidebar() {
 									<section
 										key={group.cwd}
 										className={cn(
-											"mb-4",
+											"mb-3",
 											dragIndex === index && "opacity-50",
 											canDrop &&
 												dropTarget === group.cwd &&
@@ -723,8 +776,10 @@ export function Sidebar() {
 											<ContextMenu>
 												<ContextMenuTrigger asChild>
 													<div className="group/project flex items-center justify-between rounded-md py-1 pr-1 pl-2 data-[state=open]:bg-sidebar-accent/60">
-														{/* biome-ignore lint/a11y/noStaticElementInteractions: drag handle with equivalent context menu actions */}
-														<span
+														<button
+															type="button"
+															aria-expanded={!query ? !isCollapsed : undefined}
+															onClick={() => !query && setProjectCollapsed(group.cwd, !isCollapsed)}
 															draggable={canMoveUp || canMoveDown}
 															onDragStart={(e) => {
 																e.dataTransfer.effectAllowed = "move";
@@ -733,15 +788,31 @@ export function Sidebar() {
 															}}
 															onDragEnd={endDrag}
 															className={cn(
-																"flex min-w-0 flex-1 items-center gap-2 text-[13px] font-semibold text-foreground/85",
+																"flex min-w-0 flex-1 items-center gap-2 text-left text-[12.5px] font-medium text-muted-foreground transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
 																(canMoveUp || canMoveDown) && "cursor-grab",
 															)}
 															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
 														>
-															<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
+															<GroupIcon
+																className={cn(
+																	"size-3.5 shrink-0 text-muted-foreground/75",
+																	!query && "group-hover/project:hidden",
+																)}
+															/>
+															{!query && (
+																<ChevronRight
+																	className={cn(
+																		"hidden size-3.5 shrink-0 text-muted-foreground transition-transform group-hover/project:block",
+																		!isCollapsed && "rotate-90",
+																	)}
+																/>
+															)}
 															<span className="truncate">{displayName}</span>
 															{group.pinned && <Pin className="size-3 shrink-0 text-muted-foreground" />}
-														</span>
+														</button>
+														{isCollapsed && group.sessions.length > 0 && (
+															<CollapsedProjectStatus sessions={group.sessions} />
+														)}
 														<Button
 															variant="ghost"
 															size="icon-xs"
@@ -756,6 +827,7 @@ export function Sidebar() {
 																	: "opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100"
 															}
 															onClick={() => {
+																setProjectCollapsed(group.cwd, false);
 																dismissDrawer();
 																void newSession(group.cwd);
 															}}
@@ -786,12 +858,18 @@ export function Sidebar() {
 												>
 													<ContextMenuItem
 														onSelect={() => {
+															setProjectCollapsed(group.cwd, false);
 															dismissDrawer();
 															void newSession(group.cwd);
 														}}
 													>
 														{t("sidebar.newSession")}
 													</ContextMenuItem>
+													{!query && (
+														<ContextMenuItem onSelect={() => setProjectCollapsed(group.cwd, !isCollapsed)}>
+															{t(isCollapsed ? "sidebar.expandProject" : "sidebar.collapseProject")}
+														</ContextMenuItem>
+													)}
 													{/* "No folder" is not a project: nothing to rename, configure, pin, hide or remove. */}
 													{!folderless && (
 														<>
@@ -846,10 +924,14 @@ export function Sidebar() {
 												</ContextMenuContent>
 											</ContextMenu>
 										)}
-										{group.sessions.length === 0 && !pinned.some((session) => targetOf(session) === group.cwd) && (
-											<p className="py-1 pr-2 pl-7.5 text-xs text-muted-foreground/70">{t("sidebar.noSessions")}</p>
+										{!isCollapsed && (
+											<>
+												{group.sessions.length === 0 && !pinned.some((session) => targetOf(session) === group.cwd) && (
+													<p className="py-1 pr-2 pl-7.5 text-xs text-muted-foreground/70">{t("sidebar.noSessions")}</p>
+												)}
+												{sessionList(group.sessions, group.cwd)}
+											</>
 										)}
-										{sessionList(group.sessions, group.cwd)}
 									</section>
 								);
 							})}

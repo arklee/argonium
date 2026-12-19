@@ -95,7 +95,7 @@ function Frame({ session }: { session: SessionState }) {
 								title={[t("sessionMenu.clickToRename"), displayPath(session.cwd, environment?.homeDir)]
 									.filter(Boolean)
 									.join("\n")}
-								className="-ml-1.5 inline-flex max-w-full items-center rounded-md px-1.5 py-1 text-left text-sm font-semibold text-foreground transition-colors hover:bg-muted/70"
+								className="-ml-1.5 inline-flex max-w-full items-center rounded-md px-1.5 py-1 text-left text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted/70"
 							>
 								<span className="truncate">{headerTitle || t("common.untitledSession")}</span>
 							</button>
@@ -105,7 +105,7 @@ function Frame({ session }: { session: SessionState }) {
 							</div>
 						)}
 					</div>
-					<div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5">
+					<div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
 						<HeaderActions sessionId={session.sessionId} position="status" />
 						{canTrust && <ProjectTrustIndicator session={session} />}
 						{!session.readOnly && summary && mayWork && (

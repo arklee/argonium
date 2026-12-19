@@ -23,12 +23,14 @@ import {
 	Palette,
 	Puzzle,
 	RotateCcw,
+	Search,
 	ShieldCheck,
 	SlidersHorizontal,
 	Sparkles,
 	Store,
 	Trash2,
 	Users,
+	X,
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -174,59 +176,140 @@ function useSections(): ShownSection[] {
 	return [...fixed, ...added].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.order - b.order);
 }
 
+const SECTION_KEYWORDS: Readonly<Record<string, string>> = {
+	general:
+		"default model thinking proxy network shell bash notification compact retry images 代理 网络 通知 压缩 思考 默认模型",
+	appearance: "language theme dark light font color scheme warm graphite 主题 深色 浅色 字体 配色 语言",
+	conversation: "tool detail compact description 工具 详略 对话 说明",
+	accounts: "provider openai anthropic google api key oauth base url 供应商 密钥 登录 模型",
+	aiServices: "search voice dictation image tts live 联网搜索 语音 听写 图像生成",
+	plugins: "plugin marketplace account checkin 插件 商店 签到",
+	presets: "preset system prompt 预设 提示词",
+	permissions: "permission sandbox rule domain allow deny 权限 沙箱 规则 域名",
+	subagents: "subagent agent prompt concurrent 子代理 并发",
+	mcp: "mcp server stdio http 服务器",
+	extensions: "extension package npm git 扩展 插件包",
+	resources: "skill prompt template AGENTS.md 技能 模板",
+	archived: "archive session 归档 会话",
+	people: "member invite role 成员 邀请 权限",
+	devices: "device token pair 设备 配对",
+	about: "version update onboarding gateway 版本 更新 引导",
+};
+
 export function SettingsContent() {
 	const { t } = useTranslation();
 	const section = useSettings((s) => s.section);
 	const setSection = useSettings((s) => s.setSection);
+	const [filter, setFilter] = useState("");
 	const sections = useSections();
-	const current = sections.find((x) => x.id === section) ?? sections[0];
+	const needle = filter.trim().toLowerCase();
+	const visibleSections = needle
+		? sections.filter((s) =>
+				[s.title, s.description, s.id, SECTION_KEYWORDS[s.id] ?? ""].some((text) =>
+					text.toLowerCase().includes(needle),
+				),
+			)
+		: sections;
+	const current =
+		visibleSections.find((x) => x.id === section) ??
+		visibleSections[0] ??
+		sections.find((x) => x.id === section) ??
+		sections[0];
 	const Content = current?.component;
 	const pluginUpdates = usePluginUpdateCount();
 
 	return (
 		<>
-			{/* The list of pages sits on a slightly different surface; no rule between it and the page. */}
-			<nav className="flex w-12 sm:w-[220px] shrink-0 flex-col gap-px overflow-y-auto bg-foreground/[0.025] px-1.5 sm:px-2.5 py-3 dark:bg-black/20">
-				<div className="max-sm:sr-only px-2.5 pt-2.5 pb-3 text-[15px] font-semibold tracking-tight">
+			<nav className="flex w-13 shrink-0 flex-col overflow-y-auto border-r border-border/70 bg-sidebar/85 px-2 py-3.5 sm:w-[224px] sm:px-3">
+				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-2 text-[14px] font-semibold tracking-tight text-foreground">
 					{t("settings.title")}
 				</div>
+				<div className="relative mb-2 px-1 max-sm:hidden">
+					<Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground/75" />
+					<input
+						type="text"
+						value={filter}
+						onChange={(e) => setFilter(e.target.value)}
+						onKeyDown={(e) => {
+							if (!e.nativeEvent.isComposing && e.key === "Escape" && filter) {
+								e.preventDefault();
+								e.stopPropagation();
+								setFilter("");
+							} else if (!e.nativeEvent.isComposing && e.key === "Enter" && visibleSections[0]) {
+								setSection(visibleSections[0].id);
+							}
+						}}
+						placeholder={t("settings.filterPlaceholder")}
+						aria-label={t("settings.filterPlaceholder")}
+						className="h-7.5 w-full rounded-lg bg-foreground/[0.045] pr-6 pl-7 text-[12.5px] text-foreground ring-1 ring-inset ring-foreground/[0.06] outline-none transition-colors placeholder:text-muted-foreground/70 hover:bg-foreground/[0.065] focus:bg-background focus:ring-foreground/20"
+					/>
+					{filter && (
+						<button
+							type="button"
+							aria-label={t("settings.clearFilter")}
+							onClick={() => setFilter("")}
+							className="absolute top-1/2 right-2 flex size-4.5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground/70 hover:bg-foreground/[0.08] hover:text-foreground"
+						>
+							<X className="size-3" />
+						</button>
+					)}
+				</div>
+				{visibleSections.length === 0 && (
+					<p className="max-sm:hidden px-2.5 py-6 text-center text-xs text-muted-foreground">
+						{t("settings.noMatchingSections")}
+					</p>
+				)}
 				{GROUPS.map((group) => {
-					const items = sections.filter((x) => x.group === group);
+					const items = visibleSections.filter((x) => x.group === group);
 					if (items.length === 0) return null;
 					return (
-						<div key={group} className={cn("flex flex-col gap-px", group === "other" && "mt-4")}>
-							{items.map(({ id, icon: Icon, title }) => (
-								<button
-									key={id}
-									type="button"
-									title={title}
-									onClick={() => setSection(id)}
-									aria-current={id === current?.id ? "page" : undefined}
-									className={cn(
-										"flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] text-foreground/70 outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
-										id === current?.id && "bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08]",
-									)}
-								>
-									<Icon className="size-4 shrink-0 opacity-80" />
-									<span className="flex-1 truncate max-sm:sr-only">{title}</span>
-									{id === "plugins" && pluginUpdates > 0 && (
-										<span
-											className="size-1.5 rounded-full bg-primary"
-											title={t("settings.plugins.updatesFound", { count: pluginUpdates })}
+						<div key={group} className="mt-3.5 flex flex-col gap-0.5 first-of-type:mt-1">
+							<div className="mx-2 my-1 border-t border-border/60 first:hidden sm:hidden" />
+							<div className="max-sm:hidden px-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/75">
+								{t(`settings.groups.${group}`)}
+							</div>
+							{items.map(({ id, icon: Icon, title }) => {
+								const active = id === current?.id;
+								return (
+									<button
+										key={id}
+										type="button"
+										title={title}
+										onClick={() => setSection(id)}
+										aria-current={active ? "page" : undefined}
+										className={cn(
+											"group/nav flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+											active
+												? "bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08] dark:bg-white/[0.1]"
+												: "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground",
+										)}
+									>
+										<Icon
+											className={cn(
+												"size-4 shrink-0 transition-colors",
+												active ? "text-foreground" : "text-muted-foreground/80 group-hover/nav:text-foreground",
+											)}
 										/>
-									)}
-								</button>
-							))}
+										<span className="flex-1 truncate max-sm:sr-only">{title}</span>
+										{id === "plugins" && pluginUpdates > 0 && (
+											<span
+												className="size-1.5 rounded-full bg-primary"
+												title={t("settings.plugins.updatesFound", { count: pluginUpdates })}
+											/>
+										)}
+									</button>
+								);
+							})}
 						</div>
 					);
 				})}
 			</nav>
 			<div className="flex min-w-0 flex-1 flex-col">
 				<div className="min-h-0 flex-1 overflow-y-auto">
-					<div className="mx-auto max-w-[640px] px-4 sm:px-8 pt-10 pb-12">
-						<header className="mb-7 pr-8">
-							<h2 className="text-[22px] leading-7 font-semibold tracking-tight">{current?.title}</h2>
-							<DialogDescription className="mt-1.5 text-[13.5px] leading-5">{current?.description}</DialogDescription>
+					<div className="mx-auto max-w-[660px] px-5 pt-8 pb-12 sm:px-9">
+						<header className="mb-6 border-b border-border/60 pr-8 pb-4">
+							<h2 className="text-[19px] leading-6 font-semibold tracking-tight">{current?.title}</h2>
+							<DialogDescription className="mt-1 text-[13px] leading-5">{current?.description}</DialogDescription>
 						</header>
 						{Content && <Content key={current.id} />}
 					</div>
@@ -471,7 +554,7 @@ function DefaultModel() {
 			placeholder={t("settings.general.notSet")}
 			onChange={(defaultModel) => void updatePi({ defaultModel })}
 			manageProviders={false}
-			className="max-w-64 rounded-lg text-[13.5px] hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]"
+			className="h-8 max-w-64 rounded-lg border border-border/80 bg-background px-2.5 text-[13px] shadow-2xs hover:bg-accent/60 data-[state=open]:bg-accent/60 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
 		/>
 	);
 }

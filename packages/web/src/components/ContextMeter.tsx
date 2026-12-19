@@ -1,14 +1,12 @@
 import type { SessionState, UsageInfo } from "@argonium/shared";
-import { ArrowDownLeft, ArrowUpRight, ChartPie, Database, Layers, Loader2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, ChartPie, CircleDollarSign, Database, Layers, Loader2 } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
-	DropdownMenuLabel,
-	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatCurrency, formatNumber, formatPercent, formatTokens } from "@/lib/format";
@@ -24,8 +22,8 @@ function Ring({ percent, className }: { percent: number; className?: string }) {
 	const c = 2 * Math.PI * r;
 	const clamped = Math.max(0, Math.min(100, percent));
 	return (
-		<svg viewBox="0 0 16 16" className={cn("size-4 -rotate-90", className)} aria-hidden="true">
-			<circle cx="8" cy="8" r={r} fill="none" strokeWidth="2" className="stroke-muted-foreground/40" />
+		<svg viewBox="0 0 16 16" className={cn("size-3.5 -rotate-90", className)} aria-hidden="true">
+			<circle cx="8" cy="8" r={r} fill="none" strokeWidth="2" className="stroke-foreground/15" />
 			<circle
 				cx="8"
 				cy="8"
@@ -40,83 +38,211 @@ function Ring({ percent, className }: { percent: number; className?: string }) {
 	);
 }
 
-function usageTone(percent: number | null): string {
+function usageTextTone(percent: number | null): string {
 	if (percent === null) return "text-muted-foreground";
 	if (percent >= 85) return "text-red-600 dark:text-red-400";
 	if (percent >= 60) return "text-amber-600 dark:text-amber-400";
-	return "text-primary";
+	return "text-sky-600 dark:text-sky-400";
 }
 
-function UsageSections({ session, ledger }: { session: SessionState; ledger?: UsageInfo }) {
+function usageBarTone(percent: number | null): string {
+	if (percent === null) return "bg-muted-foreground/40";
+	if (percent >= 85) return "bg-red-500 dark:bg-red-400";
+	if (percent >= 60) return "bg-amber-500 dark:bg-amber-400";
+	return "bg-sky-500 dark:bg-sky-400";
+}
+
+function usageTrackTone(percent: number | null): string {
+	if (percent === null) return "bg-foreground/[0.08]";
+	if (percent >= 85) return "bg-red-500/15";
+	if (percent >= 60) return "bg-amber-500/15";
+	return "bg-sky-500/15";
+}
+
+function formatCost(cost: number): string {
+	if (cost <= 0) return "—";
+	return cost < 0.001 ? `< ${formatCurrency(0.001)}` : formatCurrency(cost);
+}
+
+export interface ContextMeterPanelProps {
+	session: SessionState;
+	tokens: number | null;
+	percent: number | null;
+	estimated?: boolean;
+	contextWindow: number;
+	turn: UsageInfo;
+	sessionTotal: UsageInfo;
+	hasLedger?: boolean;
+	details?: boolean;
+	onShowDetails?: () => void;
+	onCompact?: () => void;
+}
+
+export function ContextMeterPanel({
+	session,
+	tokens,
+	percent,
+	estimated,
+	contextWindow,
+	turn,
+	sessionTotal,
+	hasLedger,
+	details,
+	onShowDetails,
+	onCompact,
+}: ContextMeterPanelProps) {
 	const { t } = useTranslation();
-	const items = useApp((s) => s.sessionStates[session.sessionId]?.items ?? session.items);
+	const canCompact = !session.compacting && session.status !== "running" && session.items.length > 0;
+	const clamped = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+	const turnHit = hitPercent(turn);
+	const sessionHit = hitPercent(sessionTotal);
+	const turnIn = inputTokens(turn);
+	const sessionIn = inputTokens(sessionTotal);
+	const percentClass = usageTextTone(percent);
+
 	return (
 		<>
-			<UsageSection label={t("context.turn")} usage={turnUsage(items)} />
-			<UsageSection
-				label={t("context.session")}
-				hint={ledger ? t("context.sessionHint") : undefined}
-				usage={ledger ?? sessionUsage(items)}
-			/>
+			<div className="px-3.5 pt-3.5 pb-3 tabular-nums">
+				<div className="flex items-baseline justify-between gap-2">
+					<span className="text-[13px] font-medium text-foreground">{t("context.window")}</span>
+					{percent !== null && (
+						<span className={cn("text-[13px] font-semibold", percentClass)}>{formatPercent(percent, 1)}</span>
+					)}
+				</div>
+				<div className={cn("mt-2 h-1.5 overflow-hidden rounded-full", usageTrackTone(percent))}>
+					<div
+						className={cn("h-full rounded-full transition-[width]", usageBarTone(percent))}
+						style={{ width: `${clamped}%` }}
+					/>
+				</div>
+				<div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+					{tokens === null ? (
+						<span>{t("context.unknownUsage")}</span>
+					) : (
+						<>
+							<span title={`${formatNumber(tokens)} / ${formatNumber(contextWindow)} tokens`}>
+								{t("context.tokens", {
+									tokens: t("context.tokenUsage", {
+										used: estimated ? t("context.approx", { tokens: formatTokens(tokens) }) : formatTokens(tokens),
+										total: formatTokens(contextWindow),
+									}),
+								})}
+							</span>
+							<span>
+								{t("context.remaining")} {formatTokens(Math.max(0, contextWindow - tokens))}
+							</span>
+						</>
+					)}
+				</div>
+			</div>
+
+			<div className="border-t border-border/60 px-3.5 py-2.5 tabular-nums">
+				<div className="grid grid-cols-[1fr_auto_auto] items-baseline gap-x-5 gap-y-1.5 text-xs">
+					<span />
+					<span className="text-right text-[11px] font-medium text-muted-foreground">{t("context.turn")}</span>
+					<span
+						className="text-right text-[11px] font-medium text-muted-foreground"
+						title={hasLedger ? t("context.sessionHint") : undefined}
+					>
+						{t("context.session")}
+					</span>
+
+					<span className="flex items-center gap-1.5 text-muted-foreground">
+						<ArrowDownLeft className="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+						{t("context.input")}
+					</span>
+					<span className="text-right text-foreground" title={formatNumber(turnIn)}>
+						{formatTokens(turnIn)}
+					</span>
+					<span className="text-right text-foreground" title={formatNumber(sessionIn)}>
+						{formatTokens(sessionIn)}
+					</span>
+
+					<span className="flex items-center gap-1.5 text-muted-foreground">
+						<ArrowUpRight className="size-3.5 shrink-0 text-violet-500 dark:text-violet-400" />
+						{t("context.output")}
+					</span>
+					<span className="text-right text-foreground" title={formatNumber(turn.output)}>
+						{formatTokens(turn.output)}
+					</span>
+					<span className="text-right text-foreground" title={formatNumber(sessionTotal.output)}>
+						{formatTokens(sessionTotal.output)}
+					</span>
+
+					<span className="flex items-center gap-1.5 text-muted-foreground">
+						<Database className="size-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+						{t("context.cacheHit")}
+					</span>
+					<span
+						className={cn(
+							"text-right",
+							turnHit !== undefined && turnHit >= 80 ? "text-emerald-600 dark:text-emerald-400" : "text-foreground",
+						)}
+						title={turnHit === undefined ? undefined : t("context.tokens", { tokens: formatNumber(turn.cacheRead) })}
+					>
+						{turnHit === undefined ? "—" : `${turnHit}%`}
+					</span>
+					<span
+						className={cn(
+							"text-right",
+							sessionHit !== undefined && sessionHit >= 80
+								? "text-emerald-600 dark:text-emerald-400"
+								: "text-foreground",
+						)}
+						title={
+							sessionHit === undefined
+								? undefined
+								: t("context.tokens", { tokens: formatNumber(sessionTotal.cacheRead) })
+						}
+					>
+						{sessionHit === undefined ? "—" : `${sessionHit}%`}
+					</span>
+
+					<div className="col-span-3 my-0.5 border-t border-border/50" />
+
+					<span className="flex items-center gap-1.5 text-muted-foreground">
+						<CircleDollarSign className="size-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+						{t("context.cost")}
+					</span>
+					<span
+						className="text-right font-medium text-foreground"
+						title={turn.costTotal > 0 ? `${turn.costTotal} USD` : t("context.noPrice")}
+					>
+						{formatCost(turn.costTotal)}
+					</span>
+					<span
+						className="text-right font-medium text-foreground"
+						title={sessionTotal.costTotal > 0 ? `${sessionTotal.costTotal} USD` : t("context.noPrice")}
+					>
+						{formatCost(sessionTotal.costTotal)}
+					</span>
+				</div>
+			</div>
+
+			{(details || !session.readOnly) && (
+				<div className="border-t border-border/60 p-1.5">
+					{details && (
+						<DropdownMenuItem className="gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px]" onSelect={onShowDetails}>
+							<ChartPie className="size-3.5 text-muted-foreground" />
+							{t("context.details")}
+						</DropdownMenuItem>
+					)}
+					{!session.readOnly && (
+						<DropdownMenuItem
+							className="gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px]"
+							disabled={!canCompact}
+							onSelect={onCompact}
+						>
+							<Layers className="size-3.5 text-muted-foreground" />
+							<span>{t("context.compactNow")}</span>
+							<span className="ml-auto text-[11px] text-muted-foreground">
+								{session.status === "running" ? t("context.stopFirst") : t("context.compactDescription")}
+							</span>
+						</DropdownMenuItem>
+					)}
+				</div>
+			)}
 		</>
-	);
-}
-
-function Metric({ icon, label, value, hint }: { icon: ReactNode; label: string; value: string; hint?: string }) {
-	return (
-		<div className="text-center">
-			<dt className="flex items-center justify-center gap-1 text-muted-foreground">
-				{icon}
-				{label}
-			</dt>
-			<dd className="mt-0.5 text-sm leading-tight font-medium" title={hint}>
-				{value}
-			</dd>
-		</div>
-	);
-}
-
-function UsageSection({ label, hint, usage }: { label: string; hint?: string; usage: UsageInfo }) {
-	const { t } = useTranslation();
-	const hit = hitPercent(usage);
-	const cost = usage.costTotal;
-	return (
-		<div className="space-y-1.5 py-2.5 text-xs tabular-nums">
-			<DropdownMenuLabel className="flex flex-wrap items-baseline justify-between gap-x-2 p-0 font-normal">
-				<span className="flex items-baseline gap-1.5 text-sm font-medium text-foreground">
-					<span className="min-w-[3em]" title={hint}>
-						{label}
-					</span>
-					<span className="text-[1.15em] font-semibold" title={t("context.tokenTotal")}>
-						{formatNumber(usage.totalTokens)}
-					</span>
-				</span>
-				<span className="flex items-baseline gap-1.5">
-					{t("context.cost")}
-					<span className="font-medium text-foreground" title={cost > 0 ? `${cost} USD` : t("context.noPrice")}>
-						{cost > 0 ? (cost < 0.001 ? `< ${formatCurrency(0.001)}` : formatCurrency(cost)) : "—"}
-					</span>
-				</span>
-			</DropdownMenuLabel>
-			<dl className="grid grid-cols-[repeat(3,1fr)] divide-x">
-				<Metric
-					icon={<ArrowDownLeft className="size-[1.15em] text-primary" />}
-					label={t("context.input")}
-					value={formatNumber(inputTokens(usage))}
-				/>
-				<Metric
-					icon={<ArrowUpRight className="size-[1.15em] text-violet-600 dark:text-violet-400" />}
-					label={t("context.output")}
-					value={formatNumber(usage.output)}
-				/>
-				<Metric
-					icon={<Database className="size-[1em] text-teal-600 dark:text-teal-400" />}
-					label={t("context.cacheHit")}
-					value={hit === undefined ? "—" : `${hit}%`}
-					hint={hit === undefined ? undefined : t("context.tokens", { tokens: formatNumber(usage.cacheRead) })}
-				/>
-			</dl>
-		</div>
 	);
 }
 
@@ -124,6 +250,7 @@ function UsageSection({ label, hint, usage }: { label: string; hint?: string; us
 export function ContextMeter({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
 	const compact = useApp((s) => s.compact);
+	const items = useApp((s) => s.sessionStates[session.sessionId]?.items ?? session.items);
 	const details = useApp(
 		(s) => s.activeSessionId === session.sessionId && s.hasCapability("sessions.contextBreakdown"),
 	);
@@ -133,9 +260,8 @@ export function ContextMeter({ session }: { session: SessionState }) {
 	if (!usage) return null;
 	const tokens = snapshot?.totalTokens ?? usage.tokens;
 	const percent = snapshot?.percent ?? usage.percent;
-	const tone = usageTone(percent);
-	const canCompact = !session.compacting && session.status !== "running" && session.items.length > 0;
-	const clamped = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+	const turn = turnUsage(items);
+	const sessionTotal = snapshot?.sessionUsage ?? sessionUsage(items);
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>
@@ -144,75 +270,37 @@ export function ContextMeter({ session }: { session: SessionState }) {
 					variant="ghost"
 					size="sm"
 					className={cn(
-						"h-7 rounded-lg px-1.5 text-xs font-normal tabular-nums transition-colors hover:bg-muted/70",
-						tone,
+						"h-7 gap-1.5 rounded-lg px-2 text-xs font-normal tabular-nums transition-colors hover:bg-muted/70",
+						usageTextTone(percent),
 					)}
 					aria-label={t("context.usage")}
 					title={`${t("context.usage")}: ${percent === null ? "—" : formatPercent(percent, 1)}`}
 				>
-					{session.compacting ? <Loader2 className="animate-spin" /> : <Ring percent={percent ?? 0} className={tone} />}
+					{session.compacting ? (
+						<Loader2 className="size-3.5 animate-spin" />
+					) : (
+						<Ring percent={percent ?? 0} className={usageTextTone(percent)} />
+					)}
 					{/* Quiet until it matters: the percentage shows once the window is filling up. */}
 					{session.compacting
 						? t("context.compacting")
 						: percent !== null && percent >= 60 && <span>{formatPercent(percent, 1)}</span>}
 				</Button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-[25em] max-w-[94vw] text-sm">
-				<div className="space-y-1.5 rounded-lg bg-primary/6 px-2.5 py-2 text-xs tabular-nums">
-					<DropdownMenuLabel className="flex flex-wrap items-baseline gap-x-2 p-0">
-						<span className="text-sm font-medium text-foreground">{t("context.window")}</span>
-						<span className="font-normal">{t("context.tokenUnit")}</span>
-						{percent !== null && (
-							<span className={cn("ml-auto text-[1.4em] font-semibold", tone)}>{formatPercent(percent, 1)}</span>
-						)}
-					</DropdownMenuLabel>
-					<div className="h-1.5 overflow-hidden rounded-full bg-foreground/10">
-						<div className={cn("h-full rounded-full bg-current", tone)} style={{ width: `${clamped}%` }} />
-					</div>
-					<div className="flex flex-wrap justify-between gap-x-2">
-						<span>
-							<span className="mr-1 text-muted-foreground">{t("context.used")}</span>
-							{t("context.tokenUsage", {
-								used:
-									tokens === null
-										? "—"
-										: snapshot?.estimated
-											? t("context.approx", { tokens: formatTokens(tokens) })
-											: formatTokens(tokens),
-								total: formatTokens(usage.contextWindow),
-							})}
-						</span>
-						{tokens === null ? (
-							<span className="text-muted-foreground">{t("context.unknownUsage")}</span>
-						) : (
-							<span>
-								<span className="mr-1 text-muted-foreground">{t("context.remaining")}</span>
-								{formatTokens(Math.max(0, usage.contextWindow - tokens))}
-							</span>
-						)}
-					</div>
-				</div>
-				<div className="divide-y px-2.5">
-					<UsageSections session={session} ledger={snapshot?.sessionUsage} />
-				</div>
-				{(details || !session.readOnly) && <DropdownMenuSeparator className="mt-0" />}
-				{details && (
-					<DropdownMenuItem className="px-2.5 py-1.5" onSelect={() => useSidePanel.getState().show("context")}>
-						<ChartPie />
-						{t("context.details")}
-					</DropdownMenuItem>
-				)}
-				{!session.readOnly && (
-					<DropdownMenuItem className="px-2.5 py-1.5" disabled={!canCompact} onSelect={() => void compact()}>
-						<Layers />
-						<div className="flex flex-wrap items-baseline gap-x-2">
-							<div>{t("context.compactNow")}</div>
-							<div className="text-xs text-muted-foreground">
-								{session.status === "running" ? t("context.stopFirst") : t("context.compactDescription")}
-							</div>
-						</div>
-					</DropdownMenuItem>
-				)}
+			<DropdownMenuContent align="end" sideOffset={8} className="w-[19rem] max-w-[94vw] overflow-hidden p-0 text-xs">
+				<ContextMeterPanel
+					session={session}
+					tokens={tokens}
+					percent={percent}
+					estimated={snapshot?.estimated}
+					contextWindow={usage.contextWindow}
+					turn={turn}
+					sessionTotal={sessionTotal}
+					hasLedger={Boolean(snapshot?.sessionUsage)}
+					details={details}
+					onShowDetails={() => useSidePanel.getState().show("context")}
+					onCompact={() => void compact()}
+				/>
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

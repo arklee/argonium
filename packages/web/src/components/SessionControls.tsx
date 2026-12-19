@@ -46,7 +46,7 @@ export function ModelPicker({ session }: { session: SessionState }) {
 			allowTemporary={allowTemporary}
 			running={session.status === "running" && allowTemporary}
 			onChange={(model, level, sessionOnly) => void setModel(model, level, sessionOnly)}
-			className={`${toolbarButton} min-w-0 max-w-64 gap-1 [&>svg]:size-3.5`}
+			className={`${toolbarButton} min-w-0 max-w-64 gap-1 font-medium text-foreground/85 [&>svg]:size-3.5`}
 		/>
 	);
 }

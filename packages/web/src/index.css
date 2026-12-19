@@ -62,74 +62,74 @@
 }
 
 :root {
-	--background: #fffefa;
-	--foreground: #222923;
+	--background: #ffffff;
+	--foreground: #18181b;
 	--card: #ffffff;
-	--card-foreground: #222923;
+	--card-foreground: #18181b;
 	--popover: #ffffff;
-	--popover-foreground: #222923;
-	--primary: #126f62;
+	--popover-foreground: #18181b;
+	--primary: #18181b;
 	--primary-foreground: #ffffff;
-	--file-link: #087362;
-	--secondary: #efefea;
-	--secondary-foreground: #222923;
-	--muted: #efefea;
-	--muted-foreground: #626b65;
-	--accent: #e7eae4;
-	--accent-foreground: #222923;
+	--file-link: #1d4ed8;
+	--secondary: #f3f3f1;
+	--secondary-foreground: #18181b;
+	--muted: #f3f3f1;
+	--muted-foreground: #6b6b74;
+	--accent: #ecece9;
+	--accent-foreground: #18181b;
 	--destructive: oklch(0.577 0.245 27.325);
-	--border: #e5e8e1;
-	--input: #dfe3dc;
-	--ring: #126f62;
+	--border: #e6e6e3;
+	--input: #dededb;
+	--ring: #18181b;
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
 	--radius: 0.625rem;
-	--sidebar: #f4f4ef;
-	--sidebar-foreground: #222923;
-	--sidebar-primary: #126f62;
+	--sidebar: #f7f7f5;
+	--sidebar-foreground: #18181b;
+	--sidebar-primary: #18181b;
 	--sidebar-primary-foreground: #ffffff;
-	--sidebar-accent: #dfeae3;
-	--sidebar-accent-foreground: #222923;
-	--sidebar-border: #e5e8e1;
-	--sidebar-ring: #126f62;
+	--sidebar-accent: #ebebea;
+	--sidebar-accent-foreground: #18181b;
+	--sidebar-border: #e7e7e4;
+	--sidebar-ring: #18181b;
 }
 
 .dark {
-	--background: #181b1a;
-	--foreground: #e4e9e5;
-	--card: #232724;
-	--card-foreground: #e4e9e5;
-	--popover: #272b29;
-	--popover-foreground: #e4e9e5;
-	--primary: #76cdb6;
-	--primary-foreground: #102823;
-	--file-link: #83d7c1;
-	--secondary: #2a2f2b;
-	--secondary-foreground: #e4e9e5;
-	--muted: #2a2f2b;
-	--muted-foreground: #a3aea7;
-	--accent: #313a35;
-	--accent-foreground: #e4e9e5;
+	--background: #141416;
+	--foreground: #ececef;
+	--card: #1b1b1e;
+	--card-foreground: #ececef;
+	--popover: #1e1e22;
+	--popover-foreground: #ececef;
+	--primary: #ededf0;
+	--primary-foreground: #141416;
+	--file-link: #7aa2f7;
+	--secondary: #222226;
+	--secondary-foreground: #ececef;
+	--muted: #222226;
+	--muted-foreground: #94949e;
+	--accent: #28282d;
+	--accent-foreground: #ececef;
 	--destructive: oklch(0.704 0.191 22.216);
-	--border: #303632;
-	--input: #3b423e;
-	--ring: #76cdb6;
+	--border: #28282d;
+	--input: #323238;
+	--ring: #a1a1aa;
 	--chart-1: oklch(0.87 0 0);
 	--chart-2: oklch(0.556 0 0);
 	--chart-3: oklch(0.439 0 0);
 	--chart-4: oklch(0.371 0 0);
 	--chart-5: oklch(0.269 0 0);
-	--sidebar: #121514;
-	--sidebar-foreground: #e4e9e5;
-	--sidebar-primary: #76cdb6;
-	--sidebar-primary-foreground: #102823;
-	--sidebar-accent: #233c34;
-	--sidebar-accent-foreground: #e4e9e5;
-	--sidebar-border: #303632;
-	--sidebar-ring: #76cdb6;
+	--sidebar: #101012;
+	--sidebar-foreground: #ececef;
+	--sidebar-primary: #ededf0;
+	--sidebar-primary-foreground: #141416;
+	--sidebar-accent: #202024;
+	--sidebar-accent-foreground: #ececef;
+	--sidebar-border: #242429;
+	--sidebar-ring: #a1a1aa;
 }
 
 .conversation-width {
@@ -146,20 +146,20 @@
 .conversation-input {
 	position: relative;
 	background: var(--card);
-	border: 1px solid color-mix(in oklab, var(--foreground) 15%, transparent);
+	border: 1px solid color-mix(in oklab, var(--foreground) 12%, transparent);
 	border-radius: 1.25rem;
 	box-shadow:
-		0 1px 3px #17271c09,
-		0 6px 24px -10px #162d2221;
+		0 1px 2px rgb(0 0 0 / 0.04),
+		0 8px 24px -12px rgb(0 0 0 / 0.09);
 }
 .conversation-input:focus-within {
-	border-color: color-mix(in oklab, var(--primary) 44%, var(--card));
+	border-color: color-mix(in oklab, var(--foreground) 25%, transparent);
 	box-shadow:
-		0 2px 6px #17271c08,
-		0 9px 28px -12px #162d2224;
+		0 2px 6px rgb(0 0 0 / 0.05),
+		0 12px 28px -12px rgb(0 0 0 / 0.12);
 }
 .conversation-input[data-active] {
-	border-color: var(--primary);
+	border-color: color-mix(in oklab, var(--foreground) 45%, transparent);
 }
 /* Defaults until lib/fonts.ts applies the saved preferences. */
 :root {
@@ -384,7 +384,7 @@ body {
 }
 .argon-markdown blockquote {
 	margin-block: 0.85em;
-	border-left: 3px solid color-mix(in oklab, var(--primary) 55%, transparent);
+	border-left: 2.5px solid color-mix(in oklab, var(--foreground) 22%, transparent);
 	padding: 0.15em 0 0.15em 1em;
 	color: color-mix(in oklab, var(--color-foreground) 80%, transparent);
 }

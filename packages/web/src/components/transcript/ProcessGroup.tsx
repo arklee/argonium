@@ -95,7 +95,12 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					onClick={toggle}
 					className="-ml-1.5 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				>
-					<Layers2 className={cn("size-4 shrink-0 text-primary", running && "motion-safe:animate-pulse")} />
+					<Layers2
+						className={cn(
+							"size-3.5 shrink-0 text-muted-foreground/80",
+							running && "text-foreground motion-safe:animate-pulse",
+						)}
+					/>
 					{approval ? (
 						<span className="text-amber-700 dark:text-amber-400">{t("tools.waitingApproval")}</span>
 					) : waiting ? (
@@ -121,7 +126,7 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					</button>
 				)}
 			</div>
-			<Collapse open={open} moveRows className="my-1 ml-1.5 space-y-0.5 border-l border-primary/25 pl-4">
+			<Collapse open={open} moveRows className="my-1 ml-1.5 space-y-0.5 border-l border-border/80 pl-4">
 				{() =>
 					group.steps.map((step) =>
 						step.type === "thought" ? (

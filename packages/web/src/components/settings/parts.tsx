@@ -7,28 +7,30 @@ import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 
-/** A titled run of settings: rows separated by hairlines, with no box around them. */
+/** A titled run of settings: rows separated by hairlines inside a subtle card container. */
 export function Group({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
 	return (
-		<section className="mb-9 last:mb-0">
+		<section className="mb-7 last:mb-0">
 			{(title || actions) && (
-				<div className="flex min-h-7 items-center justify-between gap-3 border-b border-foreground/[0.08] pb-2">
-					<h3 className="text-[13px] font-medium text-muted-foreground">{title}</h3>
+				<div className="mb-2 flex min-h-6 items-center justify-between gap-3 px-0.5">
+					<h3 className="text-[12.5px] font-medium text-muted-foreground">{title}</h3>
 					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
 				</div>
 			)}
-			<div className="divide-y divide-foreground/[0.06]">{children}</div>
+			<div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card px-4 shadow-2xs empty:hidden dark:bg-white/[0.02]">
+				{children}
+			</div>
 		</section>
 	);
 }
 
 export function Row({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
 	return (
-		<div className="flex items-center justify-between gap-8 py-3.5">
+		<div className="flex items-center justify-between gap-8 py-3">
 			<div className="min-w-0">
-				<div className="text-[14px] leading-5">{label}</div>
+				<div className="text-[13.5px] leading-5 font-medium text-foreground">{label}</div>
 				{description && (
-					<div className="mt-1 max-w-[56ch] text-[13px] leading-[1.45] text-muted-foreground">{description}</div>
+					<div className="mt-0.5 max-w-[54ch] text-[12.5px] leading-[1.45] text-muted-foreground">{description}</div>
 				)}
 			</div>
 			<div className="flex shrink-0 items-center">{children}</div>
@@ -36,9 +38,9 @@ export function Row({ label, description, children }: { label: string; descripti
 	);
 }
 
-/** A select that reads as its value and a chevron until it is pointed at: no box competing with the row's text. */
+/** A crisp control trigger that aligns visually with inputs and buttons in settings cards. */
 export const QUIET_SELECT =
-	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13.5px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
+	"h-8 gap-1.5 rounded-lg border border-border/80 bg-background px-2.5 text-[13px] text-foreground shadow-2xs transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]";
 
 /** A compact select for a setting row. */
 export function Choice<T extends string>({
@@ -90,10 +92,7 @@ export function Segmented<T extends string>({
 	ariaLabel: string;
 }) {
 	return (
-		<fieldset
-			aria-label={ariaLabel}
-			className="m-0 mb-7 flex min-w-0 rounded-[10px] border-0 bg-foreground/[0.06] p-[3px]"
-		>
+		<fieldset aria-label={ariaLabel} className="m-0 mb-6 flex min-w-0 rounded-xl border-0 bg-foreground/[0.05] p-1">
 			{options.map((option) => (
 				<button
 					key={option.value}
@@ -102,8 +101,9 @@ export function Segmented<T extends string>({
 					title={option.title}
 					onClick={() => onChange(option.value)}
 					className={cn(
-						"min-w-0 flex-1 truncate rounded-[7px] px-3 py-1.5 text-[13.5px] text-muted-foreground transition-colors",
-						value === option.value && "bg-background font-medium text-foreground shadow-sm dark:bg-foreground/[0.12]",
+						"min-w-0 flex-1 truncate rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-all",
+						value === option.value &&
+							"bg-background font-medium text-foreground shadow-xs ring-1 ring-black/[0.04] dark:bg-white/[0.12] dark:ring-white/[0.06]",
 					)}
 				>
 					{option.label}
