@@ -24,6 +24,16 @@ describe("revealRate", () => {
 });
 
 describe("advance", () => {
+	it("drains the final burst within one shared 100 ms budget", () => {
+		const text = "x".repeat(600);
+		const rate = revealRate(text.length, true);
+		let cursor = { shown: 0, carry: 0 };
+		for (const elapsed of [33, 33, 34]) {
+			cursor = advance(text, cursor.shown, cursor.carry, elapsed, rate);
+		}
+		expect(cursor.shown).toBe(text.length);
+	});
+
 	it("reveals characters proportional to elapsed time and keeps the fraction", () => {
 		const text = "x".repeat(10);
 		const next = advance(text, 0, 0, 50);

@@ -1,7 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HighlightClient } from "./highlight-client";
+import { HighlightedCode } from "@/components/HighlightedCode";
+import { HighlightClient, highlighter } from "./highlight-client";
 import { type HighlightOutput, type HighlightRequest, highlightBlocks } from "./highlight-types";
 import { settledCode } from "./syntax-highlight";
+import { getShikiThemes } from "./theme";
 
 const result: HighlightOutput = { tokens: [[{ content: "x", offset: 0 }]] };
 function request(text: string): HighlightRequest {
@@ -28,6 +32,7 @@ describe("highlight scheduling", () => {
 	});
 	afterEach(() => {
 		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 		vi.useRealTimers();
 	});
 
@@ -35,16 +40,19 @@ describe("highlight scheduling", () => {
 		expect(workers).toHaveLength(0);
 		const stale = vi.fn(),
 			current = vi.fn();
-		const cancel = client.request(request("x"), stale);
-		client.request(request("x"), current);
+		const cold = client.prepare(request("x"));
+		expect(workers).toHaveLength(0);
+		const cancel = cold.subscribe!(stale);
+		client.prepare(request("x")).subscribe!(current);
 		cancel();
-		client.request(request("y"), stale)();
+		client.prepare(request("y")).subscribe!(stale)();
 		const worker = workers[0]!;
 		worker.onmessage!({ data: result });
 		expect(stale).not.toHaveBeenCalled();
 		expect(current).toHaveBeenCalledWith(result);
-		client.request(request("x"), stale)();
-		client.request(request("x"), current);
+		expect(client.prepare(request("x"))).toEqual({ result, subscribe: undefined });
+		cold.subscribe!(stale)();
+		cold.subscribe!(current);
 		await Promise.resolve();
 		expect(stale).not.toHaveBeenCalled();
 		expect(current).toHaveBeenCalledTimes(2);
@@ -54,21 +62,21 @@ describe("highlight scheduling", () => {
 	it("separates themes, languages and diff mappings, and caches skipped results", () => {
 		const callback = vi.fn();
 		const input = request("x");
-		client.request(input, callback);
-		client.request({ ...input, themes: ["github-light", "catppuccin-mocha"] }, callback);
-		client.request({ ...input, language: "js" }, callback);
-		client.request({ ...input, blocks: highlightBlocks([{ kind: "add", text: "x" }]) }, callback);
+		client.prepare(input).subscribe!(callback);
+		client.prepare({ ...input, themes: ["github-light", "catppuccin-mocha"] }).subscribe!(callback);
+		client.prepare({ ...input, language: "js" }).subscribe!(callback);
+		client.prepare({ ...input, blocks: highlightBlocks([{ kind: "add", text: "x" }]) }).subscribe!(callback);
 		const worker = workers[0]!;
 		expect(worker.postMessage).toHaveBeenCalledTimes(1);
 		for (let i = 0; i < 4; i++) worker.onmessage!({});
-		client.request(input, callback);
+		expect(client.prepare(input).subscribe).toBeUndefined();
 		expect(worker.postMessage).toHaveBeenCalledTimes(4);
 		expect(callback).not.toHaveBeenCalled();
 	});
 
 	it("limits queued jobs and retains newer work", () => {
 		const notify = vi.fn();
-		for (let i = 0; i < 100; i++) client.request(request(String(i)), notify);
+		for (let i = 0; i < 100; i++) client.prepare(request(String(i))).subscribe!(notify);
 		const worker = workers[0]!;
 		for (let i = 0; i < 49; i++) worker.onmessage!({ data: result });
 		expect(worker.postMessage).toHaveBeenCalledTimes(49);
@@ -79,7 +87,7 @@ describe("highlight scheduling", () => {
 		const notify = vi.fn();
 		const heavy = { tokens: [Array(12000).fill(result.tokens[0]![0])] };
 		for (const text of ["a", "b", "c", "a"]) {
-			client.request(request(text), notify);
+			client.prepare(request(text)).subscribe!(notify);
 			workers[0]!.onmessage!({ data: heavy });
 		}
 		expect(workers[0]!.postMessage).toHaveBeenCalledTimes(4);
@@ -88,20 +96,33 @@ describe("highlight scheduling", () => {
 	it("ignores late replies after a timeout or worker failure and can restart", () => {
 		vi.useFakeTimers();
 		const notify = vi.fn();
-		client.request(request("x"), notify);
-		client.request(request("y"), notify);
+		client.prepare(request("x")).subscribe!(notify);
+		client.prepare(request("y")).subscribe!(notify);
 		vi.advanceTimersByTime(15000);
 		expect(workers[0]!.terminate).toHaveBeenCalledOnce();
 		expect(workers[1]!.postMessage).toHaveBeenCalledWith(request("y"));
 		workers[0]!.onmessage!({ data: result });
 		workers[1]!.onerror!();
 		expect(notify).not.toHaveBeenCalled();
-		client.request(request("z"), notify);
+		client.prepare(request("z")).subscribe!(notify);
 		workers[2]!.onmessage!({ data: result });
 		expect(notify).toHaveBeenCalledOnce();
 	});
 
+	it("reuses warm tokens immediately in Markdown and code previews without showing plain text first", () => {
+		const options = { language: "ts", themes: getShikiThemes(), code: "x" };
+		const notify = vi.fn();
+		settledCode.highlight(options, notify);
+		workers[0]!.onmessage!({ data: result });
+		expect(settledCode.highlight(options, notify)).toBe(result);
+		const html = renderToStaticMarkup(createElement(HighlightedCode, { code: "x", language: "ts" }));
+		expect(html).toContain('class="argon-code-token"');
+		expect(notify).toHaveBeenCalledOnce();
+		expect(workers[0]!.postMessage).toHaveBeenCalledOnce();
+	});
+
 	it("keeps incomplete, unsupported and oversized Markdown plain without launching Shiki", () => {
+		const prepare = vi.spyOn(highlighter, "prepare");
 		const options = { language: "ts", themes: settledCode.getThemes(), code: "a\nb" };
 		const notify = vi.fn();
 		expect(settledCode.highlight({ ...options, isIncomplete: true }, notify)?.tokens).toEqual([
@@ -110,9 +131,7 @@ describe("highlight scheduling", () => {
 		]);
 		settledCode.highlight({ ...options, language: "unknown" }, notify);
 		settledCode.highlight({ ...options, code: "x".repeat(5000) }, notify);
-		expect(workers).toHaveLength(0);
-		settledCode.highlight(options, notify);
-		workers[0]!.onmessage!({ data: result });
-		expect(notify).toHaveBeenCalledWith(result);
+		expect(prepare).not.toHaveBeenCalled();
+		expect(notify).not.toHaveBeenCalled();
 	});
 });

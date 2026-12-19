@@ -31,11 +31,11 @@ export function advance(
 	shown: number,
 	carry: number,
 	elapsedMs: number,
-	draining = false,
+	rate = revealRate(text.length - shown),
 ): { shown: number; carry: number } {
 	const backlog = text.length - shown;
 	if (backlog <= 0) return { shown: text.length, carry: 0 };
-	const budget = carry + (revealRate(backlog, draining) * elapsedMs) / 1000;
+	const budget = carry + (rate * elapsedMs) / 1000;
 	const step = Math.min(backlog, Math.floor(budget));
 	let next = shown + step;
 	if (next < text.length && isHighSurrogate(text.charCodeAt(next - 1))) next++;
@@ -54,7 +54,7 @@ const reducedMotion = () =>
 export function useSmoothText(text: string, streaming: boolean): { text: string; pending: boolean } {
 	const [shown, setShown] = useState(text.length);
 	const [animate] = useState(() => streaming && !reducedMotion());
-	const target = useRef({ text, streaming });
+	const target = useRef<{ text: string; drainRate?: number }>({ text });
 	const cursor = useRef({ offset: text.length, carry: 0 });
 	const frame = useRef<number | undefined>(undefined);
 	useEffect(() => {
@@ -65,7 +65,8 @@ export function useSmoothText(text: string, streaming: boolean): { text: string;
 			current.carry = 0;
 			setShown(text.length);
 		}
-		target.current = { text, streaming };
+		// Fix the rate at completion. Recomputing it from a shrinking backlog stretches 100 ms into several frames more.
+		target.current = { text, drainRate: streaming ? undefined : revealRate(text.length - current.offset, true) };
 		if (frame.current !== undefined || current.offset >= text.length) return;
 		let last = performance.now();
 		const tick = (now: number) => {
@@ -74,7 +75,7 @@ export function useSmoothText(text: string, streaming: boolean): { text: string;
 			if (elapsed >= COMMIT_INTERVAL_MS) {
 				// Bound lag on fast providers. A large paste must not take seconds to drain after completion.
 				const backlog = source.text.length - current.offset;
-				const step = advance(source.text, current.offset, current.carry, elapsed, !source.streaming);
+				const step = advance(source.text, current.offset, current.carry, elapsed, source.drainRate);
 				current.offset = backlog > MAX_CPS || reducedMotion() ? source.text.length : step.shown;
 				current.carry = step.carry;
 				last = now;

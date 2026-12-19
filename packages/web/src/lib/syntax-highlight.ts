@@ -49,12 +49,13 @@ export const settledCode: CodeHighlighterPlugin = {
 	supportsLanguage: (language) => !!resolveHighlightLanguage(language),
 	highlight(options, report) {
 		const language = resolveHighlightLanguage(options.language);
-		if (!options.isIncomplete && language && report) {
+		if (!options.isIncomplete && language) {
 			const blocks = highlightBlocks(options.code);
-			if (blocks.length)
-				highlighter.request({ blocks, language, themes: options.themes as HighlightOptions["themes"] }, (result) =>
-					startTransition(() => report(result)),
-				);
+			if (blocks.length) {
+				const request = highlighter.prepare({ blocks, language, themes: options.themes as HighlightOptions["themes"] });
+				if (request.result) return request.result;
+				if (report) request.subscribe?.((result) => startTransition(() => report(result)));
+			}
 		}
 		return { tokens: options.code.split("\n").map((content) => [{ content }]) };
 	},
@@ -63,15 +64,16 @@ export const settledCode: CodeHighlighterPlugin = {
 export function useHighlightedLines(source: Source, language?: string, path?: string): ThemedToken[][] | undefined {
 	const lang = resolveHighlightLanguage(language, path);
 	const themes = useShikiThemes();
-	const request = useMemo(() => ({ source, lang, themes }), [source, lang, themes]);
+	const request = useMemo(() => {
+		if (!lang) return;
+		const blocks = highlightBlocks(source);
+		if (blocks.length) return highlighter.prepare({ blocks, language: lang, themes });
+	}, [source, lang, themes]);
 	const [result, setResult] = useState<{ request: typeof request; lines: ThemedToken[][] }>();
 	useEffect(() => {
-		if (!request.lang) return;
-		const blocks = highlightBlocks(request.source);
-		if (!blocks.length) return;
-		return highlighter.request({ blocks, language: request.lang, themes: request.themes }, ({ tokens }) => {
+		return request?.subscribe?.(({ tokens }) => {
 			startTransition(() => setResult({ request, lines: tokens }));
 		});
 	}, [request]);
-	return result?.request === request ? result.lines : undefined;
+	return request?.result?.tokens ?? (result && result.request === request ? result.lines : undefined);
 }

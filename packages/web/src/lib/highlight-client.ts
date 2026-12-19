@@ -21,12 +21,29 @@ export class HighlightClient {
 	private cache = new Map<string, { result?: HighlightOutput; cost: number }>();
 	private cost = 0;
 
-	request(input: HighlightRequest, listener: Listener) {
+	/** A render can reuse tokens immediately. Only subscribe to missing work after commit. */
+	prepare(input: HighlightRequest) {
 		const key = JSON.stringify(input);
+		const cached = this.lookup(key);
+		return {
+			result: cached?.result,
+			subscribe: cached ? undefined : (listener: Listener) => this.subscribe(key, input, listener),
+		};
+	}
+
+	private lookup(key: string) {
 		const hit = this.cache.get(key);
 		if (hit) {
 			this.cache.delete(key);
 			this.cache.set(key, hit);
+		}
+		return hit;
+	}
+
+	private subscribe(key: string, input: HighlightRequest, listener: Listener) {
+		// Another view may have completed the same work between render and commit.
+		const hit = this.lookup(key);
+		if (hit) {
 			let cancelled = false;
 			queueMicrotask(() => {
 				if (!cancelled && hit.result) listener(hit.result);
