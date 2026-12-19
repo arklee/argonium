@@ -5,7 +5,8 @@
 	"type": "module",
 	"description": "Wire protocol, client interface and transcript reducer shared by Argon backend and frontends. No Node, Electron or React dependencies.",
 	"exports": {
-		".": "./src/index.ts"
+		".": "./src/index.ts",
+		"./live-codec": "./src/live-codec.ts"
 	},
 	"scripts": {
 		"typecheck": "bun --bun tsc -p tsconfig.json",
@@ -17,6 +18,7 @@
 	"dependencies": {
 		"@noble/ciphers": "^2.5.0",
 		"@noble/curves": "^2.5.0",
+		"libopus-wasm": "0.5.1",
 		"@noble/hashes": "^2.5.0"
 	}
 }

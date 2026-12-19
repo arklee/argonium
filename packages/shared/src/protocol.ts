@@ -198,6 +198,7 @@ export type Capability =
 	| "sessions.reloadResources"
 	| "resources.manage"
 	| "editor.text"
+	| "audio.live"
 	| "audio.transcribe"
 	| "audio.transcribe.services"
 	| "webSearch.services"
@@ -2333,8 +2334,15 @@ export type Notice =
 /** Live only: not part of session snapshots or replay. */
 export type SystemNotificationEvent = { type: "system_notification"; eventId: string; notice: Notice };
 
-/** Backend-wide events, not tied to one session. */
+/** Per-call media and task requests, sent only to the originating connection. */
+export type LiveVoiceFrame =
+	| { kind: "caption"; speaker: "user" | "assistant"; text: string; append: boolean }
+	| { kind: "audio"; data: string }
+	| { kind: "interrupt" | "closed" }
+	| { kind: "task"; id: string; text: string };
+/** Events outside session transcripts. */
 export type GlobalEvent =
+	| { type: "live_voice"; callId: string; frame: LiveVoiceFrame }
 	| { type: "ai_services_changed" }
 	| SystemNotificationEvent
 	| { type: "extensions_changed" }
@@ -2638,6 +2646,24 @@ export interface Methods {
 		params: Record<string, never>;
 		result: { available: boolean; enabled?: boolean; source?: TranscriptionSource; sources?: TranscriptionSource[] };
 	};
+	/** Two-way audio uses its own provider, independent of dictation and the session model. */
+	"audio.liveSources": {
+		params: Record<string, never>;
+		result: { id: string; name: string; model: string; transport: "webrtc" | "pcm"; gatewayOpus?: boolean }[];
+	};
+	"audio.liveStart": { params: { source: string; callId: string; codec?: "opus" }; result: Record<string, never> };
+	"audio.liveSend": {
+		params: {
+			callId: string;
+			frame:
+				| { kind: "mute"; muted: boolean }
+				| { kind: "audio"; data: string }
+				| { kind: "result"; id: string; text: string };
+		};
+		result: Record<string, never>;
+	};
+	"audio.liveStop": { params: { callId: string }; result: Record<string, never> };
+	"audio.liveOffer": { params: { source: string; sdp: string }; result: { sdp: string } };
 	/**
 	 * Open a dictation stream. Audio is 16-bit little-endian PCM, mono, 24 kHz. A stream belongs to the connection
 	 * that opened it and is cancelled when that connection closes. `language` is an optional ISO-639-1 hint.
@@ -3690,6 +3716,7 @@ export type ServerFrame =
 
 export type AiServiceKind = "search" | "voice" | "image";
 export interface AiServiceChoice {
+	workspaceId?: string;
 	custom?: { baseUrl: string; model: string };
 	modelRef?: ModelRef;
 	id: string;
@@ -3713,6 +3740,8 @@ export interface AiServiceInfo extends AiServiceConfig {
 	choices: AiServiceChoice[];
 }
 export interface AiServiceChange extends AiServiceConfig {
+	credentialsOnly?: boolean;
+	workspaceId?: string;
 	kind: AiServiceKind;
 	/** Only standalone services. Omit to keep, null to remove. */
 	key?: string | null;

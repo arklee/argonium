@@ -12,7 +12,7 @@ const CHUNK_MS = 100;
 const MAX_APPEND_BYTES = 256 * 1024;
 
 // Runs on the audio thread: converts each render quantum to Int16 and posts it to the main thread.
-const WORKLET = `
+export const WORKLET = `
 class ArgonPcmCapture extends AudioWorkletProcessor {
 	process(inputs) {
 		const channel = inputs[0] && inputs[0][0];
@@ -33,7 +33,7 @@ class ArgonPcmCapture extends AudioWorkletProcessor {
 registerProcessor("argon-pcm-capture", ArgonPcmCapture);
 `;
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
 	let binary = "";
 	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
 	return btoa(binary);

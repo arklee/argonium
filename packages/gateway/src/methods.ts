@@ -22,6 +22,7 @@ import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
+import { liveHandlers } from "./services/live.ts";
 import { audioHandlers } from "./services/voice.ts";
 import { SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
 
@@ -32,6 +33,7 @@ export type Handlers = {
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
 	"aiServices",
+	"audio.live",
 	"audio.transcribe",
 	"permissions.scopes",
 	"heartbeat",
@@ -168,6 +170,7 @@ export function createHandler(options: {
 	const handlers: Handlers = {
 		...sharing,
 		...audioHandlers(engine.services),
+		...liveHandlers(engine.services),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {

@@ -7,7 +7,22 @@ import type { ModelChoice, ModelSetup } from "../models.ts";
 import { RequestError } from "../server.ts";
 import { requestJson } from "./http.ts";
 
+const workspacePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const standalone = [
+	{
+		kind: "voice",
+		id: "qwen-voice",
+		name: "Qwen",
+		env: "DASHSCOPE_API_KEY",
+		model: "qwen-audio-3.1-asr-flash-message",
+	},
+	{
+		kind: "voice",
+		id: "doubao-voice",
+		name: "Doubao",
+		env: "DOUBAO_SPEECH_API_KEY",
+		model: "volc.seedasr.sauc.duration",
+	},
 	{ kind: "search", id: "tavily", name: "Tavily", env: "TAVILY_API_KEY" },
 	{ kind: "search", id: "brave", name: "Brave Search", env: "BRAVE_API_KEY" },
 	{ kind: "search", id: "bocha", name: "Bocha", env: "BOCHA_API_KEY" },
@@ -44,12 +59,15 @@ const input = z.strictObject({
 	source: z.string().max(2048),
 	model: z.string().trim().max(200).optional(),
 	baseUrl: z.string().trim().max(2048).optional(),
+	credentialsOnly: z.boolean().optional(),
+	workspaceId: z.string().trim().toLowerCase().regex(workspacePattern).optional(),
 	key: z.string().trim().min(1).max(8192).nullish(),
 });
 const fail = (message: string): never => {
 	throw new RequestError("bad_request", message);
 };
 type Data = {
+	qwenWorkspace?: string;
 	routes: Partial<Record<AiServiceKind, AiServiceConfig>>;
 	keys: Record<string, string>;
 	imageModels?: Record<string, string>;
@@ -172,6 +190,10 @@ export class AiServices {
 		for (const s of standalone) {
 			if (s.kind !== kind) continue;
 			const keySource = this.data.keys[s.id] ? "stored" : this.config.providerEnv[s.env] ? "env" : undefined;
+			const workspaceId =
+				s.id === "qwen-voice"
+					? (this.data.qwenWorkspace ?? this.config.providerEnv.DASHSCOPE_WORKSPACE_ID?.trim().toLowerCase())
+					: undefined;
 			// Imported ambient Groq credentials already have a provider row. Keep explicit selections addressable.
 			if (
 				s.id === "groq" &&
@@ -192,9 +214,10 @@ export class AiServices {
 				name: s.name,
 				type: "service",
 				keySource,
-				ready: !!keySource,
+				ready: !!keySource && (s.id !== "qwen-voice" || workspacePattern.test(workspaceId ?? "")),
+				workspaceId,
 				...(s.kind === "voice"
-					? { url: s.url, fixedModel: s.model }
+					? { url: "url" in s ? s.url : undefined, fixedModel: s.model }
 					: { fetch: s.id === "tavily" || s.id === "ollama" }),
 			});
 		}
@@ -226,8 +249,23 @@ export class AiServices {
 		const { kind, source, enabled, key, baseUrl, model } = result.data;
 		const route = this.routes(kind, await this.models.providers()).find((r) => r.id === source);
 		if (!route && (source !== this.configFor(kind).source || enabled)) return fail("Choose a service source.");
+		const { credentialsOnly } = result.data;
+		if (credentialsOnly && (kind !== "voice" || (source !== "qwen-voice" && source !== "doubao-voice")))
+			return fail("Choose a shared voice service.");
 		const cfg: AiServiceConfig = { source, enabled };
 		const keys = { ...this.data.keys };
+		let qwenWorkspace = this.data.qwenWorkspace;
+		if (result.data.workspaceId !== undefined) {
+			if (kind !== "voice" || source !== "qwen-voice") return fail("Unexpected workspace ID.");
+			qwenWorkspace = result.data.workspaceId;
+		}
+		if (
+			source === "qwen-voice" &&
+			(enabled || credentialsOnly) &&
+			key !== null &&
+			!workspacePattern.test(qwenWorkspace ?? route?.workspaceId ?? "")
+		)
+			return fail("Enter the Beijing workspace ID.");
 		let custom = this.data.custom;
 		if (source === "custom") {
 			let url: URL;
@@ -266,7 +304,13 @@ export class AiServices {
 			if (key === null) delete keys[source];
 			else keys[source] = key;
 		}
-		this.store({ keys, custom, imageModels, routes: { ...this.data.routes, [kind]: cfg } });
+		this.store({
+			keys,
+			qwenWorkspace,
+			custom,
+			imageModels,
+			routes: credentialsOnly ? this.data.routes : { ...this.data.routes, [kind]: cfg },
+		});
 	}
 	async route(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Route | undefined> {
 		const cfg = this.configFor(kind);
@@ -290,6 +334,26 @@ export class AiServices {
 		return [...new Set(parsed.data.data.map((m) => m.id).filter((id) => /^gpt-image-[a-z0-9._-]{1,128}$/i.test(id)))]
 			.sort()
 			.reverse();
+	}
+	async liveRoutes() {
+		return this.routes("voice", await this.models.providers()).filter(
+			({ provider: p, ready, id }) =>
+				ready &&
+				(id === "qwen-voice" ||
+					id === "doubao-voice" ||
+					(p &&
+						(chatgpt(p) ||
+							(p.type === "xai" && !p.config?.baseUrl) ||
+							(p.type === "google" && !p.config?.baseUrl && p.stored !== "oauth") ||
+							(p.type === "openai" &&
+								(!p.config?.baseUrl || /^https:\/\/api\.openai\.com\/v1\/?$/.test(p.config.baseUrl)))))),
+		);
+	}
+	async liveTarget(source: string) {
+		const revision = this.models.revision;
+		const route = (await this.liveRoutes()).find((r) => r.id === source);
+		if (!route || revision !== this.models.revision) return fail("Choose a connected live voice provider.");
+		return this.resolveTarget("voice", route, revision);
 	}
 	async target(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Target> {
 		const snapshot = this.data;

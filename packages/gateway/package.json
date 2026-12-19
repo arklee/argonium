@@ -14,6 +14,7 @@
 		"cli": "bun --no-env-file src/cli.ts"
 	},
 	"dependencies": {
+		"werift": "0.29.4",
 		"@agentclientprotocol/sdk": "2.15.0",
 		"@argonium/shared": "*",
 		"@earendil-works/chord": "1.10.0",

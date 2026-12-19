@@ -9,9 +9,9 @@ import { ComposerAddMenu } from "@/components/ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
 import { ContextMeter } from "@/components/ContextMeter";
 import { SessionContent } from "@/components/conversation/SessionContent";
-import { DictationButton } from "@/components/DictationButton";
 import { ExtensionWidgets } from "@/components/ExtensionWidgets";
 import { JobDock } from "@/components/JobsPanel";
+import { LiveVoiceButton } from "@/components/LiveVoiceButton";
 import { openMcpPanel } from "@/components/McpPanel";
 import { ProcessBar } from "@/components/ProcessBar";
 import { ModelPicker, PermissionPicker, ThinkingPicker } from "@/components/SessionControls";
@@ -54,6 +54,7 @@ export function Composer({ session }: { session: SessionState }) {
 	const [pastes, setPastes] = useState<Paste[]>(initialDraft.pastes);
 	const [inlineFiles, setInlineFiles] = useState<FileAttachment[]>(initialInlineFiles);
 	const [expandedText, setExpandedText] = useState(() => expandPastes(initialDraft.text, initialDraft.pastes));
+	const [voiceDock, setVoiceDock] = useState<HTMLDivElement | null>(null);
 	const [sending, setSending] = useState(false);
 	const [promoting, setPromoting] = useState(false);
 	// Disconnected, or reconnected but this session is still catching up: no writes yet.
@@ -278,6 +279,7 @@ export function Composer({ session }: { session: SessionState }) {
 				className="pointer-events-none absolute inset-x-0 -top-6 h-6 bg-gradient-to-t from-background to-transparent"
 			/>
 			<div className="conversation-width pb-5 @max-md/panels:pb-3">
+				<div ref={setVoiceDock} />
 				{inspectJobs ? (
 					<JobDock session={session} />
 				) : (
@@ -496,7 +498,7 @@ export function Composer({ session }: { session: SessionState }) {
 							</div>
 						</div>
 						<div className="flex shrink-0 items-center gap-1.5">
-							<DictationButton sessionId={session.sessionId} />
+							<LiveVoiceButton key={session.sessionId} session={session} dock={voiceDock} />
 							{running && (
 								<Button
 									variant="outline"

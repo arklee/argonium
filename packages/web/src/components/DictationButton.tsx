@@ -1,6 +1,6 @@
 import type { ConnectionState } from "@argonium/shared";
 import { Check, Loader2, Mic, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -61,7 +61,7 @@ function useDictationAvailable(): boolean | undefined {
  * Composer microphone (decisions D38): click to record, click again (or ✓) to transcribe into the composer, ✕ or
  * Escape to discard. Hidden when the backend has no dictation support.
  */
-export function DictationButton({ sessionId }: { sessionId: string }) {
+export function DictationButton({ sessionId, children }: { sessionId: string; children?: ReactNode }) {
 	const { t } = useTranslation();
 	const available = useDictationAvailable();
 	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -92,7 +92,7 @@ export function DictationButton({ sessionId }: { sessionId: string }) {
 		};
 	}, [recording]);
 
-	if (available === undefined) return null;
+	if (available === undefined) return children ?? null;
 
 	const start = async () => {
 		const target = captureComposer(sessionId);
@@ -192,22 +192,26 @@ export function DictationButton({ sessionId }: { sessionId: string }) {
 
 	const busy = phase.kind !== "idle";
 	return (
-		<Button
-			variant="ghost"
-			size="icon-sm"
-			className="rounded-full text-muted-foreground"
-			disabled={busy || !available}
-			title={
-				phase.kind === "transcribing"
-					? t("dictation.transcribing")
-					: available
-						? t("dictation.start")
-						: t("dictation.unavailable")
-			}
-			onClick={() => void start()}
-		>
-			{busy ? <Loader2 className="animate-spin" /> : <Mic />}
-		</Button>
+		<>
+			<Button
+				variant="ghost"
+				size="icon-sm"
+				className="rounded-full text-muted-foreground"
+				disabled={busy || !available}
+				aria-label={t("dictation.start")}
+				title={
+					phase.kind === "transcribing"
+						? t("dictation.transcribing")
+						: available
+							? t("dictation.start")
+							: t("dictation.unavailable")
+				}
+				onClick={() => void start()}
+			>
+				{busy ? <Loader2 className="animate-spin" /> : <Mic />}
+			</Button>
+			{!busy && children}
+		</>
 	);
 }
 

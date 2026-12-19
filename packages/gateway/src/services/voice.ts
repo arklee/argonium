@@ -4,6 +4,7 @@ import type { Handlers } from "../methods.ts";
 import { type ClientConnection, RequestError } from "../server.ts";
 import { type AiServices, chatgpt, type Target } from "./config.ts";
 import { deadline, requestJson } from "./http.ts";
+import { recognition } from "./voice-cn.ts";
 
 const error = (message = "Voice transcription failed. Check your account or try again.") =>
 	new RequestError("bad_request", message);
@@ -83,17 +84,20 @@ async function realtime(
 ): Promise<Recorder> {
 	const xai = t.provider?.type === "xai",
 		google = t.provider?.type === "google";
-	const url = new URL(
-		xai
-			? "wss://api.x.ai/v1/stt?sample_rate=16000&encoding=pcm&interim_results=true&endpointing=400"
-			: google
-				? "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-				: "wss://api.openai.com/v1/realtime?intent=transcription",
-	);
+	const cn = recognition(t);
+	const url =
+		cn?.url ??
+		new URL(
+			xai
+				? "wss://api.x.ai/v1/stt?sample_rate=16000&encoding=pcm&interim_results=true&endpointing=400"
+				: google
+					? "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+					: "wss://api.openai.com/v1/realtime?intent=transcription",
+		);
 	if (xai && language) url.searchParams.set("language", language);
 	if (google) url.searchParams.set("key", t.key);
 	const socket = new Socket(url, {
-		headers: google ? {} : { ...t.headers, "x-session-id": randomUUID() },
+		headers: cn?.headers ?? (google ? {} : { ...t.headers, "x-session-id": randomUUID() }),
 		maxPayload: 128 * 1024,
 		handshakeTimeout: 10000,
 	});
@@ -128,7 +132,8 @@ async function realtime(
 		});
 		signal.addEventListener("abort", fail, { once: true });
 		socket.on("open", () => {
-			if (google)
+			if (cn) socket.send(cn.open());
+			else if (google)
 				send({
 					setup: {
 						model: "models/gemini-3.5-transcribe-live",
@@ -157,6 +162,16 @@ async function realtime(
 		});
 		socket.on("message", (raw) => {
 			try {
+				if (cn) {
+					const event = cn.read(Buffer.isBuffer(raw) ? raw : Buffer.from(raw.toString()));
+					if (event.ready) open();
+					if (finishing && event.final !== undefined) {
+						done = true;
+						accept(event.final);
+						socket.close();
+					}
+					return;
+				}
 				const m = JSON.parse(raw.toString());
 				if (m.error || m.type === "error" || m.type?.endsWith(".failed")) return fail();
 				if (m.type === "transcript.created" || m.setupComplete) open();
@@ -185,7 +200,9 @@ async function realtime(
 	return {
 		append(pcm) {
 			if (done || socket.readyState !== Socket.OPEN || socket.bufferedAmount > 1024 * 1024) throw error();
-			if (xai) socket.send(convert(pcm));
+			if (cn) {
+				for (const frame of cn.audio(convert(pcm))) socket.send(frame);
+			} else if (xai) socket.send(convert(pcm));
 			else if (google) {
 				if (!started) send({ realtimeInput: { activityStart: {} } });
 				send({ realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: convert(pcm).toString("base64") } } });
@@ -195,9 +212,11 @@ async function realtime(
 		finish() {
 			if (done) throw error();
 			finishing = true;
-			send(
-				google ? { realtimeInput: { activityEnd: {} } } : { type: xai ? "audio.done" : "input_audio_buffer.commit" },
-			);
+			if (cn) socket.send(cn.finish());
+			else
+				send(
+					google ? { realtimeInput: { activityEnd: {} } } : { type: xai ? "audio.done" : "input_audio_buffer.commit" },
+				);
 			return transcript;
 		},
 	};
@@ -258,7 +277,9 @@ export function audioHandlers(services: AiServices, Socket = WebSocket): Handler
 				if (controller.signal.aborted) throw error();
 				if (t.id === "zhipu") s.limit = rate * 2 * 30;
 				s.recorder =
-					t.provider && (chatgpt(t.provider) || t.provider.type === "google" || t.provider.type === "xai")
+					t.id === "qwen-voice" ||
+					t.id === "doubao-voice" ||
+					(t.provider && (chatgpt(t.provider) || t.provider.type === "google" || t.provider.type === "xai"))
 						? await realtime(Socket, t, controller.signal, language)
 						: upload(t, controller.signal, language);
 				if (controller.signal.aborted) throw error();

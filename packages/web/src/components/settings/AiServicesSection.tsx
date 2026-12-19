@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { VoiceSettings } from "@/components/VoicePreferences";
 import { type Dictation, startDictation } from "@/lib/dictation";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
@@ -53,6 +54,9 @@ export function AiServicesSection() {
 	if (!services) return <p className="text-sm text-muted-foreground">{t("settings.aiServices.load")}</p>;
 	return (
 		<div className="divide-y divide-foreground/[0.08]">
+			{connection?.status === "connected" && connection.capabilities.includes("audio.live") && (
+				<VoiceSettings configureVoice={() => expand("voice")} />
+			)}
 			{services.map((s) => (
 				<Service
 					key={JSON.stringify([s.kind, s.source, s.model, s.enabled, s.baseUrl])}
@@ -83,6 +87,7 @@ function Service({
 	const active = useApp((s) => (s.activeSessionId ? s.sessionStates[s.activeSessionId]?.model : undefined));
 	const preferred = useSettings((s) => s.settings?.pi.defaultModel);
 	const current = active ?? preferred;
+	const [workspace, setWorkspace] = useState<string>();
 	const [source, select] = useState(info.source);
 	const [model, setModel] = useState(info.model ?? "");
 	const [pickerVersion, resetPicker] = useState(0);
@@ -102,9 +107,13 @@ function Service({
 	const label = (c: AiServiceChoice) =>
 		c.type === "current" || c.type === "custom"
 			? t(c.type)
-			: c.id === "zhipu" || c.id === "bocha" || c.id === "siliconflow"
-				? t(c.id)
-				: c.name;
+			: c.id === "qwen-voice"
+				? t("qwenVoice")
+				: c.id === "doubao-voice"
+					? t("doubaoVoice")
+					: c.id === "zhipu" || c.id === "bocha" || c.id === "siliconflow"
+						? t(c.id)
+						: c.name;
 	const status = !info.enabled
 		? t("off")
 		: effective?.ready
@@ -130,9 +139,13 @@ function Service({
 		: info.source
 			? t("unavailable")
 			: t("noSource");
+	const qwen = source === "qwen-voice";
+	const workspaceId = workspace ?? selected?.workspaceId ?? "";
+	const workspaceChanged = qwen && workspaceId.trim() !== (selected?.workspaceId ?? "");
 	const custom = selected?.type === "custom";
 	const urlChanged = custom && baseUrl.trim() !== (selected.custom?.baseUrl ?? info.baseUrl ?? "");
-	const dirty = enable || source !== info.source || model !== (info.model ?? "") || urlChanged || !!key.trim();
+	const dirty =
+		workspaceChanged || enable || source !== info.source || model !== (info.model ?? "") || urlChanged || !!key.trim();
 	const config: AiServiceChange = {
 		kind,
 		source,
@@ -140,11 +153,13 @@ function Service({
 		model: model.trim() || undefined,
 		baseUrl: custom ? baseUrl : undefined,
 		key: key.trim() || undefined,
+		workspaceId: workspaceChanged ? workspaceId.trim() : undefined,
 	};
 	const reset = () => {
 		select(info.source);
 		resetPicker((v) => v + 1);
 		setKey("");
+		setWorkspace(undefined);
 		setModel(info.model ?? "");
 		setUrl(info.baseUrl ?? "");
 		wantEnable(false);
@@ -158,6 +173,7 @@ function Service({
 				const result = await getClient().request("aiServices.save", change);
 				reset();
 				update(result.services);
+				if (change.credentialsOnly) notify({ text: t("voiceSaved") });
 			} else {
 				await getClient().request("aiServices.check", { kind, model: current });
 				notify({ text: t("ok") });
@@ -177,7 +193,8 @@ function Service({
 		}
 		void request({ kind, enabled: on, source: info.source, model: info.model, baseUrl: info.baseUrl });
 	}
-	const needsKey = selected?.type === "service" && !selected.keySource && !key.trim();
+	const needsKey =
+		(qwen && !workspaceId.trim()) || (selected?.type === "service" && !selected.keySource && !key.trim());
 	const hint =
 		kind === "voice"
 			? t("mic")
@@ -242,6 +259,7 @@ function Service({
 								select(e.target.value);
 								notify(undefined);
 								setKey("");
+								setWorkspace(undefined);
 								const choice = choices.find((c) => c.id === e.target.value);
 								const previous = choice?.custom;
 								setModel(
@@ -318,6 +336,25 @@ function Service({
 							)}
 						</div>
 					)}
+					{qwen && (
+						<label htmlFor="qwen-workspace" className="flex flex-wrap items-center justify-between gap-2">
+							{t("workspaceId")}
+							<Input
+								id="qwen-workspace"
+								required
+								pattern="[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
+								spellCheck={false}
+								autoComplete="off"
+								className="h-8 max-w-64"
+								value={workspaceId}
+								placeholder="ws-…"
+								onChange={(e) => setWorkspace(e.target.value)}
+							/>
+						</label>
+					)}
+					{(qwen || source === "doubao-voice") && (
+						<p className="text-xs leading-5 text-muted-foreground">{t(qwen ? "qwenHint" : "doubaoHint")}</p>
+					)}
 					{(custom || selected?.type === "service") && (
 						<div className="flex flex-wrap items-center gap-2">
 							<label
@@ -380,6 +417,19 @@ function Service({
 									<Button type="button" variant="ghost" size="sm" onClick={reset}>
 										{common("common.cancel")}
 									</Button>
+									{(qwen || source === "doubao-voice") &&
+										source !== info.source &&
+										(key.trim() || workspaceChanged) && (
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												disabled={busy || needsKey}
+												onClick={() => void request({ ...config, credentialsOnly: true })}
+											>
+												{t("credentialsOnly")}
+											</Button>
+										)}
 									<Button type="submit" size="sm" disabled={busy || !selected || needsKey}>
 										{enable ? t("enable") : common("common.save")}
 									</Button>
