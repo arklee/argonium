@@ -128,10 +128,15 @@ describe("ContextMeter", () => {
 		quiet.contextUsage = { tokens: 50_000, contextWindow: 200_000, percent: 25 };
 		const quietHtml = renderToStaticMarkup(<ContextMeter session={quiet} />);
 		expect(quietHtml).not.toContain(">25%<");
+		expect(quietHtml).toContain("text-foreground/70");
 
 		const filling = createEmptySessionState({ sessionId: "s4", cwd: "/repo" });
 		filling.contextUsage = { tokens: 125_200, contextWindow: 200_000, percent: 62.6 };
 		const fillingHtml = renderToStaticMarkup(<ContextMeter session={filling} />);
 		expect(fillingHtml).toContain(">62.6%<");
+		expect(fillingHtml).toContain("text-orange-600");
+
+		filling.contextUsage = { tokens: 170_000, contextWindow: 200_000, percent: 85 };
+		expect(renderToStaticMarkup(<ContextMeter session={filling} />)).toContain("text-red-600");
 	});
 });

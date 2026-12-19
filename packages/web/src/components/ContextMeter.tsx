@@ -41,22 +41,22 @@ function Ring({ percent, className }: { percent: number; className?: string }) {
 function usageTextTone(percent: number | null): string {
 	if (percent === null) return "text-muted-foreground";
 	if (percent >= 85) return "text-red-600 dark:text-red-400";
-	if (percent >= 60) return "text-amber-600 dark:text-amber-400";
-	return "text-sky-600 dark:text-sky-400";
+	if (percent >= 60) return "text-orange-600 dark:text-orange-400";
+	return "text-foreground/70";
 }
 
 function usageBarTone(percent: number | null): string {
 	if (percent === null) return "bg-muted-foreground/40";
 	if (percent >= 85) return "bg-red-500 dark:bg-red-400";
-	if (percent >= 60) return "bg-amber-500 dark:bg-amber-400";
-	return "bg-sky-500 dark:bg-sky-400";
+	if (percent >= 60) return "bg-orange-500 dark:bg-orange-400";
+	return "bg-foreground/70";
 }
 
 function usageTrackTone(percent: number | null): string {
 	if (percent === null) return "bg-foreground/[0.08]";
 	if (percent >= 85) return "bg-red-500/15";
-	if (percent >= 60) return "bg-amber-500/15";
-	return "bg-sky-500/15";
+	if (percent >= 60) return "bg-orange-500/15";
+	return "bg-foreground/[0.08]";
 }
 
 function formatCost(cost: number): string {
