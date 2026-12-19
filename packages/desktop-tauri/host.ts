@@ -156,7 +156,7 @@ window.addEventListener("argon-gateway", (event) => {
 	localStorage.setItem(remoteKey, String(detail === "remote"));
 	location.reload();
 });
-if (boot.smoke) await startSmoke(window.argonDesktop);
+if (boot.smoke) await startSmoke(window.argonDesktop, !!(boot.token || boot.fragment));
 const entry = document.querySelector<HTMLScriptElement>("script[data-entry]")?.dataset.entry;
 if (!entry) throw new Error("Missing desktop entry module");
 await import(entry);

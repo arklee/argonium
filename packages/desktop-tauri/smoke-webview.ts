@@ -12,7 +12,7 @@ function hasNativeBackdrop() {
 }
 
 // Exercise the packaged bridge and native handlers. Invalid inputs must fail before any OS side effect.
-export async function startSmoke(host: ArgonDesktopBridge) {
+export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boolean) {
 	const files = await invoke("files", { action: "probe" }).catch((error) => error);
 	const saveDialog = await host.saveFile?.("probe", "!").catch((error) => error === "Invalid download data");
 	const browser = await host.openExternal?.("file:///probe").catch((error) => error === "Invalid external URL");
@@ -25,7 +25,14 @@ export async function startSmoke(host: ArgonDesktopBridge) {
 			});
 		}
 	};
-	setTimeout(async () => {
+	// A cold WebView can still be loading the app when the first timer fires.
+	// Wait for the actual handshake, leaving time for the native watchdog.
+	const deadline = performance.now() + 16_000;
+	async function report() {
+		if (performance.now() < deadline && (!document.querySelector("#root > *") || (expectConnection && !connected))) {
+			setTimeout(report, 250);
+			return;
+		}
 		const chrome = document.documentElement.dataset.windowChrome;
 		const local = host.isLocalGateway?.();
 		const buttons = document.querySelectorAll(".window-controls button").length;
@@ -61,5 +68,6 @@ export async function startSmoke(host: ArgonDesktopBridge) {
 				origin: location.origin,
 			},
 		});
-	}, 4500);
+	}
+	setTimeout(report, 1000);
 }
