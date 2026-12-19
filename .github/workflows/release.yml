@@ -149,4 +149,4 @@ jobs:
           sha256sum --strict --check SHA256SUMS
           options=()
           if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
-          gh release create "$TAG" ./* --verify-tag --title "Argonium $TAG" --generate-notes "${options[@]}"
+          gh release create "$TAG" ./* --verify-tag --title "Argonium $TAG" --notes-from-tag "${options[@]}"

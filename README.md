@@ -2,6 +2,12 @@
 
 Argonium 从 Argon 演变而来。现在，常驻网关通过 Pi Durable 运行编程助手，持有对话、工具和工作目录。浏览器和 Tauri 桌面窗口运行同一套 Web 客户端。关掉一个客户端后，仍在运行的网关可以继续工作，其他设备可以接着看、接着答。
 
+## 下载与首次使用
+
+到 [GitHub Releases](https://github.com/arklee/argonium/releases/latest) 下载对应系统和架构的安装包。第一次在本机使用，选文件名以 `argonium-desktop-` 开头的完整版。打开后配置模型供应商，再选择项目目录开始对话。要用麦克风听写或边通话边交办开发任务，请看[实时语音设置](docs/live-voice.md)。
+
+已有网关时选 `argonium-client-`。单独部署网关请看[独立网关](docs/desktop-tauri.md#独立网关)。平台支持、签名状态和校验方法见[发行说明](docs/release.md)。
+
 ## 从哪里读
 
 第一次接手，先看 **[架构地图与状态归属](docs/README.md)**。这套文档记录当前代码，后续重构的范围和技术选择仍待讨论。
