@@ -137,7 +137,7 @@ export class Magpie {
 				this.errors.push(error.message);
 				this.accounts.clear();
 				this.bridge = undefined;
-				void this.refresh();
+				void this.refresh().catch(() => undefined);
 			});
 			this.bridge = bridge;
 			// Desktop waits 20s for the gateway. A faulty plugin must not prevent it starting.
@@ -241,7 +241,7 @@ export class Magpie {
 				await this.run(async () => {
 					if (this.bridge !== bridge) throw new Error("Magpie host changed during sign-in");
 					// Magpie may have recognized a duplicate and renewed an existing account instead.
-					if (label && result.account === target) this.save(true, { ...this.labels, [providerId(target)]: label });
+					if (label && result.account === target) this.save(this.enabled, { ...this.labels, [providerId(target)]: label });
 					await this.sync(bridge, { id: result.provider, login: true });
 				});
 			},
@@ -251,7 +251,11 @@ export class Magpie {
 	rename(id: string, label: string) {
 		return this.run(async () => {
 			const { key, row, bridge } = this.account(id);
-			this.save(true, { ...this.labels, [id]: label.trim() });
+			const next = { ...this.labels };
+			const trimmed = label.trim();
+			if (trimmed) next[id] = trimmed;
+			else delete next[id];
+			this.save(this.enabled, next);
 			this.register(bridge, row, key);
 			await this.refresh();
 		});
@@ -266,7 +270,7 @@ export class Magpie {
 			try {
 				if (this.labels[id]) {
 					const { [id]: _removed, ...labels } = this.labels;
-					this.save(true, labels);
+					this.save(this.enabled, labels);
 				}
 				await this.sync(bridge, { id: row.id, login: false });
 			} finally {

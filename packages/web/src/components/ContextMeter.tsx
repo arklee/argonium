@@ -20,7 +20,7 @@ import { useContextBreakdown } from "./useContextBreakdown";
 function Ring({ percent, className }: { percent: number; className?: string }) {
 	const r = 6;
 	const c = 2 * Math.PI * r;
-	const clamped = Math.max(0, Math.min(100, percent));
+	const clamped = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
 	return (
 		<svg viewBox="0 0 16 16" className={cn("size-3.5 -rotate-90", className)} aria-hidden="true">
 			<circle cx="8" cy="8" r={r} fill="none" strokeWidth="2" className="stroke-foreground/15" />
@@ -93,7 +93,7 @@ export function ContextMeterPanel({
 }: ContextMeterPanelProps) {
 	const { t } = useTranslation();
 	const canCompact = !session.compacting && session.status !== "running" && session.items.length > 0;
-	const clamped = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+	const clamped = percent !== null && Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
 	const turnHit = hitPercent(turn);
 	const sessionHit = hitPercent(sessionTotal);
 	const turnIn = inputTokens(turn);

@@ -141,20 +141,23 @@ function observeCodex(models: MutableModels) {
 				return options.onProviderStreamEvent?.(event, selected);
 			},
 		});
-		void events.result().then(async (reply) => {
-			const identity = await scope;
-			if (!identity || options.signal?.aborted || !["stop", "length", "toolUse"].includes(reply.stopReason)) return;
-			recent.delete(session);
-			if (recent.size >= 32) recent.delete(recent.keys().next().value!);
-			recent.set(session, {
-				route: `${identity}/${model.id}`,
-				baseline: first.timestamp,
-				reply: reply.timestamp,
-				responseId: reply.responseId,
-				prompt,
-				images,
-			});
-		});
+		void events
+			.result()
+			.then(async (reply) => {
+				const identity = await scope;
+				if (!identity || options.signal?.aborted || !["stop", "length", "toolUse"].includes(reply.stopReason)) return;
+				recent.delete(session);
+				if (recent.size >= 32) recent.delete(recent.keys().next().value!);
+				recent.set(session, {
+					route: `${identity}/${model.id}`,
+					baseline: first.timestamp,
+					reply: reply.timestamp,
+					responseId: reply.responseId,
+					prompt,
+					images,
+				});
+			})
+			.catch(() => undefined);
 		return events;
 	};
 	return recent;
@@ -292,6 +295,7 @@ export function codexCompact(
 								...work,
 								onDenied() {
 									if (signal.aborted) return;
+									paused.delete(route);
 									if (paused.size >= 128) paused.delete(paused.keys().next().value!);
 									paused.set(route, api.now() + 30 * 60_000);
 								},
@@ -311,9 +315,12 @@ export function codexCompact(
 								kind: "summary",
 								summary: `${notice} [responses-checkpoint:${id}]`,
 							};
-						} catch {
+						} catch (error) {
 							ctx.abortSignal?.throwIfAborted();
-							log("Remote compaction failed; falling back to a text summary.");
+							log(
+								"Remote compaction failed; falling back to a text summary.",
+								error instanceof Error ? error.message : String(error),
+							);
 						}
 					}
 					if (!ref) return;

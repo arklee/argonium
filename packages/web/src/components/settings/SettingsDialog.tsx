@@ -181,11 +181,11 @@ function useSections(): ShownSection[] {
 
 const SECTION_KEYWORDS: Readonly<Record<string, string>> = {
 	general:
-		"default model thinking proxy network shell bash notification compact retry images 代理 网络 通知 压缩 思考 默认模型",
-	appearance: "language theme dark light font color scheme warm graphite 主题 深色 浅色 字体 配色 语言",
+		"default model thinking proxy network shell bash notification compact retry images codemode script 代理 网络 通知 压缩 思考 默认模型 脚本",
+	appearance: "language theme dark light font color scheme 主题 深色 浅色 字体 配色 语言",
 	conversation: "tool detail compact description predictions 工具 详略 对话 说明 预测 补全",
 	accounts: "provider openai anthropic google api key oauth base url 供应商 兼容接口 账号 密钥 登录 模型",
-	aiServices: "search voice dictation image tts live 联网搜索 语音 听写 图像生成",
+	aiServices: "search voice dictation image tts live skydive 联网搜索 语音 听写 图像生成 屏幕",
 	plugins: "plugin marketplace account checkin 插件 商店 账号 登录 签到",
 	presets: "preset system prompt 预设 提示词",
 	permissions: "permission sandbox rule domain allow deny 权限 沙箱 规则 域名",
@@ -262,12 +262,11 @@ export function SettingsContent() {
 						{t("settings.noMatchingSections")}
 					</p>
 				)}
-				{GROUPS.map((group) => {
-					const items = visibleSections.filter((x) => x.group === group);
-					if (items.length === 0) return null;
-					return (
-						<div key={group} className="mt-3.5 flex flex-col gap-0.5 first-of-type:mt-1">
-							<div className="mx-2 my-1 border-t border-border/60 first:hidden sm:hidden" />
+				{GROUPS.map((group) => ({ group, items: visibleSections.filter((x) => x.group === group) }))
+					.filter((g) => g.items.length > 0)
+					.map(({ group, items }, groupIndex) => (
+						<div key={group} className={cn("flex flex-col gap-0.5", groupIndex === 0 ? "mt-1" : "mt-3.5")}>
+							{groupIndex > 0 && <div className="mx-2 my-1 border-t border-border/60 sm:hidden" />}
 							<div className="max-sm:hidden px-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/75">
 								{t(`settings.groups.${group}`)}
 							</div>
@@ -304,8 +303,7 @@ export function SettingsContent() {
 								);
 							})}
 						</div>
-					);
-				})}
+					))}
 			</nav>
 			<div className="flex min-w-0 flex-1 flex-col">
 				<div className="min-h-0 flex-1 overflow-y-auto">

@@ -3,7 +3,7 @@ import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile 
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { PluginInfo } from "@argonium/shared";
-import { commandEnvironment } from "../exec/windows.ts";
+import { pluginEnvironment } from "./bridge.ts";
 import { type Fetcher, Market, parse } from "./market.ts";
 
 type Plugin = { spec: string; target: string; magpieManaged?: boolean };
@@ -109,16 +109,58 @@ export class PluginManager {
 		}
 	}
 
+	private async isStaleLock(): Promise<boolean> {
+		const ownerPath = join(this.lock, "owner.json");
+		try {
+			const { pid, at } = JSON.parse(await readFile(ownerPath, "utf8")) as { pid?: unknown; at?: unknown };
+			if (typeof at === "number" && Date.now() - at > 180_000) return true;
+			if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
+				try {
+					process.kill(pid, 0);
+					return false;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+				}
+			}
+			return false;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+			try {
+				const stat = await lstat(this.lock);
+				return Date.now() - stat.mtimeMs > 180_000;
+			} catch {
+				return false;
+			}
+		}
+	}
+
+	private async acquireLock(cleanup: boolean): Promise<boolean> {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				await mkdir(this.lock, { mode: 0o700 });
+				await writeFile(
+					join(this.lock, "owner.json"),
+					JSON.stringify({ pid: process.pid, at: Date.now() }),
+					privateFile,
+				);
+				return true;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				if (attempt === 0 && (await this.isStaleLock())) {
+					await rm(this.lock, { recursive: true, force: true });
+					continue;
+				}
+				if (cleanup) return false;
+				throw new Error("Another Magpie operation is running; check plugins.lock");
+			}
+		}
+		return false;
+	}
+
 	private async edit(change: (config: Config, tx: { stage?: string }) => Promise<boolean>, cleanup = false) {
 		const initial = await this.load();
 		if (cleanup && !initial.pendingPluginDeletes?.length) return;
-		try {
-			await mkdir(this.lock, { mode: 0o700 });
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			if (cleanup) return;
-			throw new Error("Another Magpie operation is running; check plugins.lock");
-		}
+		if (!(await this.acquireLock(cleanup))) return;
 		const tx: { stage?: string } = {};
 		try {
 			if (!(await lstat(this.file)).isFile()) throw new Error("Unsafe Magpie config file");
@@ -170,7 +212,7 @@ export class PluginManager {
 					"--registry=https://registry.npmjs.org",
 					exact,
 				],
-				{ cwd: stage, timeout: 120_000, env: commandEnvironment() },
+				{ cwd: stage, timeout: 120_000, env: pluginEnvironment() },
 			);
 			const target = join(stage, "node_modules", name);
 			if ((await realpath(target)) !== join(await realpath(stage), "node_modules", name)) {

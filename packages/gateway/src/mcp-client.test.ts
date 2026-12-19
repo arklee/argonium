@@ -139,3 +139,26 @@ test("idle connections expire without losing cached discovery", async (ctx) => {
 	utimesSync(join(dir, readdirSync(dir)[0]!), old, old);
 	expect(pool.cached(key)).toBeUndefined();
 });
+
+test("JSON-RPC protocol errors surface the message without disposing the stdio connection", async () => {
+	const program = `
+		require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+			const {id,method,params} = JSON.parse(line);
+			if (id === undefined) return;
+			if (method === "initialize") {
+				console.log(JSON.stringify({jsonrpc:"2.0",id,result:{protocolVersion:params.protocolVersion,serverInfo:${JSON.stringify(info)},capabilities:{tools:{}}}}));
+			} else if (params.name === "bad") {
+				console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32602,message:"Missing required field: path"}}));
+			} else {
+				console.log(JSON.stringify({jsonrpc:"2.0",id,result:{content:[{type:"text",text:"ok"}]}}));
+			}
+		});`;
+	const definition: McpDefinition = {
+		transport: "stdio",
+		command: process.execPath,
+		args: ["-e", program],
+	};
+	await expect(pool.call("one", key, home, definition, "bad", {})).rejects.toThrow("Missing required field: path");
+	expect(pool.connected("one", key)).toBe(true);
+	expect(await pool.call("one", key, home, definition, "good", {})).toBe("ok");
+});

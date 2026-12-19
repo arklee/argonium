@@ -22,7 +22,9 @@ export const shortcutLabels = {
 };
 
 export function hasShortcutOverlay() {
-	return !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-slot="select-content"]');
+	return !!document.querySelector(
+		'[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="select-content"]',
+	);
 }
 
 export function useGlobalShortcuts() {

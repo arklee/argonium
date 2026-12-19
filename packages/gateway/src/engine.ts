@@ -1603,7 +1603,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						],
 					},
 					{
-						maxTokens: options?.maxTokens,
+						maxTokens:
+							options?.maxTokens && model.reasoning && model.thinkingLevelMap?.off === null
+								? Math.max(options.maxTokens, 512)
+								: options?.maxTokens,
 						maxRetries: options?.maxRetries,
 						signal: options
 							? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])

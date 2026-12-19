@@ -66,7 +66,7 @@ export function configurePromptPredictions(models: MutableModels) {
 		candidate.controller.abort();
 	}
 	models.streamSimple = (model, request, options) => {
-		const { sessionId, cacheRetention, onPayload } = options ?? {};
+		const { sessionId, cacheRetention, onPayload, reasoning, headers, identity, samplingParams } = options ?? {};
 		if (!sessionId) return stream(model, request, options);
 		discard(sessionId);
 		if (cacheRetention === "none") return stream(model, request, options);
@@ -84,41 +84,52 @@ export function configurePromptPredictions(models: MutableModels) {
 					}
 				: undefined,
 		});
-		void events.result().then((reply) => {
-			// Don't speculate on providers that haven't reported any cache activity.
-			if (replaced || reply.stopReason !== "stop" || !(reply.usage.cacheRead || reply.usage.cacheWrite)) return;
-			const controller = new AbortController();
-			discard(sessionId);
-			recent.set(sessionId, {
-				timestamp: reply.timestamp,
-				controller,
-				expiry: setTimeout(() => discard(sessionId), 20_000).unref(),
-				waiters: 0,
-				async sample(conversation) {
-					if (models.getProvider(model.provider) !== provider) return;
-					const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
-					const answer = await stream(
-						model,
-						{
-							...request,
-							messages: [...request.messages, reply, { role: "user", content: instruction, timestamp: Date.now() }],
-						},
-						{
-							sessionId,
-							cacheRetention,
-							// Never advance the main WebSocket or provider thread. No agent loop to execute tools.
-							transport: "sse",
-							disableContinuation: true,
-							maxTokens: 96,
-							maxRetries: 0,
-							signal,
-						},
-					).result();
-					await recordSample(conversation, answer);
-					return signal.aborted ? undefined : predictionText(answer);
-				},
-			});
-		});
+		void events
+			.result()
+			.then((reply) => {
+				// Don't speculate on providers that haven't reported any cache activity.
+				if (replaced || reply.stopReason !== "stop" || !(reply.usage.cacheRead || reply.usage.cacheWrite)) return;
+				// Reasoning-only models cannot turn reasoning off and exhaust maxTokens: 96.
+				if (model.reasoning && model.thinkingLevelMap?.off === null) return;
+				// Anthropic invalidates the message cache when thinking is toggled off, and enabling it wastes budget.
+				if (model.api === "anthropic-messages" && reasoning) return;
+				const controller = new AbortController();
+				discard(sessionId);
+				if (recent.size >= 32) discard(recent.keys().next().value!);
+				recent.set(sessionId, {
+					timestamp: reply.timestamp,
+					controller,
+					expiry: setTimeout(() => discard(sessionId), 20_000).unref(),
+					waiters: 0,
+					async sample(conversation) {
+						if (models.getProvider(model.provider) !== provider) return;
+						const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+						const answer = await stream(
+							model,
+							{
+								...request,
+								messages: [...request.messages, reply, { role: "user", content: instruction, timestamp: Date.now() }],
+							},
+							{
+								sessionId,
+								cacheRetention,
+								headers,
+								identity,
+								samplingParams,
+								// Never advance the main WebSocket or provider thread. No agent loop to execute tools.
+								transport: "sse",
+								disableContinuation: true,
+								maxTokens: 96,
+								maxRetries: 0,
+								signal,
+							},
+						).result();
+						await recordSample(conversation, answer);
+						return signal.aborted ? undefined : predictionText(answer);
+					},
+				});
+			})
+			.catch(() => undefined);
 		return events;
 	};
 

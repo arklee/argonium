@@ -1,6 +1,8 @@
 import {
 	type AgentClient,
 	type Interaction,
+	type ModelInfo,
+	type ModelRef,
 	type ProjectPrefs,
 	SessionMirror,
 	WebSocketAgentClient,
@@ -60,6 +62,10 @@ export function connect(saved: Pairing) {
 
 export type Target = { cwd: string } | { folderless: true };
 
+export function findModel(models: ModelInfo[] | undefined, ref?: ModelRef) {
+	return models?.find((m) => m.provider === ref?.provider && m.id === ref.id);
+}
+
 export function visibleProjects(projects: ProjectPrefs[]) {
 	return projects
 		.filter((p) => p.cwd && !p.hidden)
@@ -75,11 +81,14 @@ export class Remote {
 	private active?: string;
 	private off: (() => void)[];
 	private revision = 0;
+	private modelRevision = 0;
 	private opening = false;
 	private threads: (Thread & { sessionPath: string; empty: boolean })[] = [];
 	readonly drafts = new Map<string, string>();
 	projects?: ProjectPrefs[];
 	projectError = "";
+	models?: ModelInfo[];
+	modelError = "";
 	error = "";
 	onChange = () => {};
 	constructor(private client: AgentClient) {
@@ -89,20 +98,23 @@ export class Remote {
 			client.onConnectionChange((connection) => {
 				if (connection.status === "connected") {
 					if (this.member) this.clear();
-					else void this.refresh();
+					else this.reload();
 				} else {
 					this.revision++;
+					this.modelRevision++;
+					this.models = undefined;
 					this.projects = undefined;
 					if (connection.status === "failed") this.clear();
 				}
 				this.onChange();
 			}),
 			client.onGlobalEvent((event) => {
+				if (event.type === "providers_changed") void this.refreshModels();
 				if (event.type === "projects_changed") this.projects = undefined;
 				if (event.type === "sessions_changed" || event.type === "projects_changed") void this.refresh();
 			}),
 		];
-		if (client.connection.status === "connected") void this.refresh();
+		if (client.connection.status === "connected") this.reload();
 	}
 	get status() {
 		return this.client.connection.status;
@@ -130,6 +142,9 @@ export class Remote {
 		return this.member ? "当前账号只能查看共享内容，请使用网页版。" : "";
 	}
 	private clear() {
+		this.modelRevision++;
+		this.models = undefined;
+		this.modelError = "";
 		this.active = undefined;
 		this.threads = [];
 		this.drafts.clear();
@@ -143,7 +158,39 @@ export class Remote {
 	resume() {
 		this.client.reconnectNow?.();
 		this.projects = undefined;
+		this.reload();
+	}
+	private reload() {
+		void this.refreshModels();
 		void this.refresh();
+		if (this.active && this.canCreate && this.mirror.isUnloaded(this.active)) {
+			void this.mirror.reopen(this.active);
+		}
+	}
+	async refreshModels() {
+		if (!this.canCreate) return;
+		const revision = ++this.modelRevision;
+		this.modelError = "";
+		this.models = undefined;
+		this.onChange();
+		try {
+			const { models } = await this.client.request("models.list", {}, { timeoutMs: 8000 });
+			if (revision !== this.modelRevision) return;
+			this.models = models.filter((model) => model.provider !== "faux");
+		} catch {
+			if (revision !== this.modelRevision) return;
+			this.modelError = "无法读取模型，请刷新重试。";
+		}
+		this.onChange();
+	}
+	async setModel(sessionId: string, model: ModelRef) {
+		if (!this.ready(sessionId) || this.get(sessionId)?.status !== "idle" || !findModel(this.models, model))
+			throw new Error("当前无法切换模型");
+		await this.client.request("sessions.setModel", {
+			sessionId,
+			model: { provider: model.provider, id: model.id },
+			sessionOnly: true,
+		});
 	}
 	async refresh() {
 		if (!this.canCreate) return;
@@ -207,9 +254,14 @@ export class Remote {
 	}
 	private async activate(load: () => Promise<{ sessionId: string }>, expected?: string) {
 		if (this.opening || !this.canCreate) throw new Error("请等待连接恢复");
+		const revision = this.revision;
 		this.opening = true;
 		try {
 			const { sessionId } = await load();
+			if (revision !== this.revision || !this.canCreate) {
+				void this.mirror.detach(sessionId);
+				throw new Error("请等待连接恢复");
+			}
 			if (expected && sessionId !== expected) {
 				void this.mirror.detach(sessionId);
 				throw new Error("会话已变更，请刷新列表");

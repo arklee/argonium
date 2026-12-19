@@ -129,9 +129,7 @@ export class Resources {
 			stat.nlink === 1 &&
 			this.catalogs
 				.get(id)
-				?.skills.some(
-					(s) => s.enabled && !s.disableModelInvocation && within(path, dirname(s.path)) && within(s.path, root),
-				)
+				?.skills.some((s) => s.enabled && within(path, dirname(s.path)) && within(s.path, root))
 		);
 	}
 

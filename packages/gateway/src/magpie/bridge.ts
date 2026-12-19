@@ -12,6 +12,28 @@ const host = fileURLToPath(
 const FRAME_OVERHEAD = 2048;
 export const PLACEHOLDER = "plugin-owned";
 
+const PROXY_AND_CA_KEYS = [
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"NO_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"all_proxy",
+	"no_proxy",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"NODE_EXTRA_CA_CERTS",
+];
+
+export function pluginEnvironment(source = process.env): NodeJS.ProcessEnv {
+	const env = commandEnvironment(source);
+	for (const key of PROXY_AND_CA_KEYS) {
+		if (source[key]) env[key] = source[key];
+	}
+	return env;
+}
+
 type Reply =
 	| { result: unknown }
 	| { error: { message: string } }
@@ -30,12 +52,15 @@ export class Bridge {
 	constructor(state: string, onFailure: (error: Error) => void) {
 		const child = spawn(process.execPath, ["--no-env-file", "--no-install", host], {
 			cwd: state,
-			env: commandEnvironment(),
+			env: pluginEnvironment(),
 			stdio: ["pipe", "pipe", "ignore"],
 			windowsHide: true,
 		});
 		this.child = child;
-		this.closed = new Promise((resolve) => child.once("close", () => resolve()));
+		this.closed = new Promise((resolve) => {
+			child.once("close", () => resolve());
+			child.once("error", () => resolve());
+		});
 		const failed = (error: Error) => {
 			if (this.failure) return;
 			this.fail(error);
@@ -119,10 +144,10 @@ export class Bridge {
 					);
 					const { headers, status } = message;
 					resolve(new Response([204, 205, 304].includes(status) ? null : stream, { headers, status }) as T);
-				} else {
+				} else if (message.event === "chunk" && typeof message.data === "string" && body) {
 					const bytes = Buffer.from(message.data, "base64");
 					owed += bytes.length + FRAME_OVERHEAD;
-					body!.enqueue(bytes);
+					body.enqueue(bytes);
 				}
 			});
 			try {
@@ -148,7 +173,7 @@ export class Bridge {
 			const { baseURL, fetch: custom } = await this.call<{ baseURL: string; fetch: boolean }>(
 				"load",
 				target,
-				request.signal,
+				AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
 			);
 			if (!baseURL && !custom && base === "https://magpie.invalid") throw new Error("Missing plugin API endpoint");
 			let endpoint = (baseURL || base).replace(/\/+$/, "");
@@ -180,7 +205,7 @@ export class Bridge {
 		this.fail(new Error("Magpie host closed"));
 		this.child.stdin.end();
 		// stdin EOF lets the host finish credential writes. Do not wait forever for a stuck hook.
-		const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000);
+		const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000).unref();
 		try {
 			await this.closed;
 		} finally {

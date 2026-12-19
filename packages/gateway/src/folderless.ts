@@ -58,17 +58,35 @@ export function sharedWith(sessions: Sessions, id: string, cwd: string) {
 
 /** Count links as entries, never their targets. Bound work even for a directory full of empty directories. */
 export async function folderInfo(record: SessionRecord, sharedWith: number) {
-	verify(record);
 	const info = { dir: record.cwd, files: 0, bytes: 0, sharedWith };
+	try {
+		verify(record);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...info, empty: true as const };
+		throw error;
+	}
 	if (sharedWith) return info;
 	const pending = [record.cwd];
 	let entries = 0;
 	while (pending.length) {
 		const dir = pending.pop()!;
-		for await (const entry of await opendir(dir)) {
+		let handle: Awaited<ReturnType<typeof opendir>>;
+		try {
+			handle = await opendir(dir);
+		} catch (error) {
+			if (["EACCES", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+			throw error;
+		}
+		for await (const entry of handle) {
 			if (++entries > 5000) return { ...info, truncated: true as const };
 			const path = join(dir, entry.name);
-			const stat = await lstat(path);
+			let stat: Awaited<ReturnType<typeof lstat>>;
+			try {
+				stat = await lstat(path);
+			} catch (error) {
+				if (["EACCES", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				throw error;
+			}
 			if (stat.isDirectory()) pending.push(path);
 			else {
 				info.files++;
@@ -81,11 +99,16 @@ export async function folderInfo(record: SessionRecord, sharedWith: number) {
 
 /** Without explicit consent only rmdir is safe, even if a preview just showed zero files. */
 export async function removeChatFolder(record: ChatFolder, deleteFiles: boolean) {
-	verify(record);
+	try {
+		verify(record);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
 	if (deleteFiles) return rm(record.cwd, { recursive: true });
 	try {
 		rmdirSync(record.cwd);
 	} catch (error) {
-		if (!["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
 	}
 }

@@ -32,5 +32,12 @@ export async function generateSessionTitle(ask: Engine["ask"], model: ModelChoic
 		if (Bun.stringWidth(short + segment) > 35) break;
 		short += segment;
 	}
-	return short ? `${short.trimEnd()}…` : undefined;
+	if (!short.trimEnd()) {
+		short = "";
+		for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(title)) {
+			if (Bun.stringWidth(short + segment) > 35) break;
+			short += segment;
+		}
+	}
+	return short.trimEnd() ? `${short.trimEnd()}…` : undefined;
 }

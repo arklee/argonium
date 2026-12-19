@@ -35,9 +35,10 @@ export function PluginIcon({
 	displayName?: string;
 	size?: number;
 }) {
-	const [failed, setFailed] = useState(false);
+	const [failedUrl, setFailedUrl] = useState<string>();
 	const sizeStyle = { width: `${size}px`, height: `${size}px` };
 	const url = iconUrl ?? (icon && /^(https:\/\/|data:image\/)/i.test(icon) ? icon : undefined);
+	const failed = !!url && failedUrl === url;
 
 	if (url && !failed) {
 		return (
@@ -45,7 +46,7 @@ export function PluginIcon({
 				style={sizeStyle}
 				className="flex shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted"
 			>
-				<img src={url} alt={displayName ?? ""} onError={() => setFailed(true)} className="size-full object-contain" />
+				<img src={url} alt={displayName ?? ""} onError={() => setFailedUrl(url)} className="size-full object-contain" />
 			</div>
 		);
 	}

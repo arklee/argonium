@@ -190,6 +190,7 @@ export function createHandler(options: {
 		<M extends Extract<MethodName, `mcp.config.${string}`>>(method: M) =>
 		(params: MethodParams<M>): MethodResult<M> => {
 			const cwd = "cwd" in params ? params.cwd : undefined;
+			if (typeof cwd === "string") checkProjectPath(cwd, engine.sessions());
 			const trusted = typeof cwd === "string" && resources.trust(cwd).status === "trusted";
 			const result = resources.config.handle(method, params, trusted);
 			if (method !== "mcp.config.get" && method !== "mcp.config.getText") {
@@ -652,6 +653,7 @@ export function createHandler(options: {
 						Object.values(defaults).some((enabled) => typeof enabled !== "boolean")))
 			)
 				throw new RequestError("bad_request", "Expected MCP server defaults.");
+			checkProjectPath(cwd, engine.sessions());
 			settingsOf().setMcpDefaults(cwd, defaults);
 			broadcast({ type: "mcp_config_changed" });
 			return empty;

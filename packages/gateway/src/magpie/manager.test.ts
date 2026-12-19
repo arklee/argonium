@@ -188,3 +188,14 @@ it("shares catalog requests, filters unsupported hits and fetches details on dem
 	expect(await market.detail(name)).toMatchObject({ name, summaryZh: "订阅", license: "MIT", readme: "Usage" });
 	expect(search).toHaveBeenCalledTimes(3);
 });
+
+it("recovers automatically from a stale plugins.lock left by a dead process", async () => {
+	const { mkdirSync, writeFileSync } = await import("node:fs");
+	const manager = new PluginManager(state, "test-bun", { fetcher, runner });
+	await manager.load();
+	const lockDir = join(state, "plugins.lock");
+	mkdirSync(lockDir, { mode: 0o700 });
+	writeFileSync(join(lockDir, "owner.json"), JSON.stringify({ pid: 99999999, at: Date.now() }));
+	await expect(manager.mutate("install", name)).resolves.toBeUndefined();
+	expect(await manager.list()).toEqual([{ spec: `${name}@1.1.0`, managed: true }]);
+});

@@ -2,7 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type CallToolResult, Client, SdkHttpError, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+	type CallToolResult,
+	Client,
+	ProtocolError,
+	SdkHttpError,
+	StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import * as z from "zod";
 
@@ -192,6 +198,9 @@ export class McpClientPool {
 			if (signal?.aborted) {
 				if (entry.active === 1) void this.dispose(entry);
 				throw signal.reason;
+			}
+			if (error instanceof ProtocolError) {
+				throw new Error(`MCP error (${error.code}): ${error.message.slice(0, 500)}`);
 			}
 			void this.dispose(entry);
 			// SDK errors can contain endpoint URLs, response bodies, or spawn arguments.

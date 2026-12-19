@@ -114,10 +114,15 @@ const RELEASE_MS = 250;
 
 function acquire(id: string, bridge: DesktopOverlaysBridge): Popup | undefined {
 	const existing = popups.get(id);
-	if (existing && !existing.view.popup.closed) {
+	if (existing) {
+		if (!existing.view.popup.closed) {
+			clearTimeout(existing.timer);
+			existing.timer = undefined;
+			return existing;
+		}
 		clearTimeout(existing.timer);
-		existing.timer = undefined;
-		return existing;
+		existing.stop();
+		popups.delete(id);
 	}
 	if (popups.size >= DESKTOP_MAX_OPEN) return;
 	let view: DesktopOverlayWindow | undefined;

@@ -112,13 +112,19 @@ function replacement(users: unknown[], item: unknown): JsonObject[] {
 	let chars = MAX_TEXT;
 	for (const user of users.slice().reverse()) {
 		if (!object(user) || user.role !== "user") continue;
-		check((!user.type || user.type === "message") && Array.isArray(user.content) && user.content.length);
+		check(!user.type || user.type === "message");
 		let length = 0;
-		for (const part of user.content) {
-			check(object(part));
-			if (part.type === "input_text" && typeof part.text === "string") length += part.text.length;
-			else
-				check(part.type === "input_image" && (typeof part.image_url === "string" || typeof part.file_id === "string"));
+		if (typeof user.content === "string") {
+			check(user.content.length > 0);
+			length = user.content.length;
+		} else {
+			check(Array.isArray(user.content) && user.content.length);
+			for (const part of user.content) {
+				check(object(part));
+				if (part.type === "input_text" && typeof part.text === "string") length += part.text.length;
+				else
+					check(part.type === "input_image" && (typeof part.image_url === "string" || typeof part.file_id === "string"));
+			}
 		}
 		const size = Buffer.byteLength(JSON.stringify(user)) + 1;
 		if (size > MAX_ITEM || size > bytes || length > chars) continue;
@@ -243,7 +249,7 @@ export async function remoteCompact(
 		const response = route === "remote-v2" ? await fetch(url, init) : await unary(new Request(url, init), signal);
 		// Inspect structured HTTP errors before the SDK turns them into display text.
 		if (!response.ok) {
-			const error = await boundedJson(response, 64 * 1024);
+			const error = await boundedJson(response, 64 * 1024).catch(() => undefined);
 			if ([400, 401, 403].includes(response.status) && denied(error)) onDenied?.();
 			throw new Error("Responses compaction failed");
 		}

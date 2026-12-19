@@ -85,6 +85,8 @@ it("bounds long input and shortens titles without splitting words", async () => 
 	expect(title).toBe("Fix OAuth redirect loop after…");
 	ask.mockResolvedValue("修".repeat(40));
 	expect(await generateSessionTitle(ask, model, "test")).toMatch(/^修{1,17}…$/);
+	ask.mockResolvedValue("a".repeat(50));
+	expect(await generateSessionTitle(ask, model, "test")).toBe(`${"a".repeat(35)}…`);
 	ask.mockResolvedValue(undefined);
 	expect(await generateSessionTitle(ask, model, "test")).toBeUndefined();
 });

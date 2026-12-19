@@ -28,7 +28,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { Chat } from "./Chat";
 import { Connect } from "./Connect";
-import { Demo } from "./demo";
+import type { Demo } from "./demo";
 import { Remote, type Target } from "./remote";
 import { forgetPairing } from "./storage";
 import { IconButton, ui, usePalette } from "./theme";
@@ -286,7 +286,8 @@ function Phone({ source, exit }: { source: Demo | Remote; exit: (notice: string)
 							{!query.trim() && (
 								<Pressable
 									accessibilityRole="button"
-									style={[ui.action, { backgroundColor: c.brand }]}
+									disabled={disabled}
+									style={[ui.action, { backgroundColor: c.brand, opacity: disabled ? 0.5 : 1 }]}
 									onPress={create}
 								>
 									<Text style={{ color: c.inverse, fontWeight: "600" }}>新建会话</Text>
@@ -345,7 +346,7 @@ function Phone({ source, exit }: { source: Demo | Remote; exit: (notice: string)
 
 export function App() {
 	const c = usePalette();
-	const [source, change] = useState<Demo | Remote | undefined>(() => (Platform.OS === "web" ? new Demo() : undefined));
+	const [source, change] = useState<Demo | Remote>();
 	const [notice, setNotice] = useState("");
 	useEffect(() => () => source?.dispose(), [source]);
 	const exit = useCallback(

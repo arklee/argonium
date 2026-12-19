@@ -73,9 +73,10 @@ export function taskDeadlines(previous: Map<string, number>, live: Set<string>, 
 export function useDockTasks<T extends { id: string }>(items: readonly T[], active: (item: T) => boolean) {
 	const [deadlines, setDeadlines] = useState(() => new Map<string, number>());
 	const live = items.filter(active);
+	const liveKey = live.map((item) => item.id).join("\0");
 	const recent = items.filter((item) => !active(item) && deadlines.has(item.id));
 	useEffect(() => {
-		const ids = new Set(live.map((item) => item.id));
+		const ids = new Set(liveKey ? liveKey.split("\0") : []);
 		const now = Date.now();
 		const next = taskDeadlines(deadlines, ids, now);
 		if (next !== deadlines) {
@@ -86,7 +87,7 @@ export function useDockTasks<T extends { id: string }>(items: readonly T[], acti
 		if (first === Infinity) return;
 		const timer = setTimeout(() => setDeadlines((prev) => taskDeadlines(prev, ids, Date.now())), first - now);
 		return () => clearTimeout(timer);
-	}, [deadlines, live]);
+	}, [deadlines, liveKey]);
 	function dismiss(id: string) {
 		setDeadlines((prev) => {
 			const next = new Map(prev);
