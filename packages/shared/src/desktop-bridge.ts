@@ -390,10 +390,8 @@ export interface DesktopNotificationsBridge {
 }
 
 /**
- * Desktop floating windows (decisions D59). The renderer opens each one itself with
- * `window.open("about:blank", "argon-overlay:<id>")` and renders into it with a React portal; main only
- * accepts such windows from the main window, fixes their native options and positions them. Coordinates
- * are screen DIPs. Every method takes the overlay id from the frame name and rejects unknown ids.
+ * Desktop floating windows (D59). The host opens a blank portal target, never another app client.
+ * Positions are CSS pixels relative to the named monitor's usable area, not physical screen pixels.
  */
 export interface DesktopOverlayBounds {
 	x: number;
@@ -401,36 +399,23 @@ export interface DesktopOverlayBounds {
 	width: number;
 	height: number;
 }
-export interface DesktopOverlayCapabilities {
-	/** Per-pixel transparency; false: the renderer paints its own opaque, rounded background. */
-	transparent: boolean;
-	/** setIgnoreMouseEvents with forwarding (macOS / Windows). */
-	clickThrough: boolean;
-	/** Overlay windows open at once; window.open beyond it is denied. */
-	maxOpen: number;
-	/** Largest width / height main accepts. */
-	maxSize: { width: number; height: number };
+export interface DesktopWorkArea {
+	monitor: string;
+	width: number;
+	height: number;
+	cursorX: number;
+	cursorY: number;
+}
+export interface DesktopOverlayWindow {
+	popup: Window;
+	setBounds(monitor: string, bounds: DesktopOverlayBounds): Promise<void>;
+	/** Pass through blank space until the cursor leaves or enters a marked region. */
+	passThrough(hits: DesktopOverlayBounds[]): Promise<void>;
+	close(): Promise<void>;
 }
 export interface DesktopOverlaysBridge {
-	capabilities(): Promise<DesktopOverlayCapabilities>;
-	/**
-	 * Size the freshly opened window, restore its saved position (or put it at the bottom right of the
-	 * primary work area), keep it inside a work area and show it without taking focus.
-	 */
-	place(id: string, size: { width: number; height: number }): Promise<DesktopOverlayBounds>;
-	/** Resize keeping the bottom centre in place, then clamp to the work area. */
-	resize(id: string, size: { width: number; height: number }): Promise<DesktopOverlayBounds>;
-	/** During a drag: move the top-left corner (clamped to the work area under it). Not saved. */
-	moveTo(id: string, point: { x: number; y: number }): void;
-	/**
-	 * End of a drag: snap to a work-area edge within a few pixels, then save the position for the next
-	 * place().
-	 */
-	commit(id: string): void;
-	/** A native overlay finished closing; enabled overlays waiting for capacity can retry. */
-	onVacancy?(listener: () => void): () => void;
-	/** Let clicks pass through transparent areas; mouse moves are still forwarded. No-op without clickThrough. */
-	setIgnoreMouse(id: string, ignore: boolean): void;
+	open(): DesktopOverlayWindow | undefined;
+	workArea(monitor?: string, followCursor?: boolean): Promise<DesktopWorkArea>;
 	/** Restore and focus the main window. */
 	showMain(): void;
 	/**
@@ -443,7 +428,7 @@ export interface DesktopOverlaysBridge {
 }
 
 export interface ArgonDesktopBridge {
-	/** D59. macOS / Windows only (Linux with ARGON_EXPERIMENTAL_DESKTOP_OVERLAYS=1, for development). */
+	/** D59. macOS / Windows only. */
 	overlays?: DesktopOverlaysBridge;
 	notifications?: DesktopNotificationsBridge;
 	setTheme(theme: unknown): void;

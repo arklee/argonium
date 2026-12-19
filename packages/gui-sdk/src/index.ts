@@ -68,10 +68,6 @@ export interface SlotMap {
 	/** D59. A floating overlay inside the main window (Web and desktop). */
 	"overlay.window": FloatingEntry;
 	/**
-	 * D59. A native floating window over the desktop; only where `gui.desktopWindows` exists (macOS /
-	 * Windows), otherwise add() throws "unavailable". Never falls back to the window overlay.
-	 */
-	/**
 	 * D59. A look for pets (the built-in one lists them next to imported skins). Data only, no component.
 	 * At most 16 MB of images per skin, 512 frames per state.
 	 */
@@ -83,7 +79,10 @@ export interface SlotMap {
 		size?: { width: number; height: number };
 		states: Partial<Record<PetSkinState, PetSkinAnimation>> & { idle: PetSkinAnimation };
 	};
+	/** A native floating window. Registration requires `gui.desktopWindows`. */
 	"overlay.desktop": FloatingEntry & {
+		/** Keep rendering inside the main window if the native popup fails. Default false. */
+		windowFallback?: boolean;
 		/** Let clicks pass through areas outside `data-overlay-hit` / `data-overlay-drag` elements. Default true. */
 		clickThrough?: boolean;
 	};
@@ -107,8 +106,15 @@ export interface OverlayApi {
 	/** The window and document the overlay renders into; use them instead of the globals. */
 	readonly window: Window;
 	readonly document: Document;
-	/** Resize within the host's cap. The host keeps the bottom centre in place. */
-	resize(size: { width: number; height: number }): void;
+	/** Optional fixed drag handle: let the rest of the frame grow around it, including at edges. */
+	resize(size: { width: number; height: number }, handle?: { width: number; height: number }): void;
+	/** Handle centre within the frame, panel direction and available vertical space in CSS pixels. */
+	readonly placement?: {
+		center: number;
+		below: boolean;
+		space: number;
+		dock?: "left" | "right";
+	};
 	/** Open a session of the current environment in the main window. Ignores unknown ids. */
 	openSession(sessionId: string): void;
 	/** Desktop only: restore and focus the main window. */

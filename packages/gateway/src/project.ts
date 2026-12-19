@@ -112,7 +112,15 @@ interface LiveDoc {
 	runFailure?: { reason: string; detail?: string };
 }
 interface InboxDoc {
-	items?: { id?: unknown; mode: string; content?: unknown }[];
+	items?: { id?: unknown; mode: string; content?: unknown; entry?: { kind: string } }[];
+}
+
+/** Job and subagent notices share the inbox but must not be editable or withdrawn by the composer. */
+function queuedUserInputs(view: DurableView) {
+	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
+	return (inbox.items ?? []).filter(
+		(item) => (item.mode === "steer" || item.mode === "followUp") && (!item.entry || isUserEntry(item.entry)),
+	);
 }
 
 export interface PendingApproval {
@@ -181,7 +189,6 @@ export function projectSession(
 	const state = createEmptySessionState(meta);
 	if (meta.name !== undefined) state.name = meta.name;
 	const live = (view.docs["pi.live"] ?? {}) as LiveDoc;
-	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
 	const pending = (view.docs["argonium.selection"] as { next?: unknown } | undefined)?.next;
 	const agent = (pending ?? view.docs["pi.agent"]) as
 		| { model?: { provider: string; modelId: string }; thinkingLevel?: string }
@@ -541,8 +548,9 @@ export function projectSession(
 	state.compacting = (live.compactions?.length ?? 0) > 0;
 	const retry = live.generation?.retry;
 	if (retry) state.retry = { attempt: retry.from, maxAttempts: retry.from, errorMessage: retry.error };
-	const steering = inbox.items?.filter((item) => item.mode === "steer") ?? [];
-	const followUp = inbox.items?.filter((item) => item.mode === "followUp") ?? [];
+	const inputs = queuedUserInputs(view);
+	const steering = inputs.filter((item) => item.mode === "steer");
+	const followUp = inputs.filter((item) => item.mode === "followUp");
 	const queued = [...steering, ...followUp];
 	state.queue = {
 		steering: steering.map((item) => textOf(item.content)),
@@ -700,8 +708,7 @@ function countImages(content: unknown): number {
 
 /** Ids of the inputs queued behind the running work, the ones `sessions.clearQueue` withdraws. */
 export function queuedSubmissionIds(view: DurableView): unknown[] {
-	const inbox = (view.docs["pi.inbox"] ?? {}) as InboxDoc;
-	return (inbox.items ?? []).filter((item) => item.mode === "steer" || item.mode === "followUp").map((item) => item.id);
+	return queuedUserInputs(view).map((item) => item.id);
 }
 
 /** The images of a user message (by transcript item id) or of a tool result (by tool call id). */

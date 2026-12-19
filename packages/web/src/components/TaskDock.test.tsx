@@ -1,0 +1,123 @@
+import { createEmptySessionState, type SessionJob } from "@argonium/shared";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, it, vi } from "vitest";
+import { setLanguagePreference } from "@/i18n";
+import { TranscriptSessionContext } from "@/lib/transcript/session-context";
+import { useApp } from "@/stores/app";
+import { useSidePanel } from "@/stores/side-panel";
+import { JobDock, openLog } from "./JobsPanel";
+import { SubagentDock } from "./subagents/SubagentDock";
+import { taskDeadlines } from "./TaskDock";
+import { jobResult } from "./transcript/JobNotice";
+import { Notice } from "./transcript/Notice";
+
+vi.mock("@/stores/app", async (original) => {
+	const app = await original<typeof import("@/stores/app")>();
+	const select = (selector: (state: ReturnType<typeof app.useApp.getState>) => unknown) =>
+		selector(app.useApp.getState());
+	return { ...app, useApp: Object.assign(select, app.useApp) };
+});
+
+const session = createEmptySessionState({ sessionId: "parent", cwd: "/work" });
+const job: SessionJob = {
+	id: "bdddf2",
+	toolCallId: "call",
+	status: "running",
+	command: "bun test",
+	cwd: session.cwd,
+	startedAt: 1,
+	background: true,
+	tty: false,
+};
+
+afterEach(async () => {
+	useApp.setState(useApp.getInitialState(), true);
+	useSidePanel.setState(useSidePanel.getInitialState(), true);
+	await setLanguagePreference("system");
+});
+
+it("keeps each live command actionable, including alongside a broader permission warning", async () => {
+	await setLanguagePreference("zh-CN");
+	const other = { ...job, id: "a9af9b", command: "bun lint", permissionMode: "full-access" as const };
+	const old = { ...job, id: "fe9d2e", command: "old command", status: "exited" as const };
+	const html = renderToStaticMarkup(
+		<JobDock session={{ ...session, permissionMode: "workspace-write", jobs: [job, old, other] }} />,
+	);
+	expect(html).toContain("较高权限");
+	expect(html).toContain("bun test");
+	expect(html).toContain("bun lint");
+	expect(html).not.toContain("old command");
+	expect(html.match(/aria-label="停止命令"/g)).toHaveLength(2);
+	openLog(session.sessionId, other);
+	expect(useSidePanel.getState()).toMatchObject({ open: true, selected: "job:parent:a9af9b" });
+});
+
+it("shows individual subagent activity and keeps held results deliverable", async () => {
+	await setLanguagePreference("zh-CN");
+	const agent = { id: "a", agent: "Explore", handle: "alpha", description: "inspect", status: "running" as const };
+	const html = renderToStaticMarkup(
+		<SubagentDock
+			busy={false}
+			open={vi.fn()}
+			draft={vi.fn()}
+			deliver={vi.fn()}
+			records={[
+				{ ...agent, activity: "reading files", stop: vi.fn() },
+				{ ...agent, id: "b", handle: "bravo", description: "test", waitingApproval: true, stop: vi.fn() },
+				{ ...agent, id: "c", delivery: "held", status: "completed" },
+			]}
+		/>,
+	);
+	expect(html).toContain("reading files");
+	expect(html).toContain("bravo");
+	expect(html.match(/aria-label="停止子代理"/g)).toHaveLength(2);
+	expect(html).toContain("现在交给 agent");
+});
+
+it("lingers only for observed completions, without reviving dismissed rows until a new run", () => {
+	const live = taskDeadlines(new Map(), new Set(["a", "b"]), 0);
+	const recent = taskDeadlines(live, new Set(["b"]), 1_000);
+	expect(recent.get("a")).toBe(16_000);
+	expect(taskDeadlines(recent, new Set(["b"]), 16_000)).toEqual(new Map([["b", Infinity]]));
+	recent.delete("a");
+	expect(taskDeadlines(recent, new Set(["b"]), 2_000).has("a")).toBe(false);
+	expect(taskDeadlines(recent, new Set(["a", "b"]), 2_000)).toEqual(live);
+});
+
+it("renders the three historical job headers as localized outcomes, not raw exit codes", async () => {
+	await setLanguagePreference("zh-CN");
+	const ended = { ...job, status: "exited" as const, endedAt: 8001 };
+	const call = { toolCallId: "call", name: "bash", status: "done" as const, args: { description: "运行测试" } };
+	useApp.setState({
+		activeSessionId: session.sessionId,
+		sessionStates: { parent: { ...session, jobs: [ended], tools: { call } } },
+	});
+	for (const [title, status, duration] of [
+		["[background job a9af9b ended after 7s] [exit code: 133]", "后台命令执行失败", "7 秒"],
+		["[background job bdddf2 ended after 8s] [exit code: 0]", "后台命令已完成", "8 秒"],
+		["[background job fe9d2e ended after 72s] [exit code: 0]", "后台命令已完成", "1 分 12 秒"],
+	] as const) {
+		const html = renderToStaticMarkup(
+			<TranscriptSessionContext.Provider value="parent">
+				<Notice
+					item={{ kind: "notice", variant: "info", title, text: "$ bun test\nresult", id: "n", timestamp: 9000 }}
+				/>
+			</TranscriptSessionContext.Provider>,
+		);
+		expect(html).toContain(status);
+		expect(html).toContain(duration);
+		expect(html).toContain('aria-expanded="false"');
+		expect(html.includes("运行测试")).toBe(title.includes(job.id));
+		for (const raw of ["exit code", "退出码", "background job", "$ bun test", job.id]) expect(html).not.toContain(raw);
+	}
+});
+
+it("distinguishes stops and interruptions without claiming unknown notices are successes", () => {
+	const head = "[background job a9af9b ended after 7s]";
+	expect(jobResult(`${head} [stopped by the user]`)?.status).toBe("stopped");
+	expect(jobResult(`${head} [ended by signal 9]`)?.status).toBe("interrupted");
+	expect(jobResult(`${head} [could not start: EACCES]`)?.status).toBe("notStarted");
+	expect(jobResult("[background job a9af9b was stopped: the gateway restarted]")?.status).toBe("restarted");
+	expect(jobResult(`${head} [unknown]`)).toBeUndefined();
+	expect(jobResult(`other ${head} [exit code: 0]`)).toBeUndefined();
+});

@@ -7,6 +7,7 @@ import { SubagentNotice } from "@/components/subagents/SubagentNotice";
 import { MessagePresentation } from "@/gui/adapters/renderers";
 import type { NoticeItem } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
+import { JobNotice, jobResult } from "./JobNotice";
 
 const NOTICE_ICON = {
 	compaction: Layers,
@@ -21,6 +22,8 @@ const NOTICE_ICON = {
 export function Notice({ item }: { item: NoticeItem }) {
 	if (item.variant === "subagent" && item.subagent)
 		return <SubagentNotice info={item.subagent} fallbackTitle={item.title} />;
+	const result = item.variant === "info" && jobResult(item.title);
+	if (result) return <JobNotice item={item} result={result} />;
 	return item.variant === "custom" ? (
 		<MessagePresentation item={item} fallback={<PlainNotice item={item} />} />
 	) : (

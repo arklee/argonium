@@ -1,6 +1,6 @@
 import type { ActivitySession, GuiHost, GuiReminders, OverlayApi, Reminder, Text } from "@argonium/gui-sdk";
 import { cn } from "cn";
-import { Bell, CheckCircle2, CircleAlert, EyeOff, Loader2, Moon, X, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, CircleAlert, Loader2, Moon, X, XCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { petLayout } from "./layout.ts";
 import { usePetMood } from "./mood.ts";
@@ -37,6 +37,7 @@ export default function activate(host: GuiHost) {
 	const disposeDesktop = desktopWindows
 		? host.gui.add("overlay.desktop", {
 				...common,
+				windowFallback: true,
 				useEnabled: () => {
 					const { enabled, placement } = usePrefs();
 					return enabled && placement === "desktop";
@@ -63,16 +64,16 @@ const BUBBLE_WIDTH = 240;
 const MENU_WIDTH = 200;
 function useViewport(overlay: OverlayApi) {
 	const [viewport, setViewport] = useState<{ width: number; height: number }>();
+	const { kind, window: win } = overlay;
 	useLayoutEffect(() => {
-		if (overlay.kind !== "window") return;
-		const win = overlay.window;
+		if (kind !== "window") return;
 		// Match the in-window host's 16px inset on each side.
 		const update = () =>
 			setViewport({ width: Math.max(80, win.innerWidth - 32), height: Math.max(96, win.innerHeight - 32) });
 		update();
 		win.addEventListener("resize", update);
 		return () => win.removeEventListener("resize", update);
-	}, [overlay]);
+	}, [kind, win]);
 	return viewport;
 }
 
@@ -97,9 +98,19 @@ function Pet({
 	const { scale, placement, dnd, skin: skinId } = usePrefs();
 	const skin = useSkin(skinId, useRegisteredSkins(host));
 	const { box, collapsed, maxWidth, aboveHeight } = petLayout(skin.manifest.size, scale, useViewport(overlay));
+	const { center, below, space, dock } = overlay.placement ?? {
+		center: undefined,
+		below: false,
+		space: Infinity,
+		dock: undefined,
+	};
+	const { width, height } = dock ? { width: 36, height: 44 } : collapsed;
 	const mood = usePetMood(sessions);
-	// What sits above the pet: its panel, its context menu, or (when neither) the latest reminder.
+	// Tucking the pet away also closes any open panel. Clicking the tab can reopen it.
 	const [view, setView] = useState<"panel" | "menu">();
+	useLayoutEffect(() => {
+		if (dock) setView(undefined);
+	}, [dock]);
 	const open = view === "panel";
 	const setOpen = (next: boolean | ((was: boolean) => boolean)) =>
 		setView((was) => ((typeof next === "function" ? next(was === "panel") : next) ? "panel" : undefined));
@@ -125,7 +136,7 @@ function Pet({
 		const timer = setTimeout(() => onClose(bubble.key), BUBBLE_MS);
 		return () => clearTimeout(timer);
 	}, [bubble, onClose]);
-	const showBubble = !view && !!bubble && !dnd;
+	const showBubble = !dock && !view && !!bubble && !dnd;
 	const openBest = () => {
 		setView(undefined);
 		const target =
@@ -135,26 +146,30 @@ function Pet({
 		else overlay.showMain?.();
 	};
 
-	// Grow the frame to fit what sits above the pet; the host keeps the bottom centre in place.
-	const { width, height } = collapsed;
+	// Measure at the final width, not the old (possibly 36px) frame width.
+	const frameWidth = Math.min(
+		maxWidth,
+		Math.max(width, open ? PANEL_WIDTH : view === "menu" ? MENU_WIDTH : BUBBLE_WIDTH),
+	);
+	const panelStyle = {
+		width: frameWidth - 8,
+		maxHeight: Math.max(0, Math.min(aboveHeight, space - 8)),
+		...(below ? { top: height + 8 } : { bottom: height + 8 }),
+	};
+	const resize = overlay.resize;
 	useLayoutEffect(() => {
+		const handle = { width, height };
 		if ((!view && !showBubble) || !above.current) {
-			overlay.resize({ width, height });
+			resize(handle, handle);
 			return;
 		}
 		const measure = () =>
-			overlay.resize({
-				width: Math.min(
-					maxWidth,
-					Math.max(width, view === "panel" ? PANEL_WIDTH : view === "menu" ? MENU_WIDTH : BUBBLE_WIDTH),
-				),
-				height: height + (above.current?.offsetHeight ?? 0) + 8,
-			});
+			resize({ width: frameWidth, height: height + (above.current?.offsetHeight ?? 0) + 8 }, handle);
 		measure();
 		const observer = new ResizeObserver(measure);
 		observer.observe(above.current);
 		return () => observer.disconnect();
-	}, [view, showBubble, width, height, maxWidth, overlay]);
+	}, [view, showBubble, width, height, frameWidth, resize]);
 
 	useEffect(() => {
 		if (!view) return;
@@ -165,11 +180,14 @@ function Pet({
 		const onKey = (event: KeyboardEvent) => {
 			if (event.key === "Escape") setView(undefined);
 		};
+		const onBlur = () => setView(undefined);
+		if (overlay.kind === "desktop") overlay.window.addEventListener("blur", onBlur);
 		doc.addEventListener("pointerdown", onDown, true);
 		doc.addEventListener("keydown", onKey);
 		return () => {
 			doc.removeEventListener("pointerdown", onDown, true);
 			doc.removeEventListener("keydown", onKey);
+			overlay.window.removeEventListener("blur", onBlur);
 		};
 	}, [view, overlay]);
 
@@ -177,6 +195,7 @@ function Pet({
 		t(`pet.mood.${mood}`),
 		awaiting ? t("pet.awaiting", { count: awaiting }) : "",
 		running ? t("pet.running", { count: running }) : "",
+		dock && !dnd && bubble?.title,
 	]
 		.filter(Boolean)
 		.join(" · ");
@@ -187,27 +206,27 @@ function Pet({
 	};
 
 	return (
-		<div ref={root} className="flex h-full w-full flex-col items-center justify-end px-1">
+		<div ref={root} className="pointer-events-none relative h-full w-full [&_[data-overlay-hit]]:pointer-events-auto">
 			{!dnd && host.gui.reminders && (
 				<ReminderChannel reminders={host.gui.reminders} onShow={onReminder} onClose={onClose} />
 			)}
 			{open && (
 				<div
 					ref={above}
-					style={{ maxHeight: aboveHeight }}
+					style={panelStyle}
 					data-overlay-hit
-					className="mb-2 flex w-full shrink-0 flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-md"
+					className="absolute inset-x-1 flex flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-md"
 				>
 					<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
 						<span className="truncate text-xs font-medium text-muted-foreground">{status}</span>
 						<button
 							type="button"
-							onClick={() => updatePrefs({ enabled: false })}
-							title={t("pet.hide")}
-							aria-label={t("pet.hide")}
+							onClick={() => setView(undefined)}
+							title={t("pet.dismiss")}
+							aria-label={t("pet.dismiss")}
 							className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
 						>
-							<EyeOff className="size-3.5" />
+							<X className="size-3.5" />
 						</button>
 					</div>
 					{sessions.length === 0 ? (
@@ -239,15 +258,16 @@ function Pet({
 			{view === "menu" && (
 				<div
 					ref={above}
-					style={{ maxHeight: aboveHeight }}
+					style={panelStyle}
 					data-overlay-hit
 					role="menu"
-					className="mb-2 flex w-full shrink-0 flex-col overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
+					className="absolute inset-x-1 flex flex-col overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
 				>
 					{host.gui.desktopWindows && (
 						<MenuItem
 							onSelect={() => {
 								setView(undefined);
+								if (placement === "desktop") overlay.showMain?.();
 								updatePrefs({ placement: placement === "desktop" ? "window" : "desktop" });
 							}}
 						>
@@ -296,7 +316,7 @@ function Pet({
 				</div>
 			)}
 			{showBubble && bubble && (
-				<div ref={above} style={{ maxHeight: aboveHeight }} data-overlay-hit className="relative mb-2 w-full shrink-0">
+				<div ref={above} style={panelStyle} data-overlay-hit className="absolute inset-x-1">
 					<button
 						type="button"
 						onClick={() => {
@@ -328,7 +348,13 @@ function Pet({
 					>
 						<X className="size-3" />
 					</button>
-					<span className="absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b bg-popover" />
+					<span
+						style={{ left: center === undefined ? "50%" : `clamp(16px, ${center - 4}px, 100% - 16px)` }}
+						className={cn(
+							"absolute size-3 -translate-x-1/2 rotate-45 bg-popover",
+							below ? "-top-1.5 border-l border-t" : "-bottom-1.5 border-r border-b",
+						)}
+					/>
 				</div>
 			)}
 			<button
@@ -344,29 +370,41 @@ function Pet({
 				aria-expanded={open}
 				aria-label={`${t("pet.title")}: ${status}`}
 				title={status}
-				className="relative shrink-0 cursor-grab rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
-				style={box}
+				className={cn(
+					"absolute flex -translate-x-1/2 touch-none cursor-grab items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
+					dock ? "border bg-popover/95 shadow-sm hover:bg-accent" : "rounded-full",
+					dock === "left" && "rounded-r-2xl border-l-0",
+					dock === "right" && "rounded-l-2xl border-r-0",
+				)}
+				style={{
+					...(dock ? { width, height } : box),
+					left: center ?? "50%",
+					...(below ? { top: dock ? 0 : height - box.height } : { bottom: 0 }),
+				}}
 			>
 				<SkinView
 					skin={skin}
 					state={dnd ? "sleep" : mood}
-					width={box.width}
-					height={box.height}
+					width={dock ? 30 : box.width}
+					height={dock ? 30 : box.height}
 					className={cn("pointer-events-none drop-shadow-sm", dnd && "opacity-60")}
 				/>
-				{dnd && (
+				{dnd && !dock && (
 					<span className="absolute bottom-1 left-1 flex size-5 items-center justify-center rounded-full bg-popover text-muted-foreground shadow">
 						<Moon className="size-3" />
 					</span>
 				)}
-				{badge > 0 && (
+				{(badge > 0 || (dock && !dnd && bubble)) && (
 					<span
 						className={cn(
-							"absolute top-1 right-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold text-white shadow",
+							"absolute rounded-full text-white shadow",
+							dock
+								? "top-0.5 right-1 size-2"
+								: "top-1 right-1 flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-semibold",
 							awaiting ? "bg-amber-500" : "bg-primary",
 						)}
 					>
-						{badge}
+						{!dock && badge}
 					</span>
 				)}
 			</button>

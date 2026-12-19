@@ -4,6 +4,7 @@ mod files;
 mod gateway;
 #[cfg(target_os = "linux")]
 mod linux;
+mod overlays;
 
 use gateway::{err, Gateway};
 use serde_json::{json, Value};
@@ -145,6 +146,7 @@ fn smoke_result(app: AppHandle, result: Value) {
             && result["controls"] == true
             && result["saveDialog"] == true
             && result["browser"] == true
+            && result["overlay"] == true
             && result["paths"] == true
             && result["microphone"] == true
             && (!(expected_local || env::var_os("ARGONIUM_OPEN_FRAGMENT").is_some())
@@ -399,7 +401,15 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .incognito(smoke)
         .disable_drag_drop_handler()
         .on_navigation(trusted)
-        .on_new_window(move |url, _| {
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                overlays::close_all(window.app_handle());
+            }
+        })
+        .on_new_window(move |url, features| {
+            if let Some(id) = overlays::popup_id(&url) {
+                return overlays::open(&handle, id, features);
+            }
             if external(&url) {
                 if let Err(error) = open_browser(&url) {
                     handle.dialog().message(error).show(|_| {});
@@ -409,6 +419,8 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         });
     #[cfg(target_os = "macos")]
     let builder = builder
+        // The main renderer also owns any visible desktop portals.
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Throttle)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         // This inset centers the native buttons on the 48pt header.
@@ -523,6 +535,10 @@ fn main() {
             downloads::save_file,
             notify,
             focus_main,
+            overlays::overlay_area,
+            overlays::overlay_bounds,
+            overlays::overlay_pass_through,
+            overlays::overlay_close,
             show_window_menu,
             #[cfg(target_os = "linux")]
             linux::set_system_title_bar,
@@ -535,6 +551,12 @@ fn main() {
         .setup(move |app| setup(app, smoke))
         .on_menu_event(on_menu)
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                overlays::close_all(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let host = window.state::<Host>();
                 let keep = host.gateway.try_lock().map_or_else(

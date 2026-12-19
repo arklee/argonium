@@ -1,7 +1,14 @@
 import { applySessionEvent, createEmptySessionState, type ToolCallState } from "@argonium/shared";
 import { describe, expect, it } from "vitest";
 import { eventsBetween } from "./diff.ts";
-import { type DurableEntry, projectSession, type SessionMeta } from "./project.ts";
+import {
+	type DurableEntry,
+	JOB_ENTRY,
+	projectSession,
+	queuedSubmissionIds,
+	type SessionMeta,
+	USER_ENTRY,
+} from "./project.ts";
 
 const tool: ToolCallState = {
 	name: "bash",
@@ -52,17 +59,39 @@ describe("live tool and process wire stream", () => {
 	});
 });
 
+const meta: SessionMeta = {
+	cwd: "/work",
+	sessionId: "test",
+	sessionPath: "/test",
+	permissionMode: "read-only",
+	planMode: { active: false, planPath: "plan.md" },
+	modelInfo: () => undefined,
+	branchPoints: () => undefined,
+	previewOf: () => undefined,
+};
+
+it("keeps job notices out of both the composer and clearQueue", () => {
+	const items = [{ id: 1, mode: "followUp", content: "job ended", entry: { kind: JOB_ENTRY } }];
+	const docs = { "pi.live": { run: { taskId: 9 } }, "pi.inbox": { items } };
+	const jobs = { entries: [], docs };
+	expect(projectSession(jobs, meta, []).queue).toEqual({ steering: [], followUp: [] });
+	expect(queuedSubmissionIds(jobs)).toEqual([]);
+
+	const mixed = [
+		...items,
+		{ id: 2, mode: "followUp", content: "later" },
+		{ id: 3, mode: "steer", content: "now", entry: { kind: USER_ENTRY } },
+	];
+	const view = { entries: [], docs: { ...docs, "pi.inbox": { items: mixed } } };
+	expect(projectSession(view, meta, []).queue).toEqual({
+		steering: ["now"],
+		followUp: ["later"],
+		pending: { runId: "9", ids: ["3", "2"], hasImages: false },
+	});
+	expect(queuedSubmissionIds(view)).toEqual([2, 3]);
+});
+
 it("shares committed messages while keeping live deltas, branches, and duplicate timestamps independent", () => {
-	const meta: SessionMeta = {
-		cwd: "/work",
-		sessionId: "test",
-		sessionPath: "/test",
-		permissionMode: "read-only",
-		planMode: { active: false, planPath: "plan.md" },
-		modelInfo: () => undefined,
-		branchPoints: () => undefined,
-		previewOf: () => undefined,
-	};
 	const message = { role: "assistant", content: "answer", timestamp: 42 };
 	const entry: DurableEntry = { id: 12, kind: "pi.assistant", model: [message] };
 	const user: DurableEntry = { id: 11, kind: "pi.user", model: [{ role: "user", content: "hello" }] };

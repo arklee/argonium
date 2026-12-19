@@ -1,11 +1,13 @@
 import type { OverlayApi } from "@argonium/gui-sdk";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { DesktopOverlaysBridge, DesktopOverlayWindow, DesktopWorkArea } from "@argonium/shared";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { useSlot } from "@/slots/hooks";
 import type { SlotEntry, SlotLabel } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { GuiError } from "../runtime/lifecycle";
 import { useHiddenOverlays, useOverlaysSuspended } from "./hidden";
+import { type Anchor, drop, MARGIN, place, type Size } from "./placement";
 
 /** Window overlays (D59): a layer above the chat and below dialogs; the host owns position and dragging. */
 
@@ -26,15 +28,11 @@ export function useOverlay(): OverlayApi {
 
 export const MAX = { width: 480, height: 560 };
 const MIN = 24;
-const MARGIN = 16;
 /** Pointer travel before a press on a drag handle becomes a drag instead of a click. */
 export const DRAG_SLOP = 4;
 const storageKey = "argon.overlays";
 
-/** Anchor: the frame's bottom centre, as fractions of the viewport, so it survives window resizes. */
-type Anchor = { x: number; y: number };
-
-function readAnchors(): Record<string, Anchor> {
+export function readAnchors(): Record<string, Anchor> {
 	try {
 		const value = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
 		if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -42,7 +40,12 @@ function readAnchors(): Record<string, Anchor> {
 		for (const [id, a] of Object.entries(value as Record<string, unknown>)) {
 			const anchor = a as Partial<Anchor> | null;
 			if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y))
-				out[id] = { x: anchor.x as number, y: anchor.y as number };
+				out[id] = {
+					x: anchor.x as number,
+					y: anchor.y as number,
+					dock: anchor.dock === "left" || anchor.dock === "right" ? anchor.dock : undefined,
+					monitor: typeof anchor.monitor === "string" ? anchor.monitor : undefined,
+				};
 		}
 		return out;
 	} catch {
@@ -71,20 +74,6 @@ function useViewport() {
 		return () => window.removeEventListener("resize", update);
 	}, []);
 	return size;
-}
-
-/** Keep the whole frame visible: the bottom centre is clamped by half the width and the full height. */
-function place(anchor: Anchor, size: { width: number; height: number }, viewport: { width: number; height: number }) {
-	const half = size.width / 2;
-	const cx = Math.min(
-		Math.max(anchor.x * viewport.width, half + MARGIN),
-		Math.max(half + MARGIN, viewport.width - half - MARGIN),
-	);
-	const bottom = Math.min(
-		Math.max(anchor.y * viewport.height, size.height + MARGIN),
-		Math.max(size.height + MARGIN, viewport.height - MARGIN),
-	);
-	return { left: cx - half, top: bottom - size.height };
 }
 
 /** A drag must not also count as a click on whatever was pressed. */
@@ -130,46 +119,144 @@ function OverlayGate({ entry }: { entry: SlotEntry<"overlay.window"> }) {
 	return enabled ? <OverlayFrame entry={entry} /> : null;
 }
 
-function OverlayFrame({ entry }: { entry: SlotEntry<"overlay.window"> }) {
-	const viewport = useViewport();
-	const [size, setSize] = useState(() => clampSize(entry.size));
+interface DesktopTarget {
+	bridge: DesktopOverlaysBridge;
+	view: DesktopOverlayWindow;
+	area: DesktopWorkArea;
+	closed(): void;
+}
+
+export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.window">; desktop?: DesktopTarget }) {
+	const windowSize = useViewport();
+	const [area, setArea] = useState(desktop?.area);
+	const viewport = area ?? windowSize;
+	const win = desktop?.view.popup ?? window;
+	const kind = desktop ? "desktop" : "window";
+	const key = desktop ? `desktop:${entry.id}` : entry.id;
+	const [{ size, handle }, setSize] = useState<{ size: Size; handle?: Size }>(() => ({ size: clampSize(entry.size) }));
 	const [anchor, setAnchor] = useState<Anchor>(
 		() =>
-			readAnchors()[entry.id] ?? {
+			readAnchors()[key] ?? {
 				x: (viewport.width - MARGIN * 2 - entry.size.width / 2) / viewport.width,
 				y: (viewport.height - 120) / viewport.height,
 			},
 	);
 	const frame = useRef<HTMLDivElement>(null);
-	const drag = useRef<{ x: number; y: number; anchor: Anchor; moved: boolean; pointer: number } | undefined>(undefined);
+	const drag = useRef<
+		| {
+				x: number;
+				y: number;
+				offsetX: number;
+				offsetY: number;
+				base: Size;
+				moved: boolean;
+				pointer: number;
+				pending?: boolean;
+				dock?: Anchor["dock"];
+		  }
+		| undefined
+	>(undefined);
+	const pos = place(anchor, viewport, size, handle);
+	const { left, top, width, height } = pos;
+	const { center, below, space, dock } = pos.placement;
+	const resize = useCallback((next: Size, base?: Size) => {
+		if (
+			!next ||
+			!Number.isFinite(next.width) ||
+			!Number.isFinite(next.height) ||
+			(base && (!Number.isFinite(base.width) || !Number.isFinite(base.height)))
+		)
+			throw new GuiError("invalid");
+		setSize((prev) => {
+			const size = clampSize(next);
+			const handle = base && clampSize(base);
+			return size.width === prev.size.width &&
+				size.height === prev.size.height &&
+				handle?.width === prev.handle?.width &&
+				handle?.height === prev.handle?.height
+				? prev
+				: { size, handle };
+		});
+	}, []);
+	const bridge = desktop?.bridge;
+	const view = desktop?.view;
+	const closed = desktop?.closed;
+	const monitor = area?.monitor;
+	useLayoutEffect(() => {
+		if (view && monitor) {
+			void view.setBounds(monitor, { x: left, y: top, width, height }).catch(() => {
+				console.warn("[GUI] could not position overlay");
+				closed?.();
+			});
+		}
+	}, [view, monitor, left, top, width, height, closed]);
 
 	const api = useMemo<OverlayApi>(
 		() =>
 			Object.freeze({
-				kind: "window" as const,
-				window,
-				document,
-				resize: (next: { width: number; height: number }) => {
-					if (!next || !Number.isFinite(next.width) || !Number.isFinite(next.height)) throw new GuiError("invalid");
-					setSize((prev) => {
-						const value = clampSize(next);
-						return value.width === prev.width && value.height === prev.height ? prev : value;
-					});
+				kind,
+				window: win,
+				document: win.document,
+				resize,
+				placement: { center, below, space, dock },
+				showMain: bridge?.showMain,
+				openSession(id: string) {
+					bridge?.showMain();
+					openListedSession(id);
 				},
-				openSession: openListedSession,
 			}),
-		[],
+		[kind, win, resize, center, below, space, dock, bridge],
 	);
 
 	const info = useMemo<OverlayEntryInfo>(
-		() => ({ id: entry.id, kind: "window", title: entry.title }),
-		[entry.id, entry.title],
+		() => ({ id: entry.id, kind, title: entry.title }),
+		[entry.id, entry.title, kind],
 	);
-	const pos = place(anchor, size, viewport);
 
+	const sequence = useRef(0);
 	const onPointerDown = (event: React.PointerEvent) => {
-		if (event.button !== 0 || !(event.target as Element).closest?.("[data-overlay-drag]")) return;
-		drag.current = { x: event.clientX, y: event.clientY, anchor, moved: false, pointer: event.pointerId };
+		const button = (event.target as Element).closest?.("[data-overlay-drag]");
+		if (event.button !== 0 || !button) return;
+		sequence.current++;
+		drag.current = {
+			x: event.clientX,
+			y: event.clientY,
+			moved: false,
+			pointer: event.pointerId,
+			base: handle ?? size,
+			dock,
+			offsetX: (desktop ? 0 : left) + center - event.clientX,
+			offsetY: (desktop ? 0 : top) + (below && handle ? handle.height : height) - event.clientY,
+		};
+		button.setPointerCapture(event.pointerId);
+	};
+	const move = (event: React.PointerEvent, commit: boolean) => {
+		const d = drag.current;
+		if (!d || (d.pending && !commit)) return;
+		const request = ++sequence.current;
+		const apply = (x: number, y: number, screen?: DesktopWorkArea) => {
+			if (sequence.current !== request) return;
+			if (screen) setArea(screen);
+			const region = screen ?? viewport;
+			const cx = x + d.offsetX;
+			const bottom = y + d.offsetY;
+			// A tab can slide along the edge without repeatedly expanding and tucking.
+			const next = drop(cx, bottom, region, d.base, !!handle);
+			if (!commit && next.dock !== d.dock) next.dock = undefined;
+			setAnchor(next);
+			if (commit) saveAnchor(key, { ...next, monitor: screen?.monitor });
+		};
+		if (!bridge) apply(event.clientX, event.clientY);
+		else {
+			d.pending = true;
+			void bridge
+				.workArea(monitor, true)
+				.then((screen) => apply(screen.cursorX, screen.cursorY, screen))
+				.catch(() => console.warn("[GUI] could not locate overlay"))
+				.finally(() => {
+					d.pending = false;
+				});
+		}
 	};
 	const onPointerMove = (event: React.PointerEvent) => {
 		const d = drag.current;
@@ -179,33 +266,19 @@ function OverlayFrame({ entry }: { entry: SlotEntry<"overlay.window"> }) {
 		if (!d.moved) {
 			if (Math.hypot(dx, dy) < DRAG_SLOP) return;
 			d.moved = true;
-			frame.current?.setPointerCapture(event.pointerId);
 			frame.current?.setAttribute("data-dragging", "");
 		}
-		setAnchor({ x: d.anchor.x + dx / viewport.width, y: d.anchor.y + dy / viewport.height });
+		move(event, false);
 	};
 	const endDrag = (event: React.PointerEvent) => {
 		const d = drag.current;
 		if (!d || d.pointer !== event.pointerId) return;
+		if (d.moved) {
+			frame.current?.removeAttribute("data-dragging");
+			move(event, true);
+			swallowClick(win);
+		}
 		drag.current = undefined;
-		if (!d.moved) return;
-		frame.current?.removeAttribute("data-dragging");
-		// Store where it was actually placed, so a drag past the edge does not leave the anchor off-screen.
-		const placed = place(
-			{
-				x: d.anchor.x + (event.clientX - d.x) / viewport.width,
-				y: d.anchor.y + (event.clientY - d.y) / viewport.height,
-			},
-			size,
-			viewport,
-		);
-		const next = {
-			x: (placed.left + size.width / 2) / viewport.width,
-			y: (placed.top + size.height) / viewport.height,
-		};
-		setAnchor(next);
-		saveAnchor(entry.id, next);
-		swallowClick(window);
 	};
 
 	const Component = entry.component;
@@ -213,8 +286,14 @@ function OverlayFrame({ entry }: { entry: SlotEntry<"overlay.window"> }) {
 		<div
 			ref={frame}
 			data-overlay={entry.id}
-			className="pointer-events-auto absolute select-none"
-			style={{ left: pos.left, top: pos.top, width: size.width, height: size.height }}
+			className="absolute select-none"
+			style={{
+				left: desktop ? 0 : left,
+				top: desktop ? 0 : top,
+				width,
+				height,
+				pointerEvents: handle ? "none" : "auto",
+			}}
 			onPointerDown={onPointerDown}
 			onPointerMove={onPointerMove}
 			onPointerUp={endDrag}

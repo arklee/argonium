@@ -2,6 +2,7 @@
 import type {
 	DesktopNotificationsBridge,
 	DesktopNotificationTarget,
+	DesktopOverlaysBridge,
 	DesktopWindowBridge,
 	DesktopWindowState,
 } from "@argonium/shared";
@@ -98,7 +99,24 @@ function requestMicrophone() {
 	return prompting;
 }
 
+const overlays: DesktopOverlaysBridge = {
+	open() {
+		const id = `argon-overlay-${crypto.randomUUID()}`;
+		const popup = window.open(`about:blank#${id}`, id, "popup");
+		if (!popup) return;
+		return {
+			popup,
+			setBounds: (monitor, bounds) => invoke("overlay_bounds", { id, monitor, bounds }),
+			passThrough: (hits) => invoke("overlay_pass_through", { id, hits }),
+			close: () => invoke("overlay_close", { id }),
+		};
+	},
+	workArea: (monitor, followCursor = false) => invoke("overlay_area", { monitor, followCursor }),
+	showMain: () => void invoke("focus_main").catch(report),
+};
+
 window.argonDesktop = {
+	overlays: boot.chrome === "linux" ? undefined : overlays,
 	isLocalGateway,
 	openExternal: (url) => invoke("open_external", { url }),
 	saveFile: (filename, data) => invoke("save_file", { filename, data }),

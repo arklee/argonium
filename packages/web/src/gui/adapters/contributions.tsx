@@ -263,6 +263,7 @@ export function createGui(
 					const { size, useEnabled } = slotItem;
 					if (slot === "overlay.desktop" && !desktopOverlays()) throw new GuiError("unavailable");
 					const clickThrough = "clickThrough" in slotItem ? slotItem.clickThrough : undefined;
+					const windowFallback = "windowFallback" in slotItem && slotItem.windowFallback === true;
 					if (
 						!size ||
 						!Number.isFinite(size.width) ||
@@ -283,7 +284,7 @@ export function createGui(
 					};
 					registration =
 						slot === "overlay.desktop"
-							? { slot, entry: { ...entry, clickThrough: clickThrough ?? true } }
+							? { slot, entry: { ...entry, clickThrough: clickThrough ?? true, windowFallback } }
 							: { slot, entry };
 				} else if (slot === "settings.section" && "scope" in slotItem) {
 					registration = {

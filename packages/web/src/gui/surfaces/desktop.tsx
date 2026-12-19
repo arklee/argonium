@@ -1,21 +1,11 @@
-import type { OverlayApi } from "@argonium/gui-sdk";
-import type { DesktopOverlayCapabilities, DesktopOverlaysBridge } from "@argonium/shared";
-import { useEffect, useMemo, useState } from "react";
+import type { DesktopOverlaysBridge, DesktopOverlayWindow, DesktopWorkArea } from "@argonium/shared";
+import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { useSlot } from "@/slots/hooks";
 import type { SlotEntry } from "@/slots/registry";
-import { GuiError } from "../runtime/lifecycle";
 import { toggleOverlaysSuspended, useHiddenOverlays, useOverlaysSuspended } from "./hidden";
-import {
-	clampSize,
-	DRAG_SLOP,
-	OverlayContext,
-	OverlayEntryContext,
-	type OverlayEntryInfo,
-	openListedSession,
-	swallowClick,
-} from "./overlay";
+import { OverlayFrame, readAnchors } from "./overlay";
 
 /**
  * Desktop floating windows (D59). Each overlay is a same-origin `about:blank` popup that main dresses as a
@@ -28,8 +18,6 @@ export const DESKTOP_MAX_OPEN = 3;
 export function desktopOverlays(): DesktopOverlaysBridge | undefined {
 	return typeof window === "undefined" ? undefined : window.argonDesktop?.overlays;
 }
-
-let capabilities: Promise<DesktopOverlayCapabilities> | undefined;
 
 /** Elements a click-through window still reacts to. */
 const HIT = "[data-overlay-hit],[data-overlay-drag]";
@@ -96,32 +84,15 @@ export function DesktopOverlayHost() {
 	const available = registered.length + inWindow.length > 0;
 	useEffect(() => bridge?.setTrayState?.({ available, shown: !suspended }), [bridge, available, suspended]);
 	useEffect(() => bridge?.onTrayToggle?.(toggleOverlaysSuspended), [bridge]);
-	const [caps, setCaps] = useState<DesktopOverlayCapabilities>();
-	useEffect(() => {
-		if (!bridge || !entries.length || caps) return;
-		capabilities ??= bridge.capabilities();
-		let live = true;
-		capabilities.then(
-			(value) => live && setCaps(value),
-			() => console.warn("[GUI] desktop overlays unavailable"),
-		);
-		return () => {
-			live = false;
-		};
-	}, [bridge, entries.length, caps]);
-	if (!bridge || !caps) return null;
+	if (!bridge) return null;
 	return entries.map((entry) => (
 		<RenderBoundary key={entry.id} fallback={() => null} onError={() => console.warn("[GUI] overlay failed", entry.id)}>
-			<DesktopGate entry={entry} bridge={bridge} caps={caps} />
+			<DesktopGate entry={entry} bridge={bridge} />
 		</RenderBoundary>
 	));
 }
 
-function DesktopGate(props: {
-	entry: SlotEntry<"overlay.desktop">;
-	bridge: DesktopOverlaysBridge;
-	caps: DesktopOverlayCapabilities;
-}) {
+function DesktopGate(props: { entry: SlotEntry<"overlay.desktop">; bridge: DesktopOverlaysBridge }) {
 	const enabled = props.entry.useEnabled?.() ?? true;
 	return enabled ? <DesktopFrame {...props} /> : null;
 }
@@ -132,45 +103,45 @@ function DesktopGate(props: {
  * against a window that is still closing.
  */
 interface Popup {
-	popup: Window;
+	view: DesktopOverlayWindow;
 	root: HTMLElement;
 	stop(): void;
 	timer?: ReturnType<typeof setTimeout>;
 }
 const popups = new Map<string, Popup>();
+const waiting = new Set<() => void>();
 const RELEASE_MS = 250;
 
-function acquire(
-	id: string,
-	bridge: DesktopOverlaysBridge,
-	caps: DesktopOverlayCapabilities,
-	size: { width: number; height: number },
-): Popup | undefined {
+function acquire(id: string, bridge: DesktopOverlaysBridge): Popup | undefined {
 	const existing = popups.get(id);
-	if (existing && !existing.popup.closed) {
+	if (existing && !existing.view.popup.closed) {
 		clearTimeout(existing.timer);
 		existing.timer = undefined;
 		return existing;
 	}
-	if (popups.size >= caps.maxOpen) return;
-	const popup = window.open("about:blank", `argon-overlay:${id}`, "popup");
-	if (!popup) {
-		console.warn("[GUI] could not open overlay window", id);
-		return undefined;
+	if (popups.size >= DESKTOP_MAX_OPEN) return;
+	let view: DesktopOverlayWindow | undefined;
+	let stop: (() => void) | undefined;
+	try {
+		view = bridge.open();
+		if (!view) return;
+		const doc = view.popup.document;
+		const root = doc.createElement("div");
+		root.id = "overlay-root";
+		doc.body.append(root);
+		stop = mirrorDocument(document, doc, true);
+		const entry: Popup = { view, root, stop };
+		view.popup.addEventListener("pagehide", () => {
+			entry.stop();
+			if (popups.get(id) === entry) popups.delete(id);
+		});
+		popups.set(id, entry);
+		return entry;
+	} catch {
+		stop?.();
+		void view?.close().catch(() => {});
+		console.warn("[GUI] could not open overlay", id);
 	}
-	const doc = popup.document;
-	const stopMirror = mirrorDocument(document, doc, caps.transparent);
-	const root = doc.createElement("div");
-	root.id = "overlay-root";
-	doc.body.append(root);
-	void bridge.place(id, clampSize(size)).catch(() => console.warn("[GUI] could not place overlay window", id));
-	const entry: Popup = { popup, root, stop: stopMirror };
-	popup.addEventListener("pagehide", () => {
-		stopMirror();
-		if (popups.get(id) === entry) popups.delete(id);
-	});
-	popups.set(id, entry);
-	return entry;
 }
 
 function release(id: string, entry: Popup) {
@@ -179,155 +150,80 @@ function release(id: string, entry: Popup) {
 		if (popups.get(id) !== entry) return;
 		popups.delete(id);
 		entry.stop();
-		if (!entry.popup.closed) entry.popup.close();
+		void entry.view
+			.close()
+			.catch(() => {})
+			.finally(() => {
+				for (const retry of waiting) retry();
+			});
 	}, RELEASE_MS);
 }
 
-function DesktopFrame({
-	entry,
-	bridge,
-	caps,
-}: {
-	entry: SlotEntry<"overlay.desktop">;
-	bridge: DesktopOverlaysBridge;
-	caps: DesktopOverlayCapabilities;
-}) {
-	const [target, setTarget] = useState<{ popup: Window; root: HTMLElement }>();
+function DesktopFrame({ entry, bridge }: { entry: SlotEntry<"overlay.desktop">; bridge: DesktopOverlaysBridge }) {
+	const [target, setTarget] = useState<{ popup: Popup; area: DesktopWorkArea } | null>();
 	const id = entry.id;
+	const failed = target === null;
+	const closed = useCallback(() => setTarget(null), []);
 
-	// The initial size only matters when the window opens; later sizes go through resize().
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reopening on a size change would flicker.
 	useEffect(() => {
-		// Only enabled entries reach this point. A released popup still occupies a native
-		// slot during the StrictMode grace period; retry only once main confirms a close.
+		if (failed) return;
 		let held: Popup | undefined;
-		let unsubscribe: (() => void) | undefined;
-		const closed = () => setTarget(undefined);
+		let live = true;
 		const open = () => {
-			held = acquire(id, bridge, caps, entry.size);
-			if (!held) return;
-			unsubscribe?.();
-			held.popup.addEventListener("pagehide", closed);
-			setTarget({ popup: held.popup, root: held.root });
-		};
-		open();
-		if (!held) unsubscribe = bridge.onVacancy?.(open);
-		return () => {
-			unsubscribe?.();
-			if (!held) return;
-			held.popup.removeEventListener("pagehide", closed);
-			setTarget(undefined);
-			release(id, held);
-		};
-	}, [id, bridge, caps]);
-
-	const api = useMemo<OverlayApi | undefined>(
-		() =>
-			target &&
-			Object.freeze({
-				kind: "desktop" as const,
-				window: target.popup,
-				document: target.popup.document,
-				resize(size: { width: number; height: number }) {
-					if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height)) throw new GuiError("invalid");
-					void bridge.resize(id, clampSize(size)).catch(() => {});
-				},
-				openSession(sessionId: string) {
-					bridge.showMain();
-					openListedSession(sessionId);
-				},
-				showMain: () => bridge.showMain(),
-			}),
-		[target, bridge, id],
-	);
-
-	// Dragging and click-through, on the popup's own document.
-	useEffect(() => {
-		if (!target) return;
-		const { popup } = target;
-		const doc = popup.document;
-		const clickThrough = caps.clickThrough && entry.clickThrough;
-		let ignoring = false;
-		const setIgnore = (ignore: boolean) => {
-			if (ignore === ignoring) return;
-			ignoring = ignore;
-			bridge.setIgnoreMouse(id, ignore);
-		};
-		let drag: { x: number; y: number; from: { x: number; y: number }; moved: boolean; pointer: number } | undefined;
-
-		const onDown = (event: PointerEvent) => {
-			if (event.button !== 0 || !(event.target as Element).closest?.("[data-overlay-drag]")) return;
-			// Sample the actual frameless window after any snap, clamp or display change.
-			drag = {
-				x: event.screenX,
-				y: event.screenY,
-				from: { x: popup.screenX, y: popup.screenY },
-				moved: false,
-				pointer: event.pointerId,
-			};
-		};
-		const onMove = (event: PointerEvent) => {
-			if (drag && drag.pointer === event.pointerId) {
-				const dx = event.screenX - drag.x;
-				const dy = event.screenY - drag.y;
-				if (!drag.moved) {
-					if (Math.hypot(dx, dy) < DRAG_SLOP) return;
-					drag.moved = true;
-					(event.target as Element).setPointerCapture?.(event.pointerId);
-				}
-				bridge.moveTo(id, { x: Math.round(drag.from.x + dx), y: Math.round(drag.from.y + dy) });
+			const popup = acquire(id, bridge);
+			if (!popup) {
+				if (popups.size >= DESKTOP_MAX_OPEN) waiting.add(open);
+				else closed();
 				return;
 			}
-			if (!clickThrough) return;
-			// Without any marked element the whole window stays interactive.
-			const marked = doc.querySelector(HIT);
-			setIgnore(!!marked && !(event.target as Element).closest?.(HIT));
+			waiting.delete(open);
+			held = popup;
+			popup.view.popup.addEventListener("pagehide", closed);
+			void bridge.workArea(readAnchors()[`desktop:${id}`]?.monitor).then(
+				(area) => live && setTarget({ popup, area }),
+				() => live && closed(),
+			);
 		};
-		const onUp = (event: PointerEvent) => {
-			if (!drag || drag.pointer !== event.pointerId) return;
-			const { moved } = drag;
-			drag = undefined;
-			if (!moved) return;
-			bridge.commit(id);
-			swallowClick(popup);
-		};
-		// Forwarded moves arrive as mousemove while the window ignores the mouse.
-		const onMouseMove = (event: MouseEvent) => {
-			if (drag || !clickThrough) return;
-			const marked = doc.querySelector(HIT);
-			setIgnore(!!marked && !(event.target as Element).closest?.(HIT));
-		};
-		const onLeave = () => {
-			if (!drag && clickThrough && doc.querySelector(HIT)) setIgnore(true);
-		};
-		doc.addEventListener("pointerdown", onDown, true);
-		doc.addEventListener("pointermove", onMove, true);
-		doc.addEventListener("pointerup", onUp, true);
-		doc.addEventListener("pointercancel", onUp, true);
-		doc.addEventListener("mousemove", onMouseMove, true);
-		doc.documentElement.addEventListener("mouseleave", onLeave);
+		open();
 		return () => {
-			doc.removeEventListener("pointerdown", onDown, true);
-			doc.removeEventListener("pointermove", onMove, true);
-			doc.removeEventListener("pointerup", onUp, true);
-			doc.removeEventListener("pointercancel", onUp, true);
-			doc.removeEventListener("mousemove", onMouseMove, true);
-			doc.documentElement.removeEventListener("mouseleave", onLeave);
+			live = false;
+			waiting.delete(open);
+			if (!held) return;
+			held.view.popup.removeEventListener("pagehide", closed);
+			release(id, held);
 		};
-	}, [target, bridge, id, caps.clickThrough, entry.clickThrough]);
+	}, [id, bridge, closed, failed]);
 
-	const info = useMemo<OverlayEntryInfo>(
-		() => ({ id: entry.id, kind: "desktop", title: entry.title }),
-		[entry.id, entry.title],
-	);
-	if (!target || !api) return null;
-	const Component = entry.component;
+	useEffect(() => {
+		if (!target || !entry.clickThrough) return;
+		const { view } = target.popup;
+		const doc = view.popup.document;
+		let ignoring = false;
+		const onMove = (event: PointerEvent) => {
+			if (ignoring || event.buttons || (event.target as Element).closest?.(HIT)) return;
+			const hits = [...doc.querySelectorAll(HIT)].map((element) => element.getBoundingClientRect().toJSON());
+			if (!hits.length) return;
+			ignoring = true;
+			void view
+				.passThrough(hits)
+				.catch(() => {})
+				.finally(() => {
+					ignoring = false;
+				});
+		};
+		doc.addEventListener("pointermove", onMove, true);
+		return () => doc.removeEventListener("pointermove", onMove, true);
+	}, [target, entry.clickThrough]);
+
+	if (failed && entry.windowFallback)
+		return (
+			<div className="pointer-events-none fixed inset-0 z-40 overflow-hidden">
+				<OverlayFrame entry={entry} />
+			</div>
+		);
+	if (!target) return null;
 	return createPortal(
-		<OverlayEntryContext.Provider value={info}>
-			<OverlayContext.Provider value={api}>
-				<Component />
-			</OverlayContext.Provider>
-		</OverlayEntryContext.Provider>,
-		target.root,
+		<OverlayFrame entry={entry} desktop={{ bridge, view: target.popup.view, area: target.area, closed }} />,
+		target.popup.root,
 	);
 }

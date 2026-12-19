@@ -3,6 +3,12 @@ import type { ToolDisplay } from "@argonium/shared";
 type Translate = (key: string, args?: Record<string, string>) => string;
 const unsafe = /[\p{Cc}\p{Cf}]/u;
 
+export function actionPurpose(args: unknown): string | undefined {
+	const purpose = (args as { description?: unknown } | null)?.description;
+	if (typeof purpose === "string" && purpose.trim() && purpose.length <= 100 && !unsafe.test(purpose))
+		return purpose.trim();
+}
+
 /** Only the model's short purpose can be used as a title. Command and evidence remain separate. */
 export function actionTitle(
 	display: ToolDisplay,
@@ -12,9 +18,8 @@ export function actionTitle(
 	approval = false,
 ): string | undefined {
 	if (display.kind !== "shell" && display.kind !== "script") return;
-	const purpose = (args as { description?: unknown } | null)?.description;
-	if (!approval && typeof purpose === "string" && purpose.trim() && purpose.length <= 100 && !unsafe.test(purpose))
-		return purpose.trim();
+	const purpose = !approval && actionPurpose(args);
+	if (purpose) return purpose;
 	const raw = (display.kind === "shell" ? display.command : display.source).trim();
 	if (!raw) return name;
 	if (!approval && display.kind === "shell") {

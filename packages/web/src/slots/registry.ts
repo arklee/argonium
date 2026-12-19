@@ -107,7 +107,7 @@ export interface SlotMap {
 		states: PetSkinInfo["states"];
 	};
 	/** A native floating window (D59); only registered where the desktop bridge offers overlays. */
-	"overlay.desktop": SlotMap["overlay.window"] & { clickThrough: boolean };
+	"overlay.desktop": SlotMap["overlay.window"] & { clickThrough: boolean; windowFallback?: boolean };
 }
 
 export type SlotName = keyof SlotMap;

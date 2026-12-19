@@ -47,7 +47,9 @@ tar -xzf argonium-gateway-0.1.1-offline-linux-x64.tar.gz
 
 ## 宿主边界
 
-- Tauri 使用普通不透明窗口。独立原生壳的 Liquid Glass、Mica、`native.css` 和 `native-host.js` 不参与 Tauri 构建。冒烟测试检查实际页面、侧栏与工作区的背景滤镜，以及是否误加载原生材质样式。
+- Tauri 主窗口使用普通不透明窗口。独立原生壳的 Liquid Glass、Mica、`native.css` 和 `native-host.js` 不参与 Tauri 构建。冒烟测试检查实际页面、侧栏与工作区的背景滤镜，以及是否误加载原生材质样式。
+- macOS、Windows 的 Desktop 和 Client 可在「设置 → 桌宠 → 显示位置」选择「桌面」或「窗口内」，也可右键桌宠切换。桌面模式使用[透明置顶窗口](../packages/desktop-tauri/src-tauri/src/overlays.rs)，由主窗口通过 React portal 渲染，共用会话和提醒。主窗口最小化或关窗常驻时仍可用，退出应用时一起关闭。Linux 和浏览器只提供窗口内模式。
+- 两种位置分别记忆。拖到左右边缘松手可收成挂签，提醒以圆点显示。点击仍可查看会话，拖离边缘恢复原大小。面板向内展开，上方空间不足时会优先使用下方空间。
 - [host.ts](../packages/desktop-tauri/host.ts) 编译成桌面专用的 `host.js`，在 React 加载前安装 [window.argonDesktop](../packages/shared/src/desktop-bridge.ts)。Web 不导入 Tauri SDK。网关提供的网页保留普通浏览器入口。增加系统功能时，先定义最小的桥接口，让 Web 根据实际提供的方法决定是否显示，最后在 Rust 端核对调用窗口、来源和权限。
 - [外链](../packages/web/src/lib/external-links.ts)统一传递完整网址。登录、终端、普通链接和图片跨域读取失败后的跳转共用 `open_external`。[主窗口](../packages/desktop-tauri/src-tauri/src/main.rs)处理第三方组件的弹窗请求时复用同一规则，只把 HTTP 和 HTTPS 交给系统浏览器。用 opener 的 Rust 接口，不再让插件注入第二个点击处理器。打开失败时可手动复制链接。
 - [本机文件](../packages/desktop-tauri/src-tauri/src/files.rs)只在 Desktop 连接本机网关时可用。文件树、Git 和聊天文件菜单[按当前连接判断](../packages/web/src/stores/desktop.ts)，不依赖 SSH 或 WSL 管理器。本机删除走系统废纸篓，失败时保留错误，不自动改为永久删除。浏览器、Client 和远端模式使用网关的删除确认。

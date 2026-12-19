@@ -1,4 +1,4 @@
-import type { ArgonDesktopBridge } from "@argonium/shared";
+import type { ArgonDesktopBridge, DesktopOverlayBounds } from "@argonium/shared";
 import { invoke } from "@tauri-apps/api/core";
 
 function hasNativeBackdrop() {
@@ -16,6 +16,25 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 	const files = await invoke("files", { action: "probe" }).catch((error) => error);
 	const saveDialog = await host.saveFile?.("probe", "!").catch((error) => error === "Invalid download data");
 	const browser = await host.openExternal?.("file:///probe").catch((error) => error === "Invalid external URL");
+	// Smoke windows are incognito. Exercise a real portal near the right edge, including
+	// its stylesheet, click handling and position before and after opening the panel.
+	let pet: Window | undefined;
+	let bounds: DesktopOverlayBounds | undefined;
+	if (host.overlays && expectConnection) {
+		localStorage.setItem("argon.pet", JSON.stringify({ enabled: true, placement: "desktop" }));
+		const { open } = host.overlays;
+		host.overlays.open = () => {
+			const view = open();
+			if (!view) return;
+			pet = view.popup;
+			const { setBounds } = view;
+			view.setBounds = (monitor, next) => {
+				bounds = next;
+				return setBounds(monitor, next);
+			};
+			return view;
+		};
+	}
 	let connected = false;
 	window.WebSocket = class extends WebSocket {
 		constructor(...args: ConstructorParameters<typeof WebSocket>) {
@@ -29,11 +48,45 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 	// Wait for the actual handshake, leaving time for the native watchdog.
 	const deadline = performance.now() + 16_000;
 	async function report() {
-		if (performance.now() < deadline && (!document.querySelector("#root > *") || (expectConnection && !connected))) {
+		const button = pet?.document.querySelector<HTMLElement>('[data-overlay="pet"] [data-overlay-drag]');
+		if (
+			performance.now() < deadline &&
+			(!document.querySelector("#root > *") || (expectConnection && (!connected || (host.overlays && !button))))
+		) {
 			setTimeout(report, 250);
 			return;
 		}
 		const chrome = document.documentElement.dataset.windowChrome;
+		let overlay = !host.overlays && chrome === "linux";
+		if (host.overlays && expectConnection && button && bounds && pet) {
+			const before = button.getBoundingClientRect();
+			const x = bounds.x + before.left;
+			const y = bounds.y + before.top;
+			button.click();
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			const after = button.getBoundingClientRect();
+			overlay =
+				button.getAttribute("aria-expanded") === "true" &&
+				pet.innerWidth === 300 &&
+				pet.getComputedStyle(button).pointerEvents === "auto" &&
+				Math.abs(bounds.x + after.left - x) < 1 &&
+				Math.abs(bounds.y + after.top - y) < 1;
+		} else if (host.overlays && !expectConnection) {
+			const view = host.overlays.open();
+			if (view) {
+				view.popup.document.body.textContent = "overlay";
+				const area = await host.overlays.workArea();
+				await view.setBounds(area.monitor, { x: 50, y: 50, width: 300, height: 200 });
+				await new Promise((resolve) => setTimeout(resolve, 250));
+				overlay =
+					area.width > 0 &&
+					area.height > 0 &&
+					view.popup.document.body.textContent === "overlay" &&
+					view.popup.innerWidth === 300 &&
+					view.popup.innerHeight === 200;
+				await view.close();
+			}
+		}
 		const local = host.isLocalGateway?.();
 		const buttons = document.querySelectorAll(".window-controls button").length;
 		const state = await host.window?.get().catch(() => undefined);
@@ -50,6 +103,7 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 				controls,
 				saveDialog,
 				browser,
+				overlay,
 				microphone:
 					!!host.requestMicrophone === (chrome === "linux") &&
 					window.isSecureContext &&

@@ -17,8 +17,10 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { lazyFeature } from "@/components/lazyFeature";
+import { DismissTask, useDockTasks } from "@/components/TaskDock";
 import { formatDuration } from "@/lib/format";
 import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
+import { actionTitle } from "@/lib/transcript/tool-title";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
@@ -26,7 +28,7 @@ import { useTreeView } from "@/stores/tree-view";
 
 const JobLog = lazyFeature(() => import("./JobLog").then((m) => m.JobLog));
 
-function openLog(sessionId: string, job: SessionJob) {
+export function openLog(sessionId: string, job: SessionJob) {
 	useSidePanel.getState().selectTab({
 		key: `job:${sessionId}:${job.id}`,
 		slot: "jobs",
@@ -88,10 +90,8 @@ function Controls({ sessionId, job, compact = false }: { sessionId: string; job:
 
 export function JobDock({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
-	const live = session.jobs?.filter((j) => j.status === "running") ?? [];
-	const one = live.length === 1 ? live[0] : undefined;
-	const agents = session.subagents?.filter((r) => isActiveSubagent(r.status)).length ?? 0;
-	if (!live.length) return null;
+	const { live, recent, dismiss } = useDockTasks(session.jobs ?? [], (job) => job.status === "running");
+	if (!live.length && !recent.length) return null;
 	const wider = live.filter(
 		(j) =>
 			j.permissionMode &&
@@ -99,60 +99,86 @@ export function JobDock({ session }: { session: SessionState }) {
 				? j.permissionMode !== "read-only"
 				: session.permissionMode === "workspace-write" && j.permissionMode === "full-access"),
 	);
-	if (wider.length)
-		return (
-			<div className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+	const rows = [...wider, ...live.filter((job) => !wider.includes(job)), ...recent.reverse()];
+	return (
+		<div className="mb-2 overflow-hidden rounded-xl border bg-muted/30 text-xs">
+			{wider.length > 0 && (
 				<button
 					type="button"
-					className="flex w-full items-center gap-2 text-left font-medium text-amber-800 dark:text-amber-300"
+					className="flex w-full items-center gap-2 bg-amber-500/10 px-3 py-2 text-left font-medium text-amber-800 dark:text-amber-300"
 					onClick={() => useSidePanel.getState().show("jobs")}
 				>
 					<ShieldAlert className="size-4 shrink-0" />
 					<span role="status">{t("access.olderJobs", { count: wider.length })}</span>
 					<ChevronRight className="ml-auto size-3.5 shrink-0" />
 				</button>
-				<div className="mt-1 max-h-24 overflow-y-auto">
-					{wider.map((job) => (
-						<div key={job.id} className="flex items-center gap-2">
+			)}
+			{!wider.length && rows.length > 1 && (
+				<button
+					type="button"
+					className="flex w-full items-center gap-2 border-b px-2.5 py-1.5 text-muted-foreground hover:text-foreground"
+					onClick={() => useSidePanel.getState().show("jobs")}
+				>
+					<ListTodo className="size-3.5" />
+					{t("jobs.title")} · {t("jobs.commands", { count: rows.length })}
+					<ChevronRight className="ml-auto size-3.5" />
+				</button>
+			)}
+			<div className="max-h-[min(7rem,16dvh)] divide-y overflow-y-auto overscroll-contain">
+				{rows.map((job) => {
+					const elevated = wider.includes(job);
+					const tool = job.toolCallId ? session.tools[job.toolCallId] : undefined;
+					const title = elevated
+						? job.command
+						: actionTitle({ kind: "shell", title: "bash", command: job.command }, tool?.args, "bash", t);
+					return (
+						<div key={job.id} className="flex min-h-9 items-center pr-1">
 							<button
 								type="button"
-								className="min-w-0 flex-1 truncate text-left font-mono hover:underline"
+								className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left hover:bg-muted"
 								title={job.command}
 								onClick={() => openLog(session.sessionId, job)}
 							>
-								{job.command}
+								<JobIcon job={job} />
+								<span className="min-w-0 flex-1 truncate" dir="auto">
+									{title}
+								</span>
+								{elevated && (
+									<span className="shrink-0 text-amber-700 dark:text-amber-300">
+										{t(job.permissionMode === "full-access" ? "chat.fullAccess" : "chat.workspaceWrite")}
+									</span>
+								)}
+								<JobStatus job={job} compact />
+								<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
 							</button>
-							<span className="text-muted-foreground">
-								{t(job.permissionMode === "full-access" ? "chat.fullAccess" : "chat.workspaceWrite")}
-							</span>
-							<Controls sessionId={session.sessionId} job={job} compact />
+							{job.status === "running" ? (
+								<Controls sessionId={session.sessionId} job={job} compact />
+							) : (
+								<DismissTask onClick={() => dismiss(job.id)} />
+							)}
 						</div>
-					))}
-				</div>
+					);
+				})}
 			</div>
-		);
-
-	return (
-		<div className="mb-2 flex min-w-0 items-center gap-1 rounded-xl border bg-muted/30 px-2 py-1 text-xs">
-			<button
-				type="button"
-				className="flex h-6 min-w-0 flex-1 items-center gap-2 pl-1 text-muted-foreground hover:text-foreground"
-				onClick={() => useSidePanel.getState().show("jobs")}
-			>
-				<ListTodo className="size-4 shrink-0 text-primary" />
-				<span className="shrink-0 font-medium">{t("jobs.title")}</span>
-				{agents > 0 && <span className="shrink-0">{t("jobs.agents", { count: agents })}</span>}
-				<span className="truncate">
-					{one ? <code>{one.command}</code> : t("jobs.commands", { count: live.length })}
-				</span>
-				<ChevronRight className="ml-auto size-3.5 shrink-0" />
-			</button>
-			{one && <Controls key={one.id} sessionId={session.sessionId} job={one} />}
 		</div>
 	);
 }
 
-function JobStatus({ job }: { job: SessionJob }) {
+function JobIcon({ job }: { job: SessionJob }) {
+	const Icon = { running: Loader2, exited: CheckCircle2, failed: CircleAlert, stopped: CircleStop }[job.status];
+	return (
+		<Icon
+			className={cn(
+				"size-3.5 shrink-0 text-muted-foreground",
+				job.status === "running" && "motion-safe:animate-spin text-primary",
+				job.status === "failed" && "text-destructive",
+				job.status === "exited" && "text-emerald-600 dark:text-emerald-400",
+			)}
+		/>
+	);
+}
+
+function JobStatus({ job, compact, detail }: { job: SessionJob; compact?: boolean; detail?: boolean }) {
 	const { t } = useTranslation();
 	const [now, setNow] = useState(Date.now);
 	useEffect(() => {
@@ -163,14 +189,16 @@ function JobStatus({ job }: { job: SessionJob }) {
 	return (
 		<span
 			className={cn(
-				"flex items-center gap-2 text-[11px] text-muted-foreground",
+				"flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground",
 				job.status === "failed" && "text-destructive",
 			)}
 		>
 			{job.status === "running" ? t(job.background ? "jobs.background" : "jobs.foreground") : t(`jobs.${job.status}`)}
-			{job.tty && <span className="font-mono">PTY</span>}
-			{job.exitCode !== undefined && <span>{t("tools.processExit", { code: String(job.exitCode) })}</span>}
-			<span className="tabular-nums">{formatDuration(Math.max(0, (job.endedAt ?? now) - job.startedAt))}</span>
+			{job.tty && !compact && <span className="font-mono">PTY</span>}
+			{job.exitCode !== undefined && detail && <span>{t("tools.processExit", { code: String(job.exitCode) })}</span>}
+			<span className={cn("tabular-nums", compact && "@max-md/panels:hidden")}>
+				{formatDuration(Math.max(0, (job.endedAt ?? now) - job.startedAt))}
+			</span>
 		</span>
 	);
 }
@@ -207,7 +235,7 @@ function JobDetail({ session, job }: { session: SessionState; job: SessionJob })
 					{job.cwd}
 				</p>
 				<div className="flex flex-wrap items-center justify-between gap-1">
-					<JobStatus job={job} />
+					<JobStatus job={job} detail />
 					{original && (
 						<button
 							type="button"
@@ -282,14 +310,6 @@ export function JobsPanel() {
 								{t(index === 0 ? "jobs.live" : "jobs.recent")} · {group.length}
 							</h3>
 							{group.map((job) => {
-								const Icon =
-									job.status === "running"
-										? Loader2
-										: job.status === "exited"
-											? CheckCircle2
-											: job.status === "failed"
-												? CircleAlert
-												: CircleStop;
 								return (
 									<div key={job.id} className="flex items-center rounded-lg pr-1 hover:bg-muted/60">
 										<button
@@ -297,14 +317,7 @@ export function JobsPanel() {
 											className="flex min-w-0 flex-1 items-start gap-2 px-2 py-2.5 text-left"
 											onClick={() => openLog(session.sessionId, job)}
 										>
-											<Icon
-												className={cn(
-													"mt-0.5 size-3.5 shrink-0 text-muted-foreground",
-													job.status === "running" && "animate-spin text-primary",
-													job.status === "failed" && "text-destructive",
-													job.status === "exited" && "text-emerald-600 dark:text-emerald-400",
-												)}
-											/>
+											<JobIcon job={job} />
 											<span className="min-w-0 space-y-1">
 												<code title={job.command} className="block truncate text-[13px]">
 													{job.command}
