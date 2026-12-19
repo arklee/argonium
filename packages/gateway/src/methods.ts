@@ -21,6 +21,7 @@ import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
+import { audioHandlers } from "./services/voice.ts";
 import { SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
 
 export type Handlers = {
@@ -29,6 +30,8 @@ export type Handlers = {
 
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
+	"aiServices",
+	"audio.transcribe",
 	"heartbeat",
 	"devices",
 	"users",
@@ -115,6 +118,9 @@ export function createHandler(options: {
 				},
 			});
 		}
+		for (const kind of engine.services.references(id)) {
+			found.push({ label: `AI service: ${kind}`, clear: () => engine.services.forget(kind, id) });
+		}
 		if (argon.webSearch?.model?.provider === id)
 			found.push({
 				label: "Web search model",
@@ -144,6 +150,23 @@ export function createHandler(options: {
 		agentsDir: agentsDirOf(config.home),
 	});
 	const handlers: Handlers = {
+		...audioHandlers(engine.services),
+		"aiServices.list": async () => ({ services: await engine.services.list() }),
+		"aiServices.save": async (change) => {
+			await engine.services.save(change);
+			broadcast({ type: "ai_services_changed" });
+			return { services: await engine.services.list() };
+		},
+		"aiServices.check": async ({ kind, model: active }, client) => {
+			if (!["search", "voice", "image"].includes(kind)) throw new RequestError("bad_request", "Invalid service.");
+			const model = active ?? engine.settings.piFor(client.userId).defaultModel;
+			await engine.services.target(
+				kind,
+				model ? { provider: model.provider, modelId: model.id } : engine.models.model,
+				true,
+			);
+			return empty;
+		},
 		// ---- sessions ---------------------------------------------------------------------------------------------
 		"sessions.list": async ({ includeEmptyId }) => ({ sessions: await registry.list(includeEmptyId) }),
 		"sessions.create": async (params, client) => {
@@ -452,10 +475,12 @@ export function createHandler(options: {
 		}),
 		"providers.remove": async ({ id }) => {
 			const naming = settingsNaming(id);
+			const affectsServices = engine.services.references(id).length > 0;
 			await changeProviders(() => engine.models.remove(id));
 			// Nothing is left pointing at a provider that is gone: what named it falls back to what there is.
 			for (const entry of naming) entry.clear();
 			engine.settings.forgetProvider(id);
+			if (affectsServices) broadcast({ type: "ai_services_changed" });
 			broadcast({ type: "model_defaults_changed" });
 			return { cleared: naming.map((entry) => entry.label) };
 		},

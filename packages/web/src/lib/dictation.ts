@@ -61,6 +61,10 @@ export async function startDictation(
 ): Promise<Dictation> {
 	const { signal } = options;
 	signal?.throwIfAborted();
+	if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined")
+		throw new Error(
+			"Microphone unavailable. Open Argonium on localhost or HTTPS in a browser with audio capture support.",
+		);
 	// Ask the backend for a stream while the microphone opens: connecting to the provider takes about a second, and
 	// people start talking as soon as they click. Audio recorded meanwhile is buffered and sent once the stream exists.
 	const connection = client.connection;

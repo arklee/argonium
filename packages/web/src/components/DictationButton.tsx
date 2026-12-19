@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { captureComposer } from "@/lib/composer-insert";
 import { startDictation } from "@/lib/dictation";
 import { getClient, useApp } from "@/stores/app";
-import { useSettings } from "@/stores/settings";
 
 const BARS = 24;
 
@@ -22,17 +21,14 @@ function formatElapsed(ms: number): string {
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-let lastAvailable: { connection: ConnectionState; value: boolean } | undefined;
+let lastAvailable: { connection: ConnectionState; value: boolean | undefined } | undefined;
 
 /** Whether the backend can transcribe (capability "audio.transcribe" plus credentials), checked once per connection. */
 function useDictationAvailable(): boolean | undefined {
 	const connection = useApp((s) => s.connection);
-	const transcriptionSource = useSettings((s) => s.settings?.argon.transcriptionSource);
-	const transcriptionCustom = useSettings((s) => s.settings?.argon.transcriptionCustom);
 	const supported = connection?.status === "connected" && connection.capabilities.includes("audio.transcribe");
 	// Starts from the last answer: the composer remounts per session, and a fresh "unknown" would flash the button.
 	const [status, setStatus] = useState(lastAvailable);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-check after dictation settings change
 	useEffect(() => {
 		if (!supported || connection !== useApp.getState().connection) return;
 		const client = getClient();
@@ -41,7 +37,7 @@ function useDictationAvailable(): boolean | undefined {
 			if (client.connection !== connection) return;
 			const request = ++revision;
 			const value = await client.request("audio.transcriptionStatus", {}).then(
-				(r) => r.available,
+				(r) => (r.enabled === false ? undefined : r.available),
 				() => false,
 			);
 			if (request !== revision || client.connection !== connection) return;
@@ -51,13 +47,13 @@ function useDictationAvailable(): boolean | undefined {
 		void check();
 		// Signing in or adding a key makes dictation available without reconnecting.
 		const off = client.onGlobalEvent((event) => {
-			if (event.type === "providers_changed") void check();
+			if (event.type === "providers_changed" || event.type === "ai_services_changed") void check();
 		});
 		return () => {
 			revision++;
 			off();
 		};
-	}, [supported, connection, transcriptionSource, transcriptionCustom]);
+	}, [supported, connection]);
 	return supported && status?.connection === connection ? status.value : undefined;
 }
 

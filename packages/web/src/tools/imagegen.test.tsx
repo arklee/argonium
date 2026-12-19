@@ -1,12 +1,10 @@
 import type { ToolCallState } from "@argonium/shared";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isPinnedCall, ToolCallCard } from "@/components/ToolCallCard";
-import { Activation } from "@/gui/runtime/lifecycle";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import { artifactFor, rendererFor, viewFor } from "./registry";
-import { registerMediaRenderers } from "./renderers";
 
 vi.mock("react-i18next", async (importOriginal) => ({
 	...(await importOriginal<typeof import("react-i18next")>()),
@@ -36,14 +34,6 @@ function render(content: ReactNode) {
 		<TranscriptSessionContext.Provider value="rendered">{content}</TranscriptSessionContext.Provider>,
 	);
 }
-
-let media: Activation;
-beforeEach(() => {
-	media = new Activation("builtin:media", "bundled", 0);
-	registerMediaRenderers(media);
-	media.commit();
-	return () => media.dispose();
-});
 
 describe("generated image pinned card", () => {
 	it.each([false, true])("shows the preview without expanding details (extension view: %s)", (extension) => {
@@ -82,18 +72,9 @@ describe("generated image pinned card", () => {
 		expect(render(<Body view={view} />)).toContain(done.output);
 	});
 
-	it("publishes on commit, keeps row placement stable and revokes only its own presentations", () => {
+	it("displays built-in results before any GUI plugin is activated", () => {
 		expect(artifactFor(call, done)).toBeDefined();
-		media.dispose();
 		expect(isPinnedCall(call)).toBe(true);
-		const next = new Activation("builtin:media", "bundled", 1);
-		registerMediaRenderers(next);
-		expect(artifactFor(call, done)).toBeUndefined();
-		next.commit();
-		media.dispose();
-		expect(artifactFor(call, done)).toBeDefined();
-		next.dispose();
-		expect(artifactFor(call, done)).toBeUndefined();
 	});
 });
 
@@ -115,8 +96,6 @@ it.each(["web_search", "web_run", "url_context"])("shows nested %s sources only 
 		expect(isPinnedCall(other)).toBe(false);
 		expect(rendererFor(viewFor(other, { ...tool, source })).Trailing).toBeUndefined();
 	}
-	media.dispose();
-	expect(rendererFor(view).Trailing).toBeUndefined();
 });
 
 it.each(["builtin", undefined])("shows incomplete arguments for source %s", (source) => {

@@ -24,7 +24,6 @@ export type BuiltinDefinition =
 	 * only supply their own summaries, text conversations and actions through Gui.subagents. */
 	| { readonly id: "subagents"; readonly subagents: true }
 	/** Rendering stored images needs a host-owned attachment lookup. Never expose it as a general file service. */
-	| { readonly id: "media"; readonly renderers: true }
 	| {
 			readonly id: string;
 			readonly extensionId?: string;

@@ -36,8 +36,8 @@ const SMOKE = process.argv.includes("--smoke");
 const HEADLESS = process.argv.includes("--gateway");
 
 protocol.registerSchemesAsPrivileged([
-	// Not marked secure on purpose: a gateway on the local network is plain ws://, which a secure page may not open.
-	{ scheme: "argonium", privileges: { standard: true, supportFetchAPI: true, stream: true } },
+	// Microphone capture and the PCM AudioWorklet require a secure context.
+	{ scheme: "argonium", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
 // ---- remembered choice ------------------------------------------------------------------------------------------
@@ -389,6 +389,14 @@ async function openWindow() {
 			preload: join(here, "preload.cjs"),
 		},
 	});
+	window.webContents.session.setPermissionRequestHandler((contents, permission, respond, details) => {
+		const ownPage = contents === window?.webContents && details.isMainFrame &&
+			details.requestingUrl.startsWith("argonium://app/");
+		const audio = permission === "media" && details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio";
+		const clientPermissions = ["notifications", "clipboard-read", "clipboard-sanitized-write",
+			"local-network", "local-network-access", "loopback-network"];
+		respond(ownPage && (audio || clientPermissions.includes(permission)));
+	});
 	// Links to the outside open in the browser, never in the app's window.
 	window.webContents.setWindowOpenHandler(({ url }) => {
 		if (/^https?:/.test(url)) void shell.openExternal(url);
@@ -425,7 +433,7 @@ async function openWindow() {
 		// Self-check for scripts: give the page time to connect, save what it shows, report, quit.
 		await new Promise((resolve) => setTimeout(resolve, Number(process.env.ARGONIUM_SMOKE_WAIT ?? 6000)));
 		const text = await window.webContents.executeJavaScript(
-			"(window.argonDesktop?.notifications ? '[bridge] ' : '[no bridge] ') + (window.argonDesktop?.pickDirectory ? '[local files] ' : '[no local files] ') + document.body.innerText.slice(0, 400)",
+			"(window.argonDesktop?.notifications ? '[bridge] ' : '[no bridge] ') + (window.argonDesktop?.pickDirectory ? '[local files] ' : '[no local files] ') + (navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode ? '[voice] ' : '[no voice] ') + document.body.innerText.slice(0, 400)",
 		);
 		let notification;
 		if (process.env.ARGONIUM_SMOKE_NOTIFY) {

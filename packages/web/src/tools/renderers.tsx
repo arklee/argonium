@@ -1,5 +1,5 @@
 /**
- * Host defaults per display kind (D13), plus revocable search and image cards (D57).
+ * Host defaults per display kind, including built-in search and image cards.
  */
 
 import type { FileDiff, SubagentRunItem, ToolDisplay } from "@argonium/shared";
@@ -21,15 +21,14 @@ import {
 } from "@/components/subagents/SubagentRow";
 import { useToolVerb } from "@/components/ToolSummary";
 import { Button } from "@/components/ui/button";
-import type { Activation } from "@/gui/runtime/lifecycle";
 import { formatTokens, thinkingLevelLabel } from "@/lib/format";
 import { isActiveSubagent, isLegacySubagent, useSubagent, useSubagentLinks } from "@/lib/subagents";
 import { useTranscriptSessionId } from "@/lib/transcript/session-context";
 import { cn } from "@/lib/utils";
 import {
 	baseRendererFor,
-	publishMedia,
 	registerKindRenderer,
+	registerMedia,
 	setExtensionViewRenderer,
 	type ToolRenderer,
 	type ToolView,
@@ -389,11 +388,7 @@ const webSearchRenderer: ToolRenderer = {
 	},
 };
 
-export function registerMediaRenderers(instance: Activation) {
-	instance.beforeCommit(() => {
-		instance.onDispose(publishMedia({ web_search: webSearchRenderer, imagegen: imagegenRenderer }));
-	});
-}
+registerMedia({ web_search: webSearchRenderer, imagegen: imagegenRenderer });
 
 function formatDuration(ms: number): string {
 	if (ms < 1000) return `${ms}ms`;

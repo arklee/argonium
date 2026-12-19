@@ -39,6 +39,7 @@ if (process.platform === "darwin") {
 	set("CFBundleExecutable", "Argonium");
 	set("CFBundleName", "Argonium");
 	set("CFBundleDisplayName", "Argonium");
+	set("NSMicrophoneUsageDescription", "Transcribe speech into the message composer when you start voice input.");
 	set("CFBundleIdentifier", "dev.argonium.desktop");
 	set("CFBundleShortVersionString", version);
 	set("CFBundleVersion", version);

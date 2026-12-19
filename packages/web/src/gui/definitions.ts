@@ -1,7 +1,6 @@
 import { catalog } from "@argonium/gui-plugins";
 import type { AgentClient } from "@argonium/shared";
 import { createExtensionHost, presentation } from "@/slots/host";
-import { registerMediaRenderers } from "@/tools/renderers";
 import { Bindings } from "./adapters/bindings";
 import { builtinServices } from "./adapters/builtin";
 import { createGui } from "./adapters/contributions";
@@ -20,10 +19,6 @@ export function builtinDefinitions(client: AgentClient): Definition[] {
 		async activate(instance) {
 			if ("subagents" in definition) {
 				registerNativeSubagents(new Bindings(instance, client));
-				return;
-			}
-			if ("renderers" in definition) {
-				registerMediaRenderers(instance);
 				return;
 			}
 			if ("header" in definition) {

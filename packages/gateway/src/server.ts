@@ -244,7 +244,7 @@ export function createGatewayServer(options: {
 					minProtocolVersion: MIN_PROTOCOL_VERSION,
 					environment: options.environment,
 					instanceId,
-					capabilities: options.capabilities,
+					capabilities: options.capabilities.filter((c) => c !== "aiServices" || client!.userId === OWNER_ID),
 					user: { id: client.userId },
 				});
 				return;

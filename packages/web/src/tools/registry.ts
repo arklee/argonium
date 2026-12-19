@@ -7,7 +7,6 @@
 
 import type { AssistantBlock, FileDiff, ToolCallState, ToolDisplay, TranscriptItem } from "@argonium/shared";
 import type { ComponentType, ReactNode } from "react";
-import { create } from "zustand";
 
 /** Everything a renderer may need about one call. */
 export interface ToolView {
@@ -62,19 +61,14 @@ export function mediaKind(source?: string, name?: string): Media | undefined {
 	if (name === "web_run" || name === "web_search" || name === "url_context") return "web_search";
 }
 
-/** One atomic set of native presentations, keyed by exact (source, name) via mediaKind. */
-const useMedia = create<{ current?: Record<Media, ToolRenderer> }>(() => ({}));
-
-export function publishMedia(current: Record<Media, ToolRenderer>) {
-	useMedia.setState({ current });
-	return () => {
-		if (useMedia.getState().current === current) useMedia.setState({ current: undefined });
-	};
+let media: Record<Media, ToolRenderer>;
+export function registerMedia(renderers: Record<Media, ToolRenderer>) {
+	media = renderers;
 }
 
-export function useMediaRenderer(view: ToolView) {
+export function mediaRenderer(view: ToolView) {
 	const kind = mediaKind(view.source, view.name);
-	return useMedia((s) => kind && s.current?.[kind]);
+	return kind && media?.[kind];
 }
 
 /** Renderer for one display kind. */
@@ -100,8 +94,7 @@ export function kindRendererFor(view: ToolView): ToolRenderer {
 
 /** The renderer for the call, ignoring any extension view. */
 export function baseRendererFor(view: ToolView): ToolRenderer {
-	const kind = mediaKind(view.source, view.name);
-	return (kind && useMedia.getState().current?.[kind]) ?? kindRendererFor(view);
+	return mediaRenderer(view) ?? kindRendererFor(view);
 }
 
 export function rendererFor(view: ToolView): ToolRenderer {

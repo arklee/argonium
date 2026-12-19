@@ -10,6 +10,7 @@
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Transcribe speech into the message composer when you start voice input.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to an Argonium gateway on your local network.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>

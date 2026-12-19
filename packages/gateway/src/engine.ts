@@ -75,6 +75,8 @@ import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts"
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
 import { RequestError } from "./server.ts";
+import { AiServices } from "./services/config.ts";
+import { createServiceTools, serviceTools } from "./services/tools.ts";
 import { openSettings, type SettingsStore } from "./settings.ts";
 import {
 	agentToolDescription,
@@ -171,6 +173,7 @@ export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" 
 export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
 
 export interface Engine {
+	readonly services: AiServices;
 	readonly edits: EditUndo;
 	readonly models: Awaited<ReturnType<typeof setupModels>>;
 	readonly settings: SettingsStore;
@@ -260,6 +263,7 @@ export const sessionIdOf = (conversationId: number | string) => `c${conversation
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const models = await setupModels(config.providerEnv, config.home);
 	const settings = openSettings(config);
+	const services = new AiServices(config, models);
 	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
 	models.preferred = () => {
 		const model = settings.pi.defaultModel;
@@ -772,12 +776,25 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			}),
 			hook(GenerationTask, {
 				beforeRequest: async ({ messages }, api, ctx) => {
+					const id = sessionOfConversation(api.conversationId);
+					const limited = restricted(id, api.conversationId);
+					const planning = !!index[id]?.planMode;
 					const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
 					const visible = editorFilter(api.conversationId, current);
+					const search = !limited && (await services.route("search", current));
+					const image = !limited && !planning && (await services.route("image"));
+					// Edit only the outgoing tool definitions. Replaying a conversation or changing modes restores the originals.
 					return {
 						messages: messages.map((message) => {
 							if (message.role !== "system" || !message.toolsAdded) return message;
-							return { ...message, toolsAdded: message.toolsAdded.filter(visible) };
+							const toolsAdded = message.toolsAdded.filter((tool) => {
+								if (!visible(tool)) return false;
+								if (tool.name === "web_search") return !!search;
+								if (tool.name === "url_context") return !!search && search.fetch;
+								if (tool.name === "codex_imagegen") return !!image;
+								return true;
+							});
+							return { ...message, toolsAdded };
 						}),
 					};
 				},
@@ -886,6 +903,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					}
 
 					const limited = restricted(sessionId, api.conversationId);
+					if (serviceTools.includes(call.name)) {
+						const image = call.name === "codex_imagegen";
+						if (
+							limited ||
+							(image && index[sessionId]?.planMode) ||
+							!services.configFor(image ? "image" : "search").enabled
+						) {
+							settle();
+							return { block: "This AI service is disabled or unavailable in this mode." };
+						}
+					}
 					if (call.name === JOB_INPUT) {
 						const job = jobs.get((call.arguments as { job_id: string }).job_id);
 						if (
@@ -1011,6 +1039,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		name: "coding-tools",
 		tools: [
 			createReadTool(),
+			...createServiceTools(services),
 			createWriteTool(),
 			edits.tool(cwdOf),
 			createPatchTool(cwdOf, edits),
@@ -1243,6 +1272,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const delivering = new Set<string>();
 	return {
 		edits,
+		services,
 		models,
 		settings,
 		jobs,

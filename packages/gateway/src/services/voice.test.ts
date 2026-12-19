@@ -1,0 +1,78 @@
+import { EventEmitter } from "node:events";
+import { expect, it, vi } from "vitest";
+import type { ClientConnection } from "../server.ts";
+import type { AiServices } from "./config.ts";
+import { audioHandlers } from "./voice.ts";
+
+class FakeSocket extends EventEmitter {
+	static last: FakeSocket;
+	static OPEN = 1;
+	readyState = 1;
+	bufferedAmount = 0;
+	frames: unknown[] = [];
+	constructor(readonly url: URL) {
+		super();
+		FakeSocket.last = this;
+		queueMicrotask(() => {
+			this.emit("open");
+			if (url.hostname === "api.x.ai") this.reply({ type: "transcript.created" });
+			if (url.hostname === "generativelanguage.googleapis.com") this.reply({ setupComplete: {} });
+		});
+	}
+	reply(event: object) {
+		this.emit("message", Buffer.from(JSON.stringify(event)));
+	}
+	send(data: string | Buffer) {
+		this.frames.push(typeof data === "string" ? JSON.parse(data) : data);
+	}
+	close() {
+		this.readyState = 3;
+		this.emit("close");
+	}
+	terminate() {
+		this.close();
+	}
+}
+vi.mock("ws", async (original) => ({
+	...(await original<typeof import("ws")>()),
+	get default() {
+		return FakeSocket;
+	},
+}));
+function setup(type: string) {
+	const services = { target: async () => ({ provider: { type }, headers: {}, key: "test" }) } as unknown as AiServices;
+	const rpc = audioHandlers(services);
+	const client = { onClose: vi.fn() } as unknown as ClientConnection;
+	return { rpc, client };
+}
+it.each(["google", "openai-codex", "xai"])("streams audio and waits for the final %s transcript", async (type) => {
+	const { rpc, client } = setup(type);
+	const stream = await rpc["audio.start"]!({}, client);
+	const socket = FakeSocket.last;
+	await rpc["audio.append"]!({ ...stream, data: Buffer.alloc(4800).toString("base64") }, client);
+	const result = rpc["audio.finish"]!(stream, client);
+	if (type === "google") {
+		expect(socket.frames.at(-1)).toEqual({ realtimeInput: { activityEnd: {} } });
+		socket.reply({ serverContent: { inputTranscription: { text: "hello" } } });
+	} else if (type === "xai") {
+		expect(socket.frames[0]).toEqual(Buffer.alloc(3200));
+		expect(socket.frames.at(-1)).toEqual({ type: "audio.done" });
+		socket.reply({ type: "transcript.partial", is_final: true, text: "hello" });
+		socket.reply({ type: "transcript.done", text: "" });
+	} else {
+		expect(socket.frames[0]).toMatchObject({ type: "session.update" });
+		expect(socket.frames.at(-1)).toEqual({ type: "input_audio_buffer.commit" });
+		socket.reply({ type: "conversation.item.input_audio_transcription.completed", transcript: "hello" });
+	}
+	expect(await result).toEqual({ text: "hello" });
+	expect(socket.readyState).toBe(3);
+});
+it("cancels a pending final transcript when the connection closes", async () => {
+	const { rpc, client } = setup("openai-codex");
+	const stream = await rpc["audio.start"]!({}, client);
+	await rpc["audio.append"]!({ ...stream, data: Buffer.alloc(4800).toString("base64") }, client);
+	const result = rpc["audio.finish"]!(stream, client);
+	vi.mocked(client.onClose).mock.calls[0]![0]();
+	await expect(result).rejects.toThrow();
+	expect(FakeSocket.last.readyState).toBe(3);
+});

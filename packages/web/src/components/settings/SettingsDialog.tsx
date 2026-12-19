@@ -25,6 +25,7 @@ import {
 	RotateCcw,
 	ShieldCheck,
 	SlidersHorizontal,
+	Sparkles,
 	Store,
 	Trash2,
 	Users,
@@ -34,16 +35,15 @@ import { Trans, useTranslation } from "react-i18next";
 import { ModelCombobox } from "@/components/ModelCombobox";
 import { resetAppearanceOnboarding } from "@/components/Onboarding";
 import { AgentEnvironmentRows } from "@/components/settings/AgentEnvironmentRows";
+import { AiServicesSection } from "@/components/settings/AiServicesSection";
 import { ArchivedSection } from "@/components/settings/ArchivedSection";
 import { BrowserSettingsGroup } from "@/components/settings/BrowserSettingsGroup";
 import { ColorSchemeGroup } from "@/components/settings/ColorSchemePicker";
 import { DesktopUpdatesGroup } from "@/components/settings/DesktopUpdatesGroup";
 import { DevicesSection } from "@/components/settings/DevicesSection";
-import { DictationSettingsGroup } from "@/components/settings/DictationSettingsGroup";
 import { EnabledModelsEditor, enabledModelsSummary } from "@/components/settings/EnabledModelsEditor";
 import { ExtensionsSection } from "@/components/settings/ExtensionsSection";
 import { FontPicker } from "@/components/settings/FontPicker";
-import { ImageGenSettingsGroup } from "@/components/settings/ImageGenSettingsGroup";
 import { SettingsJsonEditor } from "@/components/settings/ModelsJsonEditor";
 import { NotificationSettingsGroup } from "@/components/settings/NotificationSettingsGroup";
 import { OverlaySettingsGroup } from "@/components/settings/OverlaySettingsGroup";
@@ -54,7 +54,6 @@ import { ProvidersSection } from "@/components/settings/ProvidersSection";
 import { Choice, Group, Loading, Row, ScopeSwitch } from "@/components/settings/parts";
 import { ResourcesSection } from "@/components/settings/ResourcesSection";
 import { SearchToolsSection } from "@/components/settings/SearchToolsSection";
-import { WebSearchSettingsGroup } from "@/components/settings/WebSearchSettingsGroup";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -86,6 +85,7 @@ import { useSettings } from "@/stores/settings";
  * picks their group in the sidebar (see `groupOf`).
  */
 type FixedSectionId =
+	| "aiServices"
 	| "general"
 	| "presets"
 	| "appearance"
@@ -111,6 +111,7 @@ const FIXED_SECTIONS: {
 	{ id: "appearance", order: 20, icon: Palette, component: AppearanceSection },
 	{ id: "conversation", order: 25, icon: MessageSquareText, component: ToolSettings },
 	{ id: "accounts", order: 30, icon: KeyRound, component: ProvidersSection },
+	{ id: "aiServices", order: 35, icon: Sparkles, component: AiServicesSection, requires: "aiServices" },
 	{ id: "plugins", order: 40, icon: Store, component: PluginsSection, requires: "plugins" },
 	{ id: "presets", order: 50, icon: Blocks, component: PresetsSection, requires: "presets" },
 	{ id: "permissions", order: 60, icon: ShieldCheck, component: PermissionsSection },
@@ -190,8 +191,8 @@ export function SettingsDialog() {
 		<Dialog open={open} onOpenChange={(next) => !next && close()}>
 			<DialogContent className="settings-surface flex h-[min(700px,90vh)] gap-0 overflow-hidden rounded-2xl border-0 p-0 shadow-2xl ring-1 ring-black/[0.06] sm:max-w-[940px] dark:ring-white/[0.08]">
 				{/* The list of pages sits on a slightly different surface; no rule between it and the page. */}
-				<nav className="flex w-[220px] shrink-0 flex-col gap-px overflow-y-auto bg-foreground/[0.025] px-2.5 py-3 dark:bg-black/20">
-					<DialogTitle className="px-2.5 pt-2.5 pb-3 text-[15px] font-semibold tracking-tight">
+				<nav className="flex w-12 sm:w-[220px] shrink-0 flex-col gap-px overflow-y-auto bg-foreground/[0.025] px-1.5 sm:px-2.5 py-3 dark:bg-black/20">
+					<DialogTitle className="max-sm:sr-only px-2.5 pt-2.5 pb-3 text-[15px] font-semibold tracking-tight">
 						{t("settings.title")}
 					</DialogTitle>
 					{GROUPS.map((group) => {
@@ -203,6 +204,7 @@ export function SettingsDialog() {
 									<button
 										key={id}
 										type="button"
+										title={title}
 										onClick={() => setSection(id)}
 										aria-current={id === current?.id ? "page" : undefined}
 										className={cn(
@@ -212,7 +214,7 @@ export function SettingsDialog() {
 										)}
 									>
 										<Icon className="size-4 shrink-0 opacity-80" />
-										<span className="flex-1 truncate">{title}</span>
+										<span className="flex-1 truncate max-sm:sr-only">{title}</span>
 										{id === "plugins" && pluginUpdates > 0 && (
 											<span
 												className="size-1.5 rounded-full bg-primary"
@@ -227,7 +229,7 @@ export function SettingsDialog() {
 				</nav>
 				<div className="flex min-w-0 flex-1 flex-col">
 					<div className="min-h-0 flex-1 overflow-y-auto">
-						<div className="mx-auto max-w-[640px] px-8 pt-10 pb-12">
+						<div className="mx-auto max-w-[640px] px-4 sm:px-8 pt-10 pb-12">
 							<header className="mb-7 pr-8">
 								<h2 className="text-[22px] leading-7 font-semibold tracking-tight">{current?.title}</h2>
 								<DialogDescription className="mt-1.5 text-[13.5px] leading-5">{current?.description}</DialogDescription>
@@ -951,9 +953,6 @@ function GeneralDefaults() {
 				{global && <AgentEnvironmentRows />}
 			</Group>
 			{global && <SearchToolsSection />}
-			{global && has("webSearch") && <WebSearchSettingsGroup />}
-			{global && <DictationSettingsGroup />}
-			{global && has("imageGen") && <ImageGenSettingsGroup />}
 			{global && has("browser.modes") && <BrowserSettingsGroup />}
 			{global && has("network.proxy") && <ProxySettingsGroup />}
 			{global && has("projects.trust") && (

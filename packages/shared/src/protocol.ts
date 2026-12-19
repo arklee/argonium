@@ -104,8 +104,9 @@ export const MIN_PROTOCOL_VERSION = 5;
  * - "editor.text": extensions can read and write the composer draft (pi's ctx.ui.getEditorText /
  *   setEditorText / pasteToEditor). Clients report their draft with `sessions.reportEditorText` and apply
  *   `editor_text` events. Without it clients need not report drafts.
- * - "audio.transcribe": voice dictation (decisions D38): `audio.transcriptionStatus`, `audio.start / append /
- *   finish / cancel`. The client records; the backend streams the audio to a speech-to-text provider.
+ * - "aiServices" allows the owner to list, configure and check gateway search, voice and image sources.
+ * - "audio.transcribe" supports `audio.transcriptionStatus` and `audio.start / append / finish / cancel`.
+ *   The client records and the gateway streams or uploads audio to the selected transcription service.
  * - "audio.transcribe.services": standalone OpenAI-compatible HTTP speech-to-text services (SiliconFlow, Zhipu, Groq,
  *   custom endpoint) configured independently of LLM providers via `audio.services`, `audio.setKey`, and
  *   `ArgonSettings.transcriptionCustom`.
@@ -119,6 +120,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   (`AGENTS.md`, skills, prompt templates) across global and project scopes (`resources.*`).
  */
 export type Capability =
+	| "aiServices"
 	// Features a gateway may not have at all; their settings pages show only when advertised.
 	| "presets"
 	| "plugins"
@@ -2319,6 +2321,7 @@ export type SystemNotificationEvent = { type: "system_notification"; eventId: st
 
 /** Backend-wide events, not tied to one session. */
 export type GlobalEvent =
+	| { type: "ai_services_changed" }
 	| SystemNotificationEvent
 	| { type: "extensions_changed" }
 	| { type: "packages_changed" }
@@ -2606,23 +2609,18 @@ export interface Methods {
 	};
 	"extensions.reload": { params: Record<string, never>; result: Record<string, never> };
 	"environment.info": { params: Record<string, never>; result: EnvironmentInfo };
+	/** Lists gateway settings and candidate sources without credentials. */
+	"aiServices.list": { params: Record<string, never>; result: { services: AiServiceInfo[] } };
+	"aiServices.save": { params: AiServiceChange; result: { services: AiServiceInfo[] } };
+	/** Resolve the saved configuration without performing search, transcription or image generation. */
+	"aiServices.check": { params: { kind: AiServiceKind; model?: ModelRef }; result: Record<string, never> };
 	/**
-	 * Without `tree` (folder picker): no dotfiles unless `includeHidden` (capability
-	 * "fs.listDir.includeHidden") is true. With `tree` (capability
-	 * "fs.tree", the side panel's file tree): dotfiles are listed, except `.git`; inside a git work tree,
-	 * entries git ignores are left out, and `node_modules` always is. With `includeIgnored` (capability
-	 * "fs.tree.includeIgnored"), both remain visible and Git-ignored entries carry `ignored: true`;
-	 * `.git` stays hidden. At most 5000 entries, then `truncated`.
-	 */
-	/**
-	 * Whether dictation can run and with which credentials (capability "audio.transcribe"). `source` is the one
-	 * `audio.start` will use (after `ArgonSettings.transcriptionSource`); `sources` lists every available one, in
-	 * auto order (absent from older backends). Without any, `available` is false and the client disables its
-	 * microphone button.
+	 * Hide the microphone when `enabled` is false and disable it when `available` is false.
+	 * Older gateways may report source names instead of a separate enabled flag.
 	 */
 	"audio.transcriptionStatus": {
 		params: Record<string, never>;
-		result: { available: boolean; source?: TranscriptionSource; sources?: TranscriptionSource[] };
+		result: { available: boolean; enabled?: boolean; source?: TranscriptionSource; sources?: TranscriptionSource[] };
 	};
 	/**
 	 * Open a dictation stream. Audio is 16-bit little-endian PCM, mono, 24 kHz. A stream belongs to the connection
@@ -2650,6 +2648,14 @@ export interface Methods {
 	 * never returned to clients. Fails with `bad_request` for an unknown service.
 	 */
 	"webSearch.setKey": { params: { service: string; key: string | null }; result: Record<string, never> };
+	/**
+	 * Without `tree` (folder picker): no dotfiles unless `includeHidden` (capability
+	 * "fs.listDir.includeHidden") is true. With `tree` (capability
+	 * "fs.tree", the side panel's file tree): dotfiles are listed, except `.git`; inside a git work tree,
+	 * entries git ignores are left out, and `node_modules` always is. With `includeIgnored` (capability
+	 * "fs.tree.includeIgnored"), both remain visible and Git-ignored entries carry `ignored: true`;
+	 * `.git` stays hidden. At most 5000 entries, then `truncated`.
+	 */
 	"fs.listDir": {
 		params: {
 			path?: string;
@@ -3622,3 +3628,31 @@ export type ServerFrame =
 	/** Only for terminals this connection attached to. */
 	| { kind: "terminal_event"; event: TerminalEvent }
 	| { kind: "fatal"; error: ProtocolError };
+
+export type AiServiceKind = "search" | "voice" | "image";
+export interface AiServiceChoice {
+	custom?: { baseUrl: string; model: string };
+	modelRef?: ModelRef;
+	id: string;
+	name: string;
+	type: "current" | "model" | "provider" | "service" | "custom";
+	ready: boolean;
+	fetch?: boolean;
+	keySource?: "stored" | "env";
+	fixedModel?: string;
+}
+export interface AiServiceConfig {
+	enabled: boolean;
+	source: string;
+	model?: string;
+	baseUrl?: string;
+}
+export interface AiServiceInfo extends AiServiceConfig {
+	kind: AiServiceKind;
+	choices: AiServiceChoice[];
+}
+export interface AiServiceChange extends AiServiceConfig {
+	kind: AiServiceKind;
+	/** Only standalone services. Omit to keep, null to remove. */
+	key?: string | null;
+}

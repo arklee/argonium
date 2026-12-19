@@ -8,7 +8,7 @@
 
 import { sep } from "node:path";
 import type { MethodName } from "@argonium/shared";
-import type { User } from "./devices.ts";
+import { OWNER_ID, type User } from "./devices.ts";
 
 /** Nothing here changes anything that matters to someone else. */
 const READ = new Set<string>([
@@ -98,6 +98,7 @@ export function accessTo(
 		deviceUser(deviceId: string): string | undefined;
 	},
 ): Access {
+	if (method.startsWith("aiServices.") && user?.id !== OWNER_ID) return { allow: false, reason: "admin" };
 	if (isAdmin(user) || READ.has(method)) return { allow: true };
 	const inFolder = (folder: string | undefined): Access =>
 		folder !== undefined && canWorkIn(user, folder)

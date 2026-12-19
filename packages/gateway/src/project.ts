@@ -478,6 +478,9 @@ export function projectSession(
 	if (subagents?.length) state.subagents = subagents;
 
 	state.items = items;
+	for (const tool of Object.values(tools)) {
+		if (["web_search", "url_context", "codex_imagegen"].includes(tool.name)) tool.source = "builtin";
+	}
 	state.tools = tools;
 	state.status = live.run === undefined ? "idle" : "running";
 	const failure = state.status === "idle" ? live.runFailure : undefined;
@@ -595,7 +598,15 @@ function assistantBlocks(content: unknown): AssistantBlock[] {
 			const name = String(raw.name ?? "");
 			const args = raw.arguments ?? {};
 			const display = toolDisplay(name, args);
-			blocks.push({ type: "toolCall", toolCallId: String(raw.id), name, args, ...(display ? { display } : {}) });
+			const media = ["web_search", "url_context", "codex_imagegen"].includes(name);
+			blocks.push({
+				type: "toolCall",
+				toolCallId: String(raw.id),
+				name,
+				args,
+				...(media && { source: "builtin" }),
+				...(display ? { display } : {}),
+			});
 		}
 	}
 	return blocks;

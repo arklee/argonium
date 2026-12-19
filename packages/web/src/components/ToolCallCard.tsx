@@ -19,7 +19,7 @@ import type { CallRef } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { rendererFor, type ToolRenderer, type ToolView } from "@/tools";
-import { kindRendererFor, mediaKind, useMediaRenderer, viewFor } from "@/tools/registry";
+import { kindRendererFor, mediaKind, mediaRenderer, viewFor } from "@/tools/registry";
 
 export interface ToolCallProps {
 	call: CallRef;
@@ -187,7 +187,7 @@ function HeaderTarget({
 
 export function ToolCallCard(props: ToolCallProps) {
 	const view = viewFor(props.call, props.tool);
-	const media = useMediaRenderer(view);
+	const media = mediaRenderer(view);
 	const card = (renderer: ToolRenderer) => <ToolCard {...props} view={view} renderer={renderer} />;
 	if (!media) return card(rendererFor(view));
 	return (
