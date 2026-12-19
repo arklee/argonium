@@ -554,7 +554,7 @@ function DefaultModel() {
 			placeholder={t("settings.general.notSet")}
 			onChange={(defaultModel) => void updatePi({ defaultModel })}
 			manageProviders={false}
-			className="h-8 max-w-64 rounded-lg border border-border/80 bg-background px-2.5 text-[13px] shadow-2xs hover:bg-accent/60 data-[state=open]:bg-accent/60 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]"
+			className="max-w-64 rounded-lg text-[13.5px] hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]"
 		/>
 	);
 }

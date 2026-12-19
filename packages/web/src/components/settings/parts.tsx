@@ -7,19 +7,17 @@ import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 
-/** A titled run of settings: rows separated by hairlines inside a subtle card container. */
+/** A titled run of settings: rows separated by hairlines, with no box around them. */
 export function Group({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
 	return (
-		<section className="mb-7 last:mb-0">
+		<section className="mb-8 last:mb-0">
 			{(title || actions) && (
-				<div className="mb-2 flex min-h-6 items-center justify-between gap-3 px-0.5">
-					<h3 className="text-[12.5px] font-medium text-muted-foreground">{title}</h3>
+				<div className="flex min-h-7 items-center justify-between gap-3 border-b border-foreground/[0.08] pb-2">
+					<h3 className="text-[13px] font-medium text-muted-foreground">{title}</h3>
 					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
 				</div>
 			)}
-			<div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card px-4 shadow-2xs empty:hidden dark:bg-white/[0.02]">
-				{children}
-			</div>
+			<div className="divide-y divide-foreground/[0.06] empty:hidden">{children}</div>
 		</section>
 	);
 }
@@ -38,9 +36,9 @@ export function Row({ label, description, children }: { label: string; descripti
 	);
 }
 
-/** A crisp control trigger that aligns visually with inputs and buttons in settings cards. */
+/** A select that reads as its value and a chevron until it is pointed at: no box competing with the row's text. */
 export const QUIET_SELECT =
-	"h-8 gap-1.5 rounded-lg border border-border/80 bg-background px-2.5 text-[13px] text-foreground shadow-2xs transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:bg-white/[0.08]";
+	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13.5px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
 
 /** A compact select for a setting row. */
 export function Choice<T extends string>({

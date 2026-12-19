@@ -138,15 +138,15 @@ export function ColorSchemeGroup() {
 	const darkSchemes = useMemo(() => allSchemes.filter((s) => s.polarity === "dark"), [allSchemes]);
 
 	return (
-		<section className="mb-7 last:mb-0">
-			<div className="mb-2 flex min-h-6 items-center justify-between gap-3 px-0.5">
-				<h3 className="text-[12.5px] font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
+		<section className="mb-8 last:mb-0">
+			<div className="flex min-h-7 items-center justify-between gap-3 border-b border-foreground/[0.08] pb-2">
+				<h3 className="text-[13px] font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
 				<Button variant="ghost" size="xs" onClick={() => setImportOpen(true)}>
 					<Plus />
 					{t("settings.general.importScheme")}
 				</Button>
 			</div>
-			<div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card px-4 shadow-2xs dark:bg-white/[0.02]">
+			<div className="divide-y divide-foreground/[0.06]">
 				{themePreference !== "dark" && (
 					<PolarityGrid
 						polarity="light"
