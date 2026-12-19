@@ -34,7 +34,7 @@ import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ModelCombobox } from "@/components/ModelCombobox";
-import { resetAppearanceOnboarding } from "@/components/Onboarding";
+import { showSetupGuide } from "@/components/Onboarding";
 import { AgentEnvironmentRows } from "@/components/settings/AgentEnvironmentRows";
 import { AiServicesSection } from "@/components/settings/AiServicesSection";
 import { ArchivedSection } from "@/components/settings/ArchivedSection";
@@ -1243,24 +1243,27 @@ function LegacyPermissionsSection() {
 function AboutSection() {
 	const { t } = useTranslation();
 	const environment = useApp((s) => s.environment);
-	const updateOnboarding = useApp((s) => s.updateOnboarding);
+	const canSetup = useApp(
+		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("onboarding"),
+	);
 	return (
 		<>
-			<Group title={t("settings.about.onboarding")}>
-				<Row label={t("settings.about.rerunOnboarding")} description={t("settings.about.rerunOnboardingDescription")}>
-					<Button
-						variant="outline"
-						size="sm"
-						onClick={() => {
-							resetAppearanceOnboarding();
-							void updateOnboarding({ reset: true });
-							useSettings.getState().close();
-						}}
-					>
-						{t("settings.about.rerunOnboardingAction")}
-					</Button>
-				</Row>
-			</Group>
+			{canSetup && (
+				<Group title={t("settings.about.onboarding")}>
+					<Row label={t("settings.about.rerunOnboarding")} description={t("settings.about.rerunOnboardingDescription")}>
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => {
+								showSetupGuide();
+								useSettings.getState().close();
+							}}
+						>
+							{t("settings.about.rerunOnboardingAction")}
+						</Button>
+					</Row>
+				</Group>
+			)}
 			<DesktopUpdatesGroup />
 			{environment && (
 				<Group title={t("settings.about.backend")}>

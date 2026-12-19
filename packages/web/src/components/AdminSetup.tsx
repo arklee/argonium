@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Mark } from "@/components/conversation/Mark";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { getLanguagePreference, type LanguagePreference, setLanguagePreference } from "@/i18n";
 import { getClient } from "@/stores/app";
 import { useMe, useUsers } from "@/stores/users";
 
@@ -25,8 +27,21 @@ export function AdminSetup() {
 	};
 	return (
 		<Dialog open>
-			<DialogContent showCloseButton={false} className="sm:max-w-md">
-				<DialogHeader>
+			<DialogContent data-setup="" showCloseButton={false} className="sm:max-w-md">
+				<DialogHeader className="text-left">
+					<div className="mb-3 flex items-center justify-between">
+						<Mark className="size-9 text-primary" />
+						<select
+							className="rounded-md border bg-background px-2 py-1 text-xs"
+							aria-label={t("settings.general.language")}
+							value={getLanguagePreference()}
+							onChange={(e) => void setLanguagePreference(e.target.value as LanguagePreference)}
+						>
+							<option value="system">{t("settings.general.systemLanguage")}</option>
+							<option value="zh-CN">简体中文</option>
+							<option value="en">English</option>
+						</select>
+					</div>
 					<DialogTitle>{t("adminSetup.title")}</DialogTitle>
 					<DialogDescription>{t("adminSetup.description")}</DialogDescription>
 				</DialogHeader>
@@ -37,7 +52,12 @@ export function AdminSetup() {
 						if (value.trim()) void save();
 					}}
 				>
+					<label htmlFor="setup-name" className="block text-sm font-medium">
+						{t("adminSetup.name")}
+					</label>
 					<Input
+						id="setup-name"
+						className="mt-1.5"
 						autoFocus
 						value={value}
 						maxLength={40}

@@ -1985,9 +1985,9 @@ export interface PresetInfo {
 
 /** First-run onboarding progress stored on the backend (backend-owned steps only; appearance is per client). */
 export interface OnboardingState {
-	/** Onboarding content version the user last completed or dismissed; 0 = never. */
+	/** Setup schema version, independent of the application version. */
 	version: number;
-	/** Step ids completed or skipped at the current version, e.g. "models", "presets", "permissions", "extensions", "project". */
+	/** Legacy progress retained for clients that use a sequential guide. */
 	completedSteps: string[];
 	/** True once the user finished or dismissed onboarding at `version`. */
 	done: boolean;
@@ -2354,6 +2354,7 @@ export type GlobalEvent =
 	| { type: "shared_changed" }
 	| { type: "session_unloaded"; sessionId: string }
 	| { type: "projects_changed" }
+	| { type: "onboarding_changed" }
 	/** An mcp.json or the MCP defaults changed (re-read with mcp.config.get / settings.get). */
 	| { type: "mcp_config_changed" }
 	/** Plugins were enabled/disabled, or the Bun runtime's preparation progressed (see plugins.enable). */

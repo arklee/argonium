@@ -21,6 +21,7 @@ import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
 import type { Engine } from "./engine.ts";
+import { ONBOARDING_VERSION, onboardingState } from "./onboarding.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { liveHandlers } from "./services/live.ts";
 import { audioHandlers } from "./services/voice.ts";
@@ -60,20 +61,25 @@ export const CAPABILITIES: string[] = [
 	"sessions.contextBreakdown",
 ];
 
-const ONBOARDING_VERSION = 1;
-
 interface Prefs {
 	projects: Record<string, ProjectPrefs>;
 	onboarding: OnboardingState;
 }
 
 /** Small gateway-wide preferences that are not conversation state: a JSON file next to the database. */
-function openPrefs(config: GatewayConfig) {
+function openPrefs(config: GatewayConfig, newOwner: boolean) {
 	const file = join(config.home, "prefs.json");
-	const prefs: Prefs = existsSync(file)
-		? (JSON.parse(readFileSync(file, "utf8")) as Prefs)
-		: { projects: {}, onboarding: { version: ONBOARDING_VERSION, completedSteps: [], done: true } };
-	return { prefs, save: () => writeFileSync(file, JSON.stringify(prefs, null, "\t"), { mode: 0o600 }) };
+	const existing = existsSync(file);
+	const stored: Partial<Prefs> = existing ? JSON.parse(readFileSync(file, "utf8")) : {};
+	const prefs: Prefs = {
+		...stored,
+		projects: stored.projects ?? {},
+		onboarding: onboardingState(stored.onboarding, !existing && newOwner),
+	};
+	const save = () => writeFileSync(file, JSON.stringify(prefs, null, "\t"), { mode: 0o600 });
+	// Remember an unfinished first run even if the owner sets a name and then closes the app.
+	if (!existing && newOwner) save();
+	return { prefs, save };
 }
 
 export function createHandler(options: {
@@ -142,7 +148,7 @@ export function createHandler(options: {
 		}
 		return {};
 	};
-	const { prefs, save } = openPrefs(config);
+	const { prefs, save } = openPrefs(config, !!devices.users.get(OWNER_ID)?.unnamed);
 	const empty = {} as Record<string, never>;
 	const ruleContext = (id?: string) => {
 		const record = id === undefined ? undefined : engine.sessions()[id];
@@ -483,6 +489,7 @@ export function createHandler(options: {
 				prefs.onboarding.completedSteps = [...new Set([...prefs.onboarding.completedSteps, ...completeSteps])];
 			if (done !== undefined) prefs.onboarding.done = done;
 			save();
+			broadcast({ type: "onboarding_changed" });
 			return { state: prefs.onboarding };
 		},
 		// Every project is trusted: the gateway loads nothing from a project but its instruction files.

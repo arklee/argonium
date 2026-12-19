@@ -8,6 +8,7 @@ import { Mark } from "@/components/conversation/Mark";
 import { SessionContent } from "@/components/conversation/SessionContent";
 import { ToolDisplayMenu } from "@/components/conversation/ToolDisplayMenu";
 import { ShareButton } from "@/components/MemberWorkspace";
+import { ModelSetupHint } from "@/components/Onboarding";
 import { PendingInteractions } from "@/components/PendingInteractions";
 import { ProjectPicker } from "@/components/ProjectPicker";
 import { ProjectTrustBanner, ProjectTrustIndicator } from "@/components/ProjectTrust";
@@ -137,6 +138,7 @@ function Frame({ session }: { session: SessionState }) {
 								) : null}
 								<Mark className="size-11 text-primary" />
 								<h1 className="text-[clamp(22px,4cqi,30px)] font-semibold tracking-tight">{t("chat.welcome")}</h1>
+								<ModelSetupHint />
 							</div>
 						) : (
 							<SessionContent

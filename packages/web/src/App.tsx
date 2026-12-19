@@ -172,7 +172,7 @@ function Shell() {
 			<KeyboardShortcuts />
 			<AdminSetup />
 			{/* One question at a time: the tour waits until the administrator has a name. */}
-			{!needsSetup && <Onboarding />}
+			{!needsSetup && connection?.status === "connected" && <Onboarding key={connection.instanceId} />}
 			<SettingsDialog />
 			<GuiDialogHost />
 			<OverlayHost />

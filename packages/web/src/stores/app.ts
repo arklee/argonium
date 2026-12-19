@@ -553,6 +553,7 @@ export const useApp = create<AppState>((set, get) => ({
 					void get().refreshModels();
 					refreshActiveModelScope();
 				}
+				if (event.type === "onboarding_changed") void get().refreshOnboarding();
 				if (event.type === "projects_changed") void get().refreshProjects();
 				if (event.type === "users_changed") void useUsers.getState().refresh(c);
 				if (event.type === "session_requested" && get().activeSessionId === event.fromSessionId)
@@ -618,7 +619,7 @@ export const useApp = create<AppState>((set, get) => ({
 					if (lastInstanceId !== undefined && connection.instanceId !== lastInstanceId)
 						useSidePanel.getState().forgetViews();
 					lastInstanceId = connection.instanceId;
-					set({ environment: connection.environment, gatewayUrl: config.url });
+					set({ onboarding: undefined, environment: connection.environment, gatewayUrl: config.url });
 					if (typeof document !== "undefined")
 						notifications = notificationService(c, connection, get, () =>
 							toast.error(t("systemNotifications.unavailable")),
@@ -684,6 +685,8 @@ export const useApp = create<AppState>((set, get) => ({
 		mirror = undefined;
 		set({
 			memberView: false,
+			onboarding: undefined,
+			models: [],
 			connection: undefined,
 			openingSession: false,
 			environment: undefined,
@@ -840,10 +843,11 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 	async refreshModels() {
-		if (!client) return;
+		const c = client;
+		if (!c) return;
 		try {
-			const { models } = await client.request("models.list", {});
-			set({ models });
+			const { models } = await c.request("models.list", {});
+			if (client === c) set({ models });
 		} catch (error) {
 			toast.error(t("notifications.loadModels", { error: errorMessage(error) }));
 		}
