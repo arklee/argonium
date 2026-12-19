@@ -1,0 +1,92 @@
+// Run with bun --no-env-file, or bundle this probe with esbuild and run it with the archive's Bun.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { WebSocketAgentClient } from "@argonium/shared";
+
+const root = resolve(process.argv[2] ?? ".");
+const offline = process.argv.includes("--offline");
+const windows = process.platform === "win32";
+const dir = mkdtempSync(join(tmpdir(), "argonium package "));
+const cwd = join(dir, "project");
+mkdirSync(cwd);
+writeFileSync(join(cwd, "needle-test.txt"), "text-to-find");
+const token = randomUUID();
+const child = spawn(
+	windows ? "cmd.exe" : join(root, "bin/argonium"),
+	windows ? ["/d", "/c", "bin\\argonium.cmd"] : [],
+	{
+		cwd: root,
+		env: {
+			PATH: offline && !windows ? "/bin:/usr/bin" : process.env.PATH,
+			HOME: dir,
+			SystemRoot: process.env.SystemRoot,
+			TEMP: process.env.TEMP,
+			TMP: process.env.TMP,
+			USERPROFILE: windows ? dir : undefined,
+			ARGONIUM_HOME: join(dir, "home"),
+			ARGONIUM_CWD: cwd,
+			ARGONIUM_TOKEN: token,
+			ARGONIUM_PORT: "0",
+			ARGONIUM_DESKTOP_STDIN: "1",
+			ARGONIUM_EXTERNAL_AGENTS: "off",
+			ARGONIUM_FAUX: "1",
+		},
+	},
+);
+const closed = once(child, "exit");
+let client: WebSocketAgentClient | undefined;
+try {
+	const port = await new Promise<string>((ok, fail) => {
+		const timer = setTimeout(() => fail(new Error("Gateway startup timed out")), 20000);
+		child.once("error", fail);
+		child.once("exit", () => {
+			clearTimeout(timer);
+			fail(new Error("Gateway exited before ready"));
+		});
+		let log = "";
+		child.stderr.on("data", (data) => {
+			log += String(data);
+			const match = /gateway listening on ws:\/\/127\.0\.0\.1:(\d+)\s/.exec(log);
+			if (match) {
+				clearTimeout(timer);
+				ok(match[1]!);
+			}
+		});
+	});
+	const host = `127.0.0.1:${port}`;
+	assert.match(await (await fetch(`http://${host}/`)).text(), /id="root"/);
+	client = new WebSocketAgentClient({ url: `ws://${host}`, token, clientName: "package-test" });
+	const { state } = await client.request("sessions.create", { cwd });
+	assert(client.hasCapability("terminal"));
+	if (offline) {
+		const { status } = await client.request("tools.status", {});
+		assert.deepEqual(
+			status.tools.map((t) => t.state),
+			["ready", "ready"],
+		);
+		assert(status.tools.every((t) => t.path && realpathSync(dirname(t.path)) === realpathSync(join(root, "tools"))));
+		const search = await client.request("fs.search", { root: cwd, query: "text-to-find" });
+		assert.equal(search.matches.length, 1);
+		const completion = await client.request("sessions.completeFile", {
+			sessionId: state.sessionId,
+			textBeforeCursor: "@needle",
+		});
+		assert(completion?.items.some((item) => item.value.includes("needle-test.txt")));
+	}
+	console.log("PASS", process.platform, offline ? "offline gateway, Web, PTY, rg, fd" : "Bun gateway, Web, PTY");
+} finally {
+	client?.close();
+	child.stdin.end();
+	const timer = setTimeout(() => child.kill(), 6000);
+	try {
+		await closed;
+	} finally {
+		clearTimeout(timer);
+		rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+	}
+}

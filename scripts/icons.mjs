@@ -1,4 +1,4 @@
-// Run with node scripts/icons.mjs after editing packages/web/public/favicon.svg.
+// Run with bun scripts/icons.mjs after editing packages/web/public/favicon.svg.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";

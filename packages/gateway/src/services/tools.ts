@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { defineTool } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
-import { z } from "zod";
+import * as z from "zod";
 import type { ModelChoice } from "../models.ts";
 import { RequestError } from "../server.ts";
 import { type AiServices, chatgpt, type Target } from "./config.ts";

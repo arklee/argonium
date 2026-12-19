@@ -1,0 +1,86 @@
+{
+	"darwin-arm64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-darwin-aarch64/-/bun-darwin-aarch64-1.4.5.tgz",
+			"integrity": "sha512-4MIFXHmctH2EhAxLXm2/qxNtv17dFtLJylvaOCsrgq6KSqHTs6eW5YSrJjRbJxYUJaR901fsN8JfZOa+CsWpWQ=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-aarch64-apple-darwin.tar.gz",
+			"integrity": "sha256-mLsuYecne6DqctKuJZJJf9jSlAk0oWsSJEjTAqZjfjs="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.4.2/fd-v10.4.2-aarch64-apple-darwin.tar.gz",
+			"integrity": "sha256-Yj3Ar8gbkuTUYGs4DXvJGRa6e5eBQmPlVNUJI6OeSAo="
+		}
+	},
+	"darwin-x64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-darwin-x64/-/bun-darwin-x64-1.4.5.tgz",
+			"integrity": "sha512-qkLPMGHZM9NI6CeHTWwVezzmlo6cC4Ta7yUAjYIWXS366qQcOlcp75t2uZyiuVRBMPS0h9qE0tCcvCHGaFqjJg=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-x86_64-apple-darwin.tar.gz",
+			"integrity": "sha256-RBKMcz0SfdvaRh4BIlpotfmZfP52NSQqeX9kXKZ0pxo="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.3.0/fd-v10.3.0-x86_64-apple-darwin.tar.gz",
+			"integrity": "sha256-UNMPE/49WRSxTE//Wry9TQzatLhVlwppVvTwBsFxF6M="
+		}
+	},
+	"linux-x64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-linux-x64-baseline/-/bun-linux-x64-baseline-1.4.5.tgz",
+			"integrity": "sha512-s8yMwYcFnnrA178gji0gZbkE2WVDej/Ti1x770oPfihxyRxSMNhGhiAQNXV53aDeraZxksdvKV/RAdQBCd0qPA=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-x86_64-unknown-linux-musl.tar.gz",
+			"integrity": "sha256-JTrQ/V/vDWTLpWxw3M2swZFtTtcK0FfMUl/NsMO70qc="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.4.2/fd-v10.4.2-x86_64-unknown-linux-musl.tar.gz",
+			"integrity": "sha256-4yV9SOKaa+llGH29JM6a9WTg/mez5zyb3NGA9OwRvd4="
+		}
+	},
+	"linux-arm64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-linux-aarch64/-/bun-linux-aarch64-1.4.5.tgz",
+			"integrity": "sha512-4BXmsSKnjOrlGWqZV4x/oWa7AVoR+B6lCXddMzOAXBIm3t50eslg9wb66gmtW1AamEQ1l1CDvmmruysEhqOWMg=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-aarch64-unknown-linux-gnu.tar.gz",
+			"integrity": "sha256-FfjML6sS2ISRxU1J84WJkiqdanNTwpsKCFZye834B1Q="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.4.2/fd-v10.4.2-aarch64-unknown-linux-musl.tar.gz",
+			"integrity": "sha256-8y02V0c/unTiYAuryNsLk0INURaSI7foFDsu1V2P2eg="
+		}
+	},
+	"win32-x64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-windows-x64/-/bun-windows-x64-1.4.5.tgz",
+			"integrity": "sha512-FNvply651vcE/GHgNWz6mZvhmkwBuu8Hw54oNzA+CQog+HW+542rXQmZqNHRkFxazD9L3xi+iTtvO3engAgJfw=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-x86_64-pc-windows-gnu.zip",
+			"integrity": "sha256-LaU2KEmoLIR5I1JM+YPxNM77ByclAb/zZHtNA13ShSg="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.4.2/fd-v10.4.2-x86_64-pc-windows-gnu.zip",
+			"integrity": "sha256-EuXog8aXu9QQrg6FN3wrHeLkUVjNPeHG6P2G7S9BA84="
+		}
+	},
+	"win32-arm64": {
+		"bun": {
+			"url": "https://registry.npmjs.org/@oven/bun-windows-aarch64/-/bun-windows-aarch64-1.4.5.tgz",
+			"integrity": "sha512-MiPFZnBNDnBXgr1oONc5pizC4fOLjnIOfNkYdFEnWzLmoFTg86naZIG3SvS7d/GglpQSAnCKMAzSjI/TAckiRw=="
+		},
+		"rg": {
+			"url": "https://github.com/BurntSushi/ripgrep/releases/download/15.0.0/ripgrep-15.0.0-x86_64-pc-windows-gnu.zip",
+			"integrity": "sha256-LaU2KEmoLIR5I1JM+YPxNM77ByclAb/zZHtNA13ShSg="
+		},
+		"fd": {
+			"url": "https://github.com/sharkdp/fd/releases/download/v10.4.2/fd-v10.4.2-x86_64-pc-windows-gnu.zip",
+			"integrity": "sha256-EuXog8aXu9QQrg6FN3wrHeLkUVjNPeHG6P2G7S9BA84="
+		}
+	}
+}

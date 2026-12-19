@@ -66,19 +66,34 @@ function writeSettings(settings) {
 
 /** @type {import("node:child_process").ChildProcess | undefined} */
 let ownGateway;
+// One owner transition at a time, including the gap between stopping and restarting for sharing.
+let gatewayQueue = Promise.resolve();
+function withGateway(operation) {
+	const next = gatewayQueue.then(operation);
+	gatewayQueue = next.catch(() => {});
+	return next;
+}
 
 async function localGatewayUp() {
 	try {
-		const response = await fetch(`http://127.0.0.1:${PORT}/healthz`, { signal: AbortSignal.timeout(1500) });
-		return response.ok;
+		const response = await fetch(`http://127.0.0.1:${PORT}/healthz`, {
+			signal: AbortSignal.timeout(1500),
+			redirect: "error",
+		});
+		return response.ok && (await response.json())?.ok === true;
 	} catch {
 		return false;
 	}
 }
 
 /** Make sure a gateway answers on this computer; start one (it stops with the app) when none does. */
-async function ensureLocalGateway() {
+function ensureLocalGateway() {
+	return withGateway(() => startLocalGateway(readSettings().shareOnNetwork === true));
+}
+
+async function startLocalGateway(share) {
 	if (await localGatewayUp()) return;
+	if (ownGateway) throw new Error("The managed gateway is not responding.");
 	const env = {
 		...process.env,
 		ARGONIUM_HOME: GATEWAY_HOME,
@@ -86,43 +101,47 @@ async function ensureLocalGateway() {
 		// The same web client this window shows, for a browser on another device.
 		ARGONIUM_WEB_ROOT: WEB_ROOT,
 		// Reachable from other devices only when asked for; pairing is still needed to use it.
-		...(readSettings().shareOnNetwork ? { ARGONIUM_HOST: "0.0.0.0" } : {}),
+		ARGONIUM_HOST: share ? "0.0.0.0" : "127.0.0.1",
+		ARGONIUM_DESKTOP_STDIN: "1",
 	};
-	ownGateway = PACKAGED
-		? // Electron's own Node runs the bundle, so nothing else has to be installed.
-			spawn(process.execPath, [BUNDLED_GATEWAY, "serve"], {
-				cwd: homedir(),
-				env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-				stdio: ["ignore", "inherit", "inherit"],
-			})
-		: spawn(process.env.ARGONIUM_NODE ?? "node", ["--import", "tsx", GATEWAY_CLI, "serve"], {
-				cwd: dirname(GATEWAY_CLI),
-				env: { ...env, ELECTRON_RUN_AS_NODE: undefined },
-				stdio: ["ignore", "inherit", "inherit"],
-			});
+	const child = spawn("bun", ["--no-env-file", "--no-install", PACKAGED ? BUNDLED_GATEWAY : GATEWAY_CLI, "serve"], {
+		cwd: PACKAGED ? homedir() : dirname(GATEWAY_CLI),
+		env,
+		stdio: ["pipe", "ignore", "ignore"],
+	});
+	ownGateway = child;
 	let failure;
-	ownGateway.once("error", (error) => {
+	child.once("error", (error) => {
 		failure = error;
+		if (!child.pid && ownGateway === child) ownGateway = undefined;
 	});
-	ownGateway.once("exit", (code) => {
+	child.once("exit", (code) => {
 		failure ??= new Error(`The gateway exited with code ${code}.`);
-		ownGateway = undefined;
+		if (ownGateway === child) ownGateway = undefined;
 	});
-	for (let attempt = 0; attempt < 100; attempt++) {
+	const deadline = Date.now() + 20_000;
+	while (Date.now() < deadline) {
 		if (failure) throw failure;
-		if (await localGatewayUp()) return;
+		if ((await localGatewayUp()) && ownGateway === child) return;
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
+	await stopOwnGateway();
 	throw new Error("The gateway did not start in time.");
 }
 
 /** Stop the gateway this app started and wait until it has let go of the port. */
 async function stopOwnGateway() {
 	const child = ownGateway;
-	if (!child) return;
-	await new Promise((resolve) => {
-		child.once("exit", resolve);
-		child.kill("SIGTERM");
+	if (!child || child.exitCode !== null || child.signalCode !== null) return;
+	await new Promise((resolve, reject) => {
+		const force = setTimeout(() => child.kill("SIGKILL"), 3000);
+		const timeout = setTimeout(() => reject(new Error("The gateway did not stop.")), 6000);
+		child.once("exit", () => {
+			clearTimeout(force);
+			clearTimeout(timeout);
+			resolve();
+		});
+		child.stdin.end();
 	});
 }
 
@@ -135,19 +154,15 @@ function networkAddresses() {
 }
 
 async function setShareOnNetwork(share) {
-	if (!ownGateway && (await localGatewayUp())) {
+	const managed = await withGateway(() => restartForSharing(share)).finally(buildMenu);
+	if (!managed) {
 		await dialog.showMessageBox({
 			type: "info",
 			message: "The gateway was not started by this app",
 			detail: `Start it with ARGONIUM_HOST=${share ? "0.0.0.0" : "127.0.0.1"} to change who can reach it.`,
 		});
-		buildMenu();
 		return;
 	}
-	writeSettings({ ...readSettings(), shareOnNetwork: share });
-	await stopOwnGateway();
-	await ensureLocalGateway();
-	buildMenu();
 	if (share)
 		await dialog.showMessageBox({
 			message: "Other devices can now connect",
@@ -159,7 +174,23 @@ async function setShareOnNetwork(share) {
 		});
 }
 
-const localToken = () => readFileSync(join(GATEWAY_HOME, "token"), "utf8").trim();
+async function restartForSharing(share) {
+	if (!ownGateway && (await localGatewayUp())) return false;
+	await stopOwnGateway();
+	try {
+		await startLocalGateway(share);
+		if (!ownGateway) throw new Error("Gateway port is occupied by another process.");
+		writeSettings({ ...readSettings(), shareOnNetwork: share });
+	} catch (error) {
+		await stopOwnGateway();
+		await startLocalGateway(false).catch(() => {});
+		writeSettings({ ...readSettings(), shareOnNetwork: false });
+		throw error;
+	}
+	return true;
+}
+
+const localToken = () => (process.env.ARGONIUM_TOKEN || readFileSync(join(GATEWAY_HOME, "token"), "utf8")).trim();
 
 // ---- window -----------------------------------------------------------------------------------------------------
 
@@ -269,7 +300,7 @@ async function connectHere() {
 	await ensureLocalGateway();
 	writeSettings({ ...readSettings(), mode: "local" });
 	// The fragment never leaves this process; the page moves it into its storage and clears it.
-	await window?.loadURL(`argonium://app/#token=${localToken()}&backend=${LOCAL_URL}`);
+	await window?.loadURL(`argonium://app/#token=${encodeURIComponent(localToken())}&backend=${LOCAL_URL}`);
 }
 
 async function connectElsewhere() {
@@ -355,7 +386,7 @@ function showError(error) {
 
 async function start() {
 	if (!existsSync(join(WEB_ROOT, "index.html"))) {
-		showError(`The web client is not built (${WEB_ROOT}). Run "npm run build" first.`);
+		showError(`The web client is not built (${WEB_ROOT}). Run "bun run build" first.`);
 		app.quit();
 		return;
 	}
@@ -513,4 +544,4 @@ app.on("window-all-closed", () => {
 	if (ownGateway && (HEADLESS || readSettings().keepRunning)) return;
 	app.quit();
 });
-app.on("quit", () => ownGateway?.kill("SIGTERM"));
+app.on("quit", () => ownGateway?.stdin.end());

@@ -26,9 +26,8 @@ const groups = {
 		`${tauri}/target/{debug,release}/bundle`,
 	],
 	cache: [
-		"packages/desktop-tauri/dist/node-v*.{zip,tar.gz}",
-		"packages/desktop-windows/dist/pty-win-*",
 		"packages/gateway/dist/mxc-sdk-*.tgz",
+		"packages/gateway/dist/runtime-cache",
 		`${tauri}/target/{debug,release}/{build,deps,.fingerprint,incremental,examples}`,
 	],
 };

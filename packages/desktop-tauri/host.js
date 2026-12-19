@@ -89,6 +89,14 @@ window.addEventListener("argon-gateway", ({ detail }) => {
 	location.reload();
 });
 if (boot.smoke) {
+	// The separate AppKit and WinForms shells own these effects. Check the actual WebView after startup.
+	function hasNativeBackdrop() {
+		if (document.querySelector('[data-material], link[href$="/native.css"]')) return true;
+		return [...document.querySelectorAll("body, .window-sidebar, .window-workspace")].some((element) => {
+			const style = getComputedStyle(element);
+			return [style.backdropFilter, style.webkitBackdropFilter].some((filter) => filter && filter !== "none");
+		});
+	}
 	// Invalid input checks the native permission gate without opening a dialog or touching a file.
 	const denied = await invoke("files", { action: "probe" }).catch((error) => error === "Local gateway required");
 	let connected = false;
@@ -108,6 +116,7 @@ if (boot.smoke) {
 					chrome: document.documentElement.dataset.windowChrome,
 					denied,
 					rendered: !!document.querySelector("#root > *"),
+					nativeBackdrop: hasNativeBackdrop(),
 					local: !!isLocal(),
 					crypto: !!crypto.subtle && typeof crypto.randomUUID === "function",
 					origin: location.origin,

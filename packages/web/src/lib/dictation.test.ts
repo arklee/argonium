@@ -13,6 +13,7 @@ function deferred<T>() {
 }
 
 function setupAudioEnv() {
+	const worklet = deferred<void>();
 	const trackStop = vi.fn();
 	const contextClose = vi.fn(async () => undefined);
 	const contextResume = vi.fn(async () => undefined);
@@ -32,7 +33,11 @@ function setupAudioEnv() {
 		"AudioContext",
 		class {
 			state = "suspended";
-			audioWorklet = { addModule: vi.fn(async () => undefined) };
+			audioWorklet = {
+				addModule: vi.fn(async () => {
+					worklet.resolve();
+				}),
+			};
 			resume = contextResume;
 			close = contextClose;
 			createMediaStreamSource = vi.fn(() => ({
@@ -63,7 +68,7 @@ function setupAudioEnv() {
 		port.onmessage?.({ data: { pcm, peak: 0.5 } } as MessageEvent<{ pcm: Int16Array; peak: number }>);
 	};
 
-	return { grantMic, emitPcm, trackStop, contextClose, contextResume };
+	return { worklet: worklet.promise, grantMic, emitPcm, trackStop, contextClose, contextResume };
 }
 
 afterEach(() => {
@@ -84,14 +89,13 @@ describe("startDictation", () => {
 
 		const pending = startDictation(client, { onError });
 		startDeferred.reject(new Error("no credentials"));
-		await Promise.resolve();
-		env.grantMic();
-
 		await expect(pending).rejects.toThrow("no credentials");
+		env.grantMic();
+		await Promise.resolve();
 		expect(onError).not.toHaveBeenCalled();
 		expect(env.trackStop).toHaveBeenCalledOnce();
-		expect(env.contextClose).toHaveBeenCalledOnce();
-		expect(env.contextResume).toHaveBeenCalledOnce();
+		expect(env.contextClose).not.toHaveBeenCalled();
+		expect(env.contextResume).not.toHaveBeenCalled();
 	});
 
 	it("drops queued chunks on cancel without sending audio.append and sends audio.cancel", async () => {
@@ -114,8 +118,11 @@ describe("startDictation", () => {
 		env.emitPcm(2400);
 		dictation.cancel();
 
-		// Now audio.start resolves: queued audio must not be appended, and audio.cancel must be sent.
-		startDeferred.resolve({ streamId: "stream-1" });
+		// Release the pending slot before the handshake responds.
+		const { streamId } = calls[0]!.params as { streamId: string };
+		expect(streamId).toBeTruthy();
+		expect(calls[1]).toEqual({ method: "audio.cancel", params: { streamId } });
+		startDeferred.resolve({ streamId });
 		await Promise.resolve();
 		await Promise.resolve();
 
@@ -225,13 +232,37 @@ describe("dictation bound to the initiating composer", () => {
 		const mic = recording();
 		const pending = mic.start();
 		mic.grantMic();
-		await Promise.resolve();
+		await mic.worklet;
 		mic.target.abort();
 		expect(mic.trackStop).toHaveBeenCalledOnce();
 		expect(mic.contextClose).toHaveBeenCalledOnce();
 		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 		expect(mic.contextResume).not.toHaveBeenCalled();
 		expect(mic.calls()).toEqual(["audio.start", "audio.cancel"]);
+	});
+
+	it("never queues buffered audio and finish for a replacement connection before UI cleanup", async () => {
+		const mic = recording();
+		mic.grantMic();
+		const active = await mic.start();
+		mic.emitPcm(128);
+		mic.socket.connection = { status: "connected" };
+		mic.emitPcm();
+		mic.transcript.resolve({ text: "discard" });
+		await expect(active.finish()).resolves.toBe("");
+		expect(mic.calls()).toEqual(["audio.start"]);
+		expect(mic.trackStop).toHaveBeenCalledOnce();
+	});
+
+	it("cancels a stream when the finish request fails", async () => {
+		const mic = recording();
+		mic.grantMic();
+		const active = await mic.start();
+		const result = active.finish();
+		await mic.finishing;
+		mic.transcript.reject(new Error("timeout"));
+		await expect(result).rejects.toThrow("timeout");
+		expect(mic.calls()).toEqual(["audio.start", "audio.finish", "audio.cancel"]);
 	});
 
 	it("drops queued audio on disconnect without queuing cancellation for another socket", async () => {

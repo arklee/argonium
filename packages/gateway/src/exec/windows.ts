@@ -109,8 +109,7 @@ export function windowsSandbox(): Sandbox {
 	const exe = fileURLToPath(
 		new URL(import.meta.url.endsWith(".ts") ? "../../dist/wxc-exec.exe" : "./wxc-exec.exe", import.meta.url),
 	);
-	if (!existsSync(exe))
-		throw new Error("Missing MXC executor. For source builds run node scripts/windows-sandbox.mjs.");
+	if (!existsSync(exe)) throw new Error("Missing MXC executor. For source builds run bun scripts/windows-sandbox.mjs.");
 	if (createHash("sha256").update(readFileSync(exe)).digest("hex") !== hashes[process.arch])
 		throw new Error("MXC executor checksum or architecture mismatch.");
 	const options = { windowsHide: true, timeout: 8000, encoding: "utf8" as const };

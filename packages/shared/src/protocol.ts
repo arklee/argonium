@@ -1372,11 +1372,7 @@ export interface PackageOperation {
 	reloadError?: string;
 }
 
-/**
- * What installs npm packages (npm sources, and the dependencies of Git sources) on the backend, in order of
- * preference: pi's `npmCommand` setting, npm on PATH, an installed Bun, Argon's managed Bun (shared with
- * community plugins), or none yet — then the first npm install downloads the managed Bun.
- */
+/** Installer reported by the connected gateway, including older remote hosts. */
 export interface PackageManagerInfo {
 	kind: "configured" | "npm" | "bun-system" | "bun-managed" | "bun-download";
 	/** Command or path, for display. Absent for "bun-download". */
@@ -2646,8 +2642,9 @@ export interface Methods {
 	 * Open a dictation stream. Audio is 16-bit little-endian PCM, mono, 24 kHz. A stream belongs to the connection
 	 * that opened it and is cancelled when that connection closes. `language` is an optional ISO-639-1 hint.
 	 * Fails with `bad_request` when no credentials are available.
+	 * A client-supplied UUID allows cancellation before the handshake completes.
 	 */
-	"audio.start": { params: { language?: string }; result: { streamId: string } };
+	"audio.start": { params: { language?: string; streamId?: string }; result: { streamId: string } };
 	/** Append audio to an open stream: `data` is base64 PCM in the format above, any length. */
 	"audio.append": { params: { streamId: string; data: string }; result: Record<string, never> };
 	/** Finish the stream and wait for the transcript (empty when nothing was said). The stream is closed after. */

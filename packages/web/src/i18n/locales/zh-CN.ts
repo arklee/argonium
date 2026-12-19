@@ -481,8 +481,7 @@ export const zhCN = {
 			host_key_changed:
 				"{{alias}} 返回的主机指纹与 ~/.ssh/known_hosts 记录不一致！可能是服务器重装，也可能存在中间人攻击。请与管理员核实并在终端更新 ~/.ssh/known_hosts 后再重试。",
 			network: "暂时连不上 {{alias}}，Argonium 会继续重试。",
-			runtime_missing:
-				"{{alias}} 上还没有安装 Argonium。开发阶段可以用 `npm run remote:dev-deploy -- {{alias}}` 部署。",
+			runtime_missing: "请先在 {{alias}} 上安装 Argonium 网关。离线包已包含 Bun。",
 			unreachable: "{{alias}} 上的 Argonium 服务持有锁但没有响应。Argonium 不会再起第二份，请到主机上检查该服务。",
 			unreachableLocal:
 				"这台电脑上的 Argonium 常驻服务持有数据目录的锁，但没有响应。Argonium 不会再起第二个后端；请结束该服务或等它恢复后重试。",
@@ -2519,8 +2518,7 @@ export const zhCN = {
 			update: "更新",
 			uninstall: "卸载",
 			detach: "移除",
-			requirements:
-				"安装到当前连接的后端。npm 包使用后端的 npm，没有 npm 时改用 Bun（首次使用时自动下载，下载源同“社区提供方”中的设置）；Git 来源还需要 git。包可能执行安装脚本和扩展代码。需所有对话空闲。",
+			requirements: "包会安装到当前连接的网关。Git 来源还需要 git。包可能执行安装脚本和扩展代码。需所有对话空闲。",
 			toolReady: "已找到 {{name}}",
 			toolMissing: "未找到 {{name}}",
 			install_running: "正在安装",

@@ -1,4 +1,4 @@
-// Only the standalone executor and its license are needed. No extra node-pty, native FFI or postinstall code.
+// Only the standalone executor and its license are needed. No native FFI or postinstall code.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

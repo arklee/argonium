@@ -3,13 +3,13 @@
 	"version": "0.1.0",
 	"private": true,
 	"type": "module",
-	"description": "Argon frontend (React). Runs in a browser now, inside the Electron renderer later. Talks to the backend only through AgentClient.",
+	"description": "Shared Web client for browsers and the desktop WebView.",
 	"scripts": {
-		"dev": "vite",
-		"build": "tsc -p tsconfig.json && vite build",
-		"preview": "vite preview",
-		"typecheck": "tsc -p tsconfig.json",
-		"test": "vitest run"
+		"dev": "bun --bun vite",
+		"build": "bun --bun tsc -p tsconfig.json && bun --bun vite build",
+		"preview": "bun --bun vite preview",
+		"typecheck": "bun --bun tsc -p tsconfig.json",
+		"test": "bun --no-env-file --bun vitest run"
 	},
 	"dependencies": {
 		"@argonium/gui-plugins": "*",

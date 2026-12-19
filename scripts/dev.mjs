@@ -46,7 +46,7 @@ try {
 		gateway = fork("src/main.ts", {
 			cwd: join(root, "packages/gateway"),
 			env: { ...process.env, ...env },
-			execArgv: ["--watch", "--watch-preserve-output", "--import", "tsx"],
+			execArgv: ["--no-env-file", "--no-install", "--watch", "--no-clear-screen"],
 		});
 		gateway.once("error", (error) => {
 			console.error(error);

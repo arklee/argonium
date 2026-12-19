@@ -1,4 +1,4 @@
-/** Run with node --import tsx packages/gateway/scripts/probe-review.ts. Only reads its own tiny text fixture. */
+/** Run with bun --no-env-file packages/gateway/scripts/probe-review.ts. Only reads its own tiny text fixture. */
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

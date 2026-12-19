@@ -1,4 +1,4 @@
-/** Run with node --import tsx packages/gateway/scripts/measure-stream.ts. No model, network, shell or database. */
+/** Run with bun --no-env-file packages/gateway/scripts/measure-stream.ts. No model, network, shell or database. */
 import { strictEqual } from "node:assert";
 import { applySessionEvent } from "@argonium/shared";
 import { canonical, eventsBetween } from "../src/diff.ts";

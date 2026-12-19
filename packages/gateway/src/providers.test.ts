@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setupModels } from "./models.ts";
 
 const homes: string[] = [];
@@ -313,4 +313,34 @@ describe("model selection by instance", () => {
 			server.close();
 		}
 	});
+});
+
+it("orders concurrent provider writes, including deletion during key storage", async () => {
+	const dir = home();
+	const setup = await setupModels({}, dir);
+	const [first, second] = await Promise.all([setup.add("openai", { name: "A" }), setup.add("openai", { name: "A" })]);
+	await Promise.all([setup.update(first, { apiKey: "temp" }), setup.remove(first)]);
+	expect(kept(dir).providers[first]).toBeUndefined();
+	const restarted = await setupModels({}, dir);
+	expect((await restarted.providers()).map((p) => [p.id, p.name])).toEqual([[second, "A 2"]]);
+});
+
+it("ignores a stale catalog refresh after disabling the provider", async () => {
+	const setup = await setupModels({}, home());
+	const id = await setup.add("openai", { apiKey: "example" });
+	const before = await setup.models.getAvailable();
+	expect(setup.list().some((m) => m.provider === id)).toBe(true);
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	vi.spyOn(setup.models, "getAvailable").mockImplementationOnce(async () => {
+		await gate;
+		return before;
+	});
+	const old = setup.refresh();
+	await setup.setEnabled(id, false);
+	release();
+	await old;
+	expect(setup.list().some((m) => m.provider === id)).toBe(false);
 });

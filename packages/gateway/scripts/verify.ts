@@ -3,7 +3,7 @@
  * multi-client sync, idempotent prompts, approvals (first answer wins), replay by `sinceSeq`,
  * and three `kill -9` cases: parked on an approval, mid tool run, mid model stream.
  *
- *   npm run verify
+ *   bun run verify
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -31,7 +31,9 @@ const TOKEN = randomUUID();
 
 let gateway: ChildProcess | undefined;
 async function startGateway(extraEnv: Record<string, string> = {}) {
-	const child = spawn(process.execPath, ["--import", "tsx", join(here, "../src/main.ts")], {
+	const bundle = process.env.ARGONIUM_VERIFY_BUNDLE;
+	const args = bundle ? [bundle, "serve"] : [join(here, "../src/main.ts")];
+	const child = spawn(process.execPath, ["--no-install", "--no-env-file", ...args], {
 		cwd: join(here, ".."),
 		env: {
 			// Keep real providers, relay settings and user-level gateway configuration out of the test.
@@ -129,8 +131,7 @@ class Mirror {
 	prompt(text: string, clientMessageId: string) {
 		return this.client.request("sessions.prompt", { sessionId: this.state.sessionId, clientMessageId, text });
 	}
-	respond(decision: "allow" | "deny") {
-		const interaction = this.state.pendingInteractions[0]!;
+	respond(decision: "allow" | "deny", interaction = this.state.pendingInteractions[0]!) {
 		return this.client.request("interactions.respond", {
 			sessionId: this.state.sessionId,
 			interactionId: interaction.id,
@@ -187,7 +188,7 @@ async function verifyExternal() {
 	const program = join(bin, "codex-acp");
 	writeFileSync(
 		program,
-		`#!/usr/bin/env node
+		`#!/usr/bin/env bun
 const fs=require("node:fs");
 const send=message=>console.log(JSON.stringify({jsonrpc:"2.0",...message}));
 const sessionId="child-123";
@@ -501,7 +502,8 @@ async function main() {
 		JSON.stringify((interaction as { args?: unknown }).args),
 	);
 	const first = await b.respond("allow");
-	const second = await a.respond("deny").catch(() => ({ accepted: false }));
+	// Reuse the original ID even if the second client has already received the removal event.
+	const second = await a.respond("deny", interaction).catch(() => ({ accepted: false }));
 	await a.until("tool answer", () => a.tool(0)?.status === "done" && a.idle());
 	check("只接受第一次审批回答", first.accepted && !second.accepted);
 	check(

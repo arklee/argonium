@@ -142,16 +142,20 @@ interface ProvidersFile {
 }
 const FAUX = "faux";
 
-/** Stored sign-ins (API keys entered in a client, OAuth tokens): one JSON file only the gateway's user can read. */
-function fileCredentials(file: string | undefined): CredentialStore {
-	let all: Record<string, Credential> = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+function writeQueue() {
 	let chain: Promise<unknown> = Promise.resolve();
-	// One writer at a time: a token refresh and a sign-in for the same provider must not interleave.
-	const serial = <T>(task: () => Promise<T>): Promise<T> => {
-		const run = chain.then(task, task);
+	return <T>(task: () => Promise<T>): Promise<T> => {
+		const run = chain.then(task);
 		chain = run.catch(() => undefined);
 		return run;
 	};
+}
+
+/** Stored sign-ins (API keys entered in a client, OAuth tokens): one JSON file only the gateway's user can read. */
+function fileCredentials(file: string | undefined): CredentialStore {
+	let all: Record<string, Credential> = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+	// Independent from provider writes, which may await a credential change.
+	const serial = writeQueue();
 	const persist = () => {
 		if (file) writeFileSync(file, JSON.stringify(all, null, "\t"), { mode: 0o600 });
 	};
@@ -519,6 +523,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			contextWindow,
 			reasoning,
 		}));
+	// Resolve names and previous settings only after earlier credential and configuration writes finish.
+	const write = writeQueue();
 	const setup: ModelSetup = {
 		get revision() {
 			return revision;
@@ -617,39 +623,47 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			const order = Object.keys(state.providers);
 			return listed.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 		},
-		async add(type, change) {
-			const from = builtin.get(type);
-			if (!from && !GENERIC[type]) throw new Error(`No such provider type: ${type}`);
-			const id = newId(type);
-			const blank: StoredProvider = { type, name: "", enabled: true, createdAt: Date.now() };
-			const name = change.name?.trim() || from?.name || GENERIC[type]!.name;
-			try {
-				state.providers[id] = await changed(id, blank, { ...change, name });
-			} catch (error) {
+		add(type, change) {
+			return write(async () => {
+				const from = builtin.get(type);
+				if (!from && !GENERIC[type]) throw new Error(`No such provider type: ${type}`);
+				const id = newId(type);
+				const blank: StoredProvider = { type, name: "", enabled: true, createdAt: Date.now() };
+				const name = change.name?.trim() || from?.name || GENERIC[type]!.name;
+				try {
+					state.providers[id] = await changed(id, blank, { ...change, name });
+				} catch (error) {
+					await credentials.delete(id);
+					throw error;
+				}
+				persist();
+				await refresh();
+				return id;
+			});
+		},
+		update(id, change) {
+			return write(async () => {
+				state.providers[id] = await changed(id, known(id), change);
+				persist();
+				await refresh();
+			});
+		},
+		setEnabled(id, enabled) {
+			return write(async () => {
+				state.providers[id] = { ...known(id), enabled };
+				persist();
+				await refresh();
+			});
+		},
+		remove(id) {
+			return write(async () => {
+				known(id);
+				delete state.providers[id];
+				state.retired.push(id);
+				persist();
 				await credentials.delete(id);
-				throw error;
-			}
-			persist();
-			await refresh();
-			return id;
-		},
-		async update(id, change) {
-			state.providers[id] = await changed(id, known(id), change);
-			persist();
-			await refresh();
-		},
-		async setEnabled(id, enabled) {
-			state.providers[id] = { ...known(id), enabled };
-			persist();
-			await refresh();
-		},
-		async remove(id) {
-			known(id);
-			delete state.providers[id];
-			state.retired.push(id);
-			persist();
-			await credentials.delete(id);
-			await refresh();
+				await refresh();
+			});
 		},
 		async discover(baseUrl, apiKey, providerId, api, headers) {
 			const url = address(baseUrl, true);

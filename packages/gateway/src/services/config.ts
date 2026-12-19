@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AiServiceChoice, AiServiceConfig, AiServiceInfo, AiServiceKind, ProviderInfo } from "@argonium/shared";
-import { z } from "zod";
+import * as z from "zod";
 import type { GatewayConfig } from "../config.ts";
 import type { ModelChoice, ModelSetup } from "../models.ts";
 import { RequestError } from "../server.ts";
