@@ -70,7 +70,7 @@ VMPal 两台 ARM64 虚拟机都使用独立 Bun 1.4.5 和打包的 Gateway，无
 - Ubuntu 26.04.1 还验证了 stty 尺寸、Ctrl+C、跨块中文和 64 KiB 输出。
 - Windows 11 24H2 的 ConPTY 会发出 PowerShell 窗口标题。Bun 的 stripVTControlCharacters 会留下标题文本，现已在模型输出中单独过滤，保留原始日志。两台 VM 复测均得到干净的 pty-42。Windows 未启用 PSEC，verify-windows 验证了降级为审批和只读拒绝，未覆盖 MXC 实际隔离。
 
-当前仅供内部测试，旧版数据库迁移不作为切换条件。待验证的项目包括跨平台原生应用打包、签名、长时间运行和 Magpie。
+当前仅供内部测试，旧版数据库迁移不作为切换条件。待验证的项目包括跨平台原生应用打包、签名、长时间运行和 [Magpie 社区插件](gateway.md#magpie-社区插件)的真实供应商账号。
 
 ## 评审后的处理
 

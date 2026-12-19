@@ -1892,7 +1892,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			jobs.dispose();
 			// A script cut off here is not ended: it goes on from its journal when the gateway is back.
 			await scriptVm.close();
-			await harness.close(context);
+			try {
+				await harness.close(context);
+			} finally {
+				await models.magpie?.close();
+			}
 		},
 	};
 }

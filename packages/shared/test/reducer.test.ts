@@ -76,16 +76,15 @@ describe("applySessionEvent", () => {
 		expect(run([{ ...update, waitingNamespaces: ["late"] }], done)).toBe(done);
 	});
 
-	it("sets and clears the model pool immutably", () => {
+	it("changes the model immutably", () => {
 		const initial = run([]);
 		Object.freeze(initial);
-		const pooled = run([{ type: "model_changed", model: { provider: "p@a", id: "m" }, pool: "p" }], initial);
-		Object.freeze(pooled);
-		const concrete = run([{ type: "model_changed", model: { provider: "p@b", id: "m" } }], pooled);
-		expect(initial.modelPool).toBeUndefined();
-		expect(pooled.modelPool).toBe("p");
-		expect(pooled.model?.provider).toBe("p@a");
-		expect(concrete.modelPool).toBeUndefined();
+		const switched = run([{ type: "model_changed", model: { provider: "p@a", id: "m" } }], initial);
+		Object.freeze(switched);
+		expect(initial.model).toBeUndefined();
+		expect(switched.model).toEqual({ provider: "p@a", id: "m" });
+		const cleared = run([{ type: "model_changed" }], switched);
+		expect(cleared.model).toBeUndefined();
 	});
 	it("adds, replaces and removes extension clients immutably", () => {
 		const namespace = "__proto__";

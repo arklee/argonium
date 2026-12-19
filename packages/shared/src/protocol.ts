@@ -78,15 +78,11 @@ export const MIN_PROTOCOL_VERSION = 5;
  * - "models.maxThinking": persists the `max` thinking level for models, defaults and subagent overrides.
  *   Older backends may advertise `max` in a session even though they cannot remember that choice.
  * - "models.catalogRefresh": `models.refreshCatalog` (fetch the built-in model catalogs now, like `pi update --models`).
- * - "providers.account": plugin provider account usage/quota reads (`providers.accountUsage`) and
- *   daily check-ins (`providers.checkin`), plus `ProviderInfo.accountFeatures`.
- * - "providers.autoCheckin": backend-managed daily auto check-in (`ArgonSettings.autoCheckin` and
- *   `ProviderInfo.lastCheckin`).
- * - "providers.accountPool": account pools (decisions D31): `ProviderInfo.pool`, `accounts.setPool`,
- *   `ModelRef.pool` in `sessions.setModel`, `SessionState.modelPool`.
- * - "providers.multiAccount": several accounts per provider (decisions D30): `accounts.add / rename /
- *   remove`, `ProviderInfo.baseProvider / accountLabel / multiAccount`. Each extra account is a provider of
- *   its own whose models are `<account provider id>/<model id>`.
+ * - "providers.account": plugin account usage/quota reads (`providers.accountUsage`) and daily check-ins
+ *   (`providers.checkin`), plus `ProviderInfo.accountFeatures`. Check-ins are manual only.
+ * - "providers.multiAccount": plugin accounts can be added (`accounts.add`) and renamed or removed
+ *   (`accounts.rename / remove`, `ProviderInfo.baseProvider / accountLabel / multiAccount`). Each account is
+ *   its own provider instance whose models are `<account provider id>/<model id>`. There is no account pool.
  * - "sessions.tree": visual session tree inspection, navigation (`sessions.getTree`,
  *   `sessions.navigateTree`), entry bookmarking (`sessions.setEntryLabel`), and cloning from a
  *   specific leaf (`sessions.clone { leafId }`).
@@ -182,9 +178,7 @@ export type Capability =
 	| "providers.builtinModels"
 	| "providers.instances"
 	| "providers.account"
-	| "providers.autoCheckin"
 	| "providers.multiAccount"
-	| "providers.accountPool"
 	| "sessions.continue"
 	| "sessions.undoEdits"
 	| "sessions.sendPending"
@@ -311,11 +305,6 @@ export interface SandboxSupport {
 export interface ModelRef {
 	provider: string;
 	id: string;
-	/**
-	 * `provider` is a base provider whose account pool picks the account (`providers.accountPool`,
-	 * decisions D31). Only `sessions.setModel` accepts it; backends without the capability ignore it.
-	 */
-	pool?: true;
 }
 
 export interface ModelInfo extends ModelRef {
@@ -1057,30 +1046,19 @@ export interface ProviderInfo {
 	modelCount: number;
 	/** Optional account hooks a community plugin provider exposes (`auth.usage`, `auth.checkin`). */
 	accountFeatures?: { usage: boolean; checkin: boolean };
-	/** Most recent check-in recorded by the backend (manual or automatic). */
+	/** Most recent manual check-in recorded for the account. */
 	lastCheckin?: ProviderCheckinRecord;
+	/** Icon image URL (https or data URL) of a plugin provider. */
+	icon?: string;
 	/**
-	 * Set on an extra account: the provider whose models and sign-in methods it shares
-	 * (`providers.multiAccount`). Absent on the provider itself, which is its default account.
+	 * Set on an extra plugin account: the provider it was added under (`providers.multiAccount`).
+	 * Each account is an independent provider instance; this only links the account to its sign-in source.
 	 */
 	baseProvider?: string;
 	/** The account's name: set with `accounts.rename`, else what the sign-in reports (email, account id). */
 	accountLabel?: string;
-	/** On a base provider: `accounts.add` can add another account to it. */
+	/** On a plugin provider: `accounts.add` can add another account instance under it. */
 	multiAccount?: boolean;
-	/** On a base provider with an account pool configured (`providers.accountPool`). */
-	pool?: AccountPool;
-}
-
-/** How a base provider's account pool picks an account for a session (decisions D31). */
-export type AccountPoolStrategy = "quota" | "rotate";
-
-export interface AccountPool {
-	enabled: boolean;
-	/** "quota": most quota left first, needs plugin usage reads. "rotate": least recently picked first. */
-	strategy: AccountPoolStrategy;
-	/** Account provider ids (the base's own id included) left out of the pool. */
-	exclude: string[];
 }
 
 /** One quota/allowance window reported by a plugin provider's `auth.usage` hook. */
@@ -1134,7 +1112,8 @@ export interface ProviderAccountUsage {
 	windows: ProviderUsageWindow[];
 }
 
-export type ProviderCheckinOutcome = "claimed" | "done" | "ineligible" | "inactive" | "captcha" | "failed";
+export type ProviderCheckinOutcome =
+	"claimed" | "done" | "ineligible" | "inactive" | "captcha" | "action_required" | "failed";
 
 export interface ProviderCheckinResult {
 	outcome: ProviderCheckinOutcome;
@@ -1180,38 +1159,9 @@ export interface AuthFlow {
 	startedAt: number;
 }
 
-/** Bun runtime the plugin host needs, on the backend machine. */
-export interface PluginRuntimeStatus {
-	state: "missing" | "preparing" | "ready" | "failed";
-	/** While preparing: bytes received and total (total absent when unknown). */
-	received?: number;
-	total?: number;
-	/** When failed: the error (includes the failed URL). */
-	error?: string;
-}
-export type BunSource = "system" | "managed";
-export interface SystemBunInfo {
-	path: string;
-	version: string;
-	compatible: boolean;
-}
 export interface PluginsStatus {
-	/** Installed backend Bun or magpie's managed download. */
-	bunSource: BunSource;
-	/** First Bun found in PATH, $BUN_INSTALL/bin or ~/.bun/bin. */
-	systemBun?: SystemBunInfo;
-	/** Minimum compatible installed Bun version. */
-	minSystemBunVersion: string;
-	/** MAGPIE_PI_BUN overrides the source and mirror. */
-	bunPathEnv?: string;
 	enabled: boolean;
-	/** Bun download source: "github" | "npmmirror" | "npmmirror-cdn" | an HTTPS base URL. */
-	bunMirror: string;
-	/** Set when ARGON_BUN_MIRROR overrides the stored mirror. */
-	bunMirrorEnv?: string;
-	/** Version of the managed download. */
 	bunVersion: string;
-	runtime: PluginRuntimeStatus;
 }
 
 /** Search tools pi's grep / find (and Argon's @file completion and sandbox) run on the backend machine. */
@@ -1776,8 +1726,6 @@ export interface ArgonSettings {
 	browser?: BrowserSettings;
 	/** Built-in web search settings (`web-search` extension). */
 	webSearch?: WebSearchSettings;
-	/** Automatically run daily check-in for signed-in plugin providers that support it. Default false. */
-	autoCheckin?: boolean;
 	/**
 	 * Credentials voice dictation uses (capability "audio.transcribe", decisions D38). `auto` (the default) takes
 	 * the first available of chatgpt, openai, xai, gemini (or standalone services when configured). A chosen source
@@ -2106,8 +2054,6 @@ export interface SessionState {
 	/** Outcome of the most recent settled run, cleared when a new run starts. */
 	lastRunOutcome?: SessionRunOutcome;
 	model?: ModelRef;
-	/** Base provider whose account pool picked `model`'s account (`providers.accountPool`). */
-	modelPool?: string;
 	thinkingLevel: ThinkingLevel;
 	availableThinkingLevels: ThinkingLevel[];
 	permissionMode: PermissionMode;
@@ -2293,7 +2239,7 @@ export type SessionEvent =
 	| { type: "retry_started"; attempt: number; maxAttempts: number; errorMessage: string }
 	| { type: "retry_ended" }
 	| { type: "name_changed"; name?: string }
-	| { type: "model_changed"; model?: ModelRef /** Set when an account pool picked the account. */; pool?: string }
+	| { type: "model_changed"; model?: ModelRef }
 	| {
 			type: "thinking_level_changed";
 			level: ThinkingLevel;
@@ -2383,7 +2329,7 @@ export type GlobalEvent =
 	| { type: "onboarding_changed" }
 	/** An mcp.json or the MCP defaults changed (re-read with mcp.config.get / settings.get). */
 	| { type: "mcp_config_changed" }
-	/** Plugins were enabled/disabled, or the Bun runtime's preparation progressed (see plugins.enable). */
+	/** Plugins were enabled or disabled. */
 	| { type: "plugins_status"; status: PluginsStatus }
 	/** rg / fd availability or download progress changed (see tools.install / tools.upload). */
 	| { type: "tools_status"; status: SearchToolsStatus }
@@ -3311,8 +3257,6 @@ export interface Methods {
 	 * no longer resolves. A base provider is refused (bad_request): use `auth.logout`.
 	 */
 	"accounts.remove": { params: { providerId: string }; result: Record<string, never> };
-	/** Configure `baseProvider`'s account pool (`providers.accountPool`); `null` removes it. */
-	"accounts.setPool": { params: { baseProvider: string; pool: AccountPool | null }; result: Record<string, never> };
 	/**
 	 * auth.json as text, for the raw editor (`text` is "" when the file does not exist).
 	 * `version` identifies the content (pass it back to `auth.config.set`).
@@ -3388,16 +3332,12 @@ export interface Methods {
 		params: Record<string, never>;
 		result: { plugins: PluginInfo[]; status: PluginsStatus; errors: string[]; available: boolean };
 	};
-	/**
-	 * Enable plugins and prepare Bun in the background (downloaded on first enable); progress arrives as
-	 * `plugins_status` events. Also retries a failed preparation, optionally with another mirror.
-	 * `confirmed` must be true: plugins run with the backend user's privileges.
-	 */
+	/** `confirmed` must be true: plugins run with the backend user's privileges. */
 	"plugins.enable": {
-		params: { bunMirror?: string; bunSource?: BunSource; confirmed: boolean };
+		params: { confirmed: boolean };
 		result: { status: PluginsStatus };
 	};
-	/** Stop the plugin host and unregister its providers. A running Bun download finishes and stays cached. */
+	/** Stop the plugin host and unregister its providers. */
 	"plugins.disable": { params: Record<string, never>; result: { status: PluginsStatus } };
 	"plugins.search": {
 		params: { query: string };

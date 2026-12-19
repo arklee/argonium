@@ -247,7 +247,15 @@ export function createGatewayServer(options: {
 									...options.capabilities.filter((c) =>
 										c === "skydive.offer"
 											? role === "owner" && client?.loopback
-											: role === "owner" || !["aiServices", "onboarding", "subagents.customize"].includes(c),
+											: role === "owner" ||
+												![
+													"aiServices",
+													"onboarding",
+													"subagents.customize",
+													"plugins",
+													"providers.account",
+													"providers.multiAccount",
+												].includes(c),
 									),
 									"collaboration.roles",
 									...(role === "owner" ? ["collaboration.owner"] : []),
@@ -330,7 +338,7 @@ export function createGatewayServer(options: {
 		broadcastGlobalEvent(event) {
 			for (const [transport, client] of clients) {
 				if (!isAdmin(devices.users.get(client.userId))) continue;
-				if (event.type === "auth_flow" && client.userId !== OWNER_ID) continue;
+				if ((event.type === "auth_flow" || event.type === "plugins_status") && client.userId !== OWNER_ID) continue;
 				sendFrame(transport, { kind: "global_event", event });
 			}
 		},

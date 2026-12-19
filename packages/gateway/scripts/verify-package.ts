@@ -74,6 +74,19 @@ try {
 	client = new WebSocketAgentClient({ url: `ws://${host}`, token, clientName: "package-test" });
 	const { state } = await client.request("sessions.create", { cwd });
 	assert(client.hasCapability("terminal"));
+	assert.equal(client.hasCapability("plugins"), !aot);
+	if (!aot) {
+		// No network or Bun on PATH required in offline archives. Exercise the packaged host, not a source file.
+		const plugins = join(dir, "home/magpie");
+		const target = join(plugins, "fixture.mjs");
+		mkdirSync(plugins, { recursive: true });
+		writeFileSync(target, `export default async () => ({ auth: { provider: "probe", methods: [] } });`);
+		writeFileSync(join(plugins, "config.json"), JSON.stringify({ plugins: [{ target, spec: "probe" }] }));
+		await client.request("plugins.enable", { confirmed: true });
+		assert.deepEqual((await client.request("plugins.list", {})).errors, []);
+		assert((await client.request("providers.list", {})).providers.some((p) => p.id === "magpie-probe"));
+		await client.request("plugins.disable", {});
+	}
 	if (offline) {
 		const { status } = await client.request("tools.status", {});
 		assert.deepEqual(

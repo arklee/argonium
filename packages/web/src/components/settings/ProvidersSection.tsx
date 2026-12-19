@@ -47,7 +47,7 @@ const headersOf = (text: string) =>
 	);
 export function ProvidersSection() {
 	const { t } = useTranslation();
-	const providers = useSettings((s) => s.providers);
+	const providers = useSettings((s) => s.providers)?.filter((p) => p.origin !== "plugin");
 	const refresh = useSettings((s) => s.refreshProviders);
 	const flows = useSettings((s) => s.flows);
 	const login = useSettings((s) => s.login);
@@ -56,8 +56,9 @@ export function ProvidersSection() {
 	const admin = useIsAdmin();
 	const [query, setQuery] = useState("");
 	const [adding, setAdding] = useState<ProviderTypeInfo | true>();
+	const q = query.trim().toLowerCase();
 	const results = (providers ?? []).filter((p) =>
-		[p.name, p.id, p.typeName, p.config?.baseUrl].some((v) => v?.toLowerCase().includes(query.trim().toLowerCase())),
+		[p.name, p.id, p.typeName, p.config?.baseUrl].some((v) => v?.toLowerCase().includes(q)),
 	);
 	const [editing, setEditing] = useState<{ provider: ProviderInfo; connection: boolean }>();
 	const [removing, setRemoving] = useState<ProviderInfo>();

@@ -11,6 +11,11 @@ function parseVersion(version: string) {
 	return { core: [match[1]!, match[2]!, match[3]!].map(BigInt), pre };
 }
 
+export function isPinnedPluginSpec(spec: string): boolean {
+	const { name, version } = splitPluginSpec(spec);
+	return /^(?:@[^@/\s]+\/)?[^@/\s]+$/.test(name) && !!parseVersion(version);
+}
+
 /** Compare exact npm versions, including prereleases; unknown versions never offer an update. */
 export function isNewerPluginVersion(candidate: string, installed: string): boolean {
 	const next = parseVersion(candidate);

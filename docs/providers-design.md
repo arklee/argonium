@@ -2,7 +2,7 @@
 
 > **历史设计**。实例方案已落地，文中的示例结构、凭据位置和删除接口有出入。现状见[提供方和模型](gateway.md#提供方和模型)，验证范围见[核验记录](sources.md#核验记录)。
 
-状态：已实现。旧的账号界面只留下插件页还在用的部分；多账号、账号池的协议定义尚未删除（见文末）。
+状态：已实现。「内置供应商」和「Magpie 插件」分开管理，各账号都是独立实例。账号池、自动签到等旧版 Argon 概念已从协议和界面删除。
 
 ## 1. 问题
 
@@ -156,4 +156,4 @@ interface ProviderInstance {
 
 - 删除确认列出受影响的设置，并统计仍引用该实例的非空主会话。历史消息保留。
 - 没有密钥的通用提供方（本地服务）视为可用；密钥写成环境变量引用而该变量不存在时视为不可用。
-- 旧的账号页已不再显示。`AccountsSection.tsx` 里剩下的部分（提供方行、多账号、账号池对话框）仍被社区插件页引用，协议里的 `accounts.*`、`providers.save`、账号池定义也因此保留；等扩展功能重新设计时一并处理。
+- 旧的 `AccountsSection.tsx` 已删除。Magpie 插件账号由 [PluginAccounts.tsx](../packages/web/src/components/settings/PluginAccounts.tsx) 在「Magpie 插件 → 账号」中呈现：每个账号都是一个提供方实例，`accounts.add / rename / remove` 只服务于插件账号；旧版的账号池、自动签到字段和方法已删除。

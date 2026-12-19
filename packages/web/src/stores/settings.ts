@@ -5,12 +5,10 @@ import { t } from "@/i18n";
  */
 
 import type {
-	AccountPool,
 	ArgonProjectSettings,
 	ArgonSettings,
 	AuthFlow,
 	AuthType,
-	BunSource,
 	GlobalEvent,
 	PiSettings,
 	PluginDetail,
@@ -33,7 +31,7 @@ import type {
 import { toast } from "sonner";
 import { create } from "zustand";
 import { readFileAsBase64 } from "@/components/Images";
-import { splitPluginSpec } from "@/lib/plugin-update";
+import { isPinnedPluginSpec, pluginSearchState, splitPluginSpec } from "@/lib/plugin-update";
 import { getClient, useApp } from "@/stores/app";
 
 const PLUGIN_CHANGE_TIMEOUT_MS = 10 * 60_000;
@@ -90,7 +88,7 @@ interface SettingsState {
 	setScope(scope: "global" | "project"): void;
 	updateProject(set: Partial<ProjectPiSettings>, unset?: (keyof ProjectPiSettings)[]): Promise<void>;
 	section: SettingsSection;
-	/** The tab the magpie plugins section shows; undefined picks one from what is installed. */
+	/** Until a tab is chosen, show accounts if plugins are installed and the catalog otherwise. */
 	pluginsTab: "accounts" | "plugins" | undefined;
 	setPluginsTab(tab: "accounts" | "plugins"): void;
 	/** Project whose settings files are shown under Resources (the active session's cwd). */
@@ -146,8 +144,6 @@ interface SettingsState {
 	addAccount(baseProvider: string, type: AuthType, label?: string): Promise<void>;
 	renameAccount(providerId: string, label: string): Promise<void>;
 	removeAccount(providerId: string): Promise<boolean>;
-	/** Configure a base provider's account pool (`providers.accountPool`); `null` removes it. */
-	setPool(baseProvider: string, pool: AccountPool | null): Promise<void>;
 	loadAccountUsage(providerId: string): Promise<void>;
 	checkinProvider(providerId: string): Promise<ProviderCheckinResult | undefined>;
 
@@ -160,11 +156,7 @@ interface SettingsState {
 	changePlugin(action: "install" | "remove", spec: string, options?: { quiet?: boolean }): Promise<boolean>;
 	/** Update every managed plugin the last check found an update for, one after another. */
 	updateAllPlugins(): Promise<void>;
-	/**
-	 * Enable plugins with an installed Bun or magpie's download (prepared in the background), or retry a
-	 * failed setup with another source or mirror.
-	 */
-	enablePlugins(options: { bunMirror?: string; bunSource?: BunSource }): Promise<void>;
+	enablePlugins(): Promise<void>;
 	disablePlugins(): Promise<void>;
 
 	/** Fetch rg / fd status; with `notify`, toast once about a tool that failed to download. */
@@ -189,6 +181,7 @@ const initial = {
 	settings: undefined,
 	settingsError: undefined,
 	plugins: undefined,
+	pluginsTab: undefined,
 	pluginCatalog: undefined,
 	pluginUpdates: undefined,
 	checkingPluginUpdates: false,
@@ -202,7 +195,6 @@ const initial = {
 export const useSettings = create<SettingsState>((set, get) => ({
 	open: false,
 	section: "general",
-	pluginsTab: undefined,
 	cwd: undefined,
 	...initial,
 
@@ -383,15 +375,20 @@ export const useSettings = create<SettingsState>((set, get) => ({
 	},
 	async refreshPlugins() {
 		try {
+			if (!getClient().hasCapability("plugins")) return;
 			const plugins = await getClient().request("plugins.list", {});
-			set({ plugins });
-			// Background work for the Providers page; both skip when a recent result is kept.
-			if (plugins.available && plugins.status?.enabled && plugins.status.runtime.state === "ready") {
-				void get().loadPluginCatalog();
-				if (plugins.plugins.length > 0) void get().refreshPluginUpdates();
+			const previous = get().plugins?.plugins;
+			const changed =
+				previous?.length !== plugins.plugins.length ||
+				plugins.plugins.some(
+					(plugin, i) => previous[i]?.spec !== plugin.spec || previous[i]?.managed !== plugin.managed,
+				);
+			set(changed ? { plugins, pluginUpdates: undefined } : { plugins });
+			if (plugins.available && plugins.status.enabled && plugins.plugins.length > 0 && !get().updatingAllPlugins) {
+				void get().refreshPluginUpdates();
 			}
-		} catch {
-			set({ plugins: { plugins: [], errors: [], available: false } });
+		} catch (e) {
+			set({ plugins: { plugins: [], errors: [errorMessage(e)], available: false } });
 		}
 	},
 
@@ -516,18 +513,6 @@ export const useSettings = create<SettingsState>((set, get) => ({
 			return false;
 		}
 	},
-	async setPool(baseProvider, pool) {
-		// Optimistic, so the switch and checkboxes follow the click at once.
-		set((s) => ({
-			providers: s.providers?.map((p) => (p.id === baseProvider ? { ...p, pool: pool ?? undefined } : p)),
-		}));
-		try {
-			await getClient().request("accounts.setPool", { baseProvider, pool });
-		} catch (e) {
-			toast.error(errorMessage(e));
-		}
-		await get().refreshProviders();
-	},
 	async loadAccountUsage(providerId) {
 		if (!getClient().hasCapability("providers.account")) return;
 		set((s) => ({
@@ -610,8 +595,9 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		try {
 			const { results } = await getClient().request("plugins.search", { query: "" });
 			set({ pluginCatalog: { at: Date.now(), items: results } });
-		} catch {
-			// Offline or no registry: installed plugins still show by package name.
+		} catch (e) {
+			toast.error(t("notifications.searchFailed", { error: errorMessage(e) }));
+			if (!kept) set({ pluginCatalog: { at: 0, items: [] } });
 		}
 	},
 	async refreshPluginUpdates(force) {
@@ -620,8 +606,18 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		if (!force && kept && Date.now() - kept.at < PLUGIN_UPDATES_TTL_MS) return undefined;
 		set({ checkingPluginUpdates: true });
 		try {
-			const { updates } = await getClient().request("plugins.checkUpdates", {});
+			const response = await getClient().request("plugins.checkUpdates", {});
+			const installed = get().plugins?.plugins ?? [];
+			const updates = response.updates.map((update) => ({
+				...update,
+				hasUpdate: update.hasUpdate && pluginSearchState(installed, update.name, update.latestVersion) === "update",
+			}));
+			const invalid = response.updates.find((u) => !isPinnedPluginSpec(`${u.name}@${u.latestVersion}`));
 			set({ pluginUpdates: { at: Date.now(), byName: Object.fromEntries(updates.map((u) => [u.name, u])) } });
+			if (invalid && force) {
+				toast.error(t("settings.plugins.updateUnavailable", { name: invalid.name }));
+				return undefined;
+			}
 			return updates.filter((u) => u.hasUpdate).length;
 		} catch (e) {
 			if (force) toast.error(errorMessage(e));
@@ -631,6 +627,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		}
 	},
 	async changePlugin(action, spec, options) {
+		if (action === "install" && !isPinnedPluginSpec(spec)) {
+			toast.error(t("settings.plugins.invalidVersion", { name: splitPluginSpec(spec).name }));
+			return false;
+		}
 		try {
 			const { message } = await getClient().request(
 				"plugins.change",
@@ -671,11 +671,12 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		set({ updatingAllPlugins: false });
 		if (updated > 0) toast.success(t("settings.plugins.updatedCount", { count: updated }));
 	},
-	async enablePlugins({ bunMirror, bunSource }) {
+	async enablePlugins() {
 		try {
-			const { status } = await getClient().request("plugins.enable", { bunMirror, bunSource, confirmed: true });
+			const { status } = await getClient().request("plugins.enable", { confirmed: true });
 			const plugins = get().plugins;
 			if (plugins) set({ plugins: { ...plugins, status } });
+			await get().refreshPlugins();
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}

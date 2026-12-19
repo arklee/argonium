@@ -1,0 +1,16 @@
+{
+	"source": "https://github.com/yetone/magpie",
+	"version": "1f173219467fb35a25d391aaa75b2edcd2dfe4d9",
+	"license": "LICENSE",
+	"files": {
+		"host.js": "internal/plugin/host.js",
+		"market.json": "internal/plugin/market.json",
+		"LICENSE": "LICENSE"
+	},
+	"sha256": {
+		"host.js": "a31708c38605e951a35aaaed6d960317d1fcc5fa17e14dad26c7fcd07d10774e",
+		"market.json": "2b5b2e562e913acfa8757c4130444c22cae82e622cabd1bb5cddac49244f9819",
+		"LICENSE": "79d2c8444715d4bc453ec4f8a0aaf2051a4c1ee5ac08f5bd2e5848aef87c7572"
+	},
+	"notes": "Unmodified OpenCode plugin host. The Bun and pi-ai adapter in src/magpie is based on arklee/magpie-pi@649c2bfc0f2e33994024fe4bd74796315b0cd9ad."
+}

@@ -172,6 +172,16 @@ description: Review the current git diff for missing tests and risky behavior.
 
 **运行中切换。** [engine.ts](../packages/gateway/src/engine.ts) 将下一轮的选择写入会话文档 `argonium.selection`。输入栏显示下次使用的模型，当前运行沿用 `pi.agent`。回复完成后在 `afterRun` 应用选择，中止、失败和重启恢复时通过空闲状态检查补上。[验证用例](../packages/gateway/src/model-selection.test.ts)覆盖运行中切换和中止。
 
+### Magpie 社区插件
+
+普通 Bun 网关和桌面完整版支持。网关所有者在「设置 → Magpie 插件」中启用，在「插件」里搜索社区插件，核对包名、版本和来源后安装。切到同页的「账号」按提示登录，再到会话模型菜单选择模型。无需安装 Pi 扩展、Go 程序或另一个 Bun，也不用启动 Magpie 网关。实验性 AOT 版不带可单独执行脚本的 Bun，因而不提供此入口。
+
+- **账号即实例。** 每个插件账号都注册为独立的提供方实例（`magpie-名称` 或 `magpie-名称@槽位`），各自拥有模型列表、用量和登录状态，不设账号池，也不做自动签到。插件支持时可添加更多账号、重命名、查看用量和手动签到。移除插件会撤下模型，登录凭据仍保留在插件自己的 `plugin-auth.json`；要删除凭据，请先在账号行退出登录。
+- **信任边界。** 仅提供 `@magpie-community/opencode-…-auth` 认证插件的安装。安装禁用生命周期脚本，但运行时插件拥有网关系统用户的权限，能读写文件和凭据。只安装可信插件，并确认供应商允许这样使用账号。能安装不代表真实账号或每个模型都兼容。
+- **状态与退出。** `$ARGONIUM_HOME/magpie.json` 保存开关和账号别名，`magpie/` 下的 `config.json`、`managed-plugins/` 和 `plugin-auth.json` 分别保存插件配置、安装目录和登录凭据。它们与独立 Pi、Magpie 的数据分开。停用或移除插件会撤下模型，但保留凭据。安装、更新或卸载会重启插件宿主，建议先等插件模型的请求完成。
+- **实现。** [适配器](../packages/gateway/src/magpie/host.ts)从 `magpie-pi` 的嵌入方式移植。所有会话共用一个 Bun 子进程，通过标准输入输出调用 [Magpie OpenCode 宿主](../packages/gateway/vendor/magpie/vendor.json)。每个账号对应一个 Pi 提供方（`magpie-名称` 或 `magpie-名称@槽位`），请求格式和流式解析由 Pi AI 处理。只接模型和账号，不挂载插件工具或路由服务。
+- **更新宿主。** 按 `vendor.json` 从同一上游提交原样提取 `internal/plugin/host.js`、`internal/plugin/market.json` 和 `LICENSE`，记录提交和 SHA-256。检查 `providers`、登录、`load`、`fetch` 和流控字段的变更，运行 `bun run --cwd packages/gateway test src/magpie` 和 `bun run verify`。测试使用本地模拟插件，不连接真实账号。
+
 ## 上下文压缩
 
 自动和手动压缩沿用 Pi Durable 选出的历史前缀，近期消息原样保留。[网关](../packages/gateway/src/codex-compact.ts)直接用 Pi AI 实现[两种远程压缩协议](../packages/gateway/src/responses-compact.ts)，不依赖外部扩展。Codex Responses 使用 `compaction_trigger`（Remote V2），复用会话缓存键，按原顺序保留提示词和工具变更。OpenAI 和 Azure Responses 使用原推理端点下的 `/responses/compact`。按 API 而不是模型名选择。其他 API、接管网络请求的 Magpie 插件和带自定义摘要要求的压缩使用文本摘要。

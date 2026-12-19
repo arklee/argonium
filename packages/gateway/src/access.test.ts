@@ -53,6 +53,13 @@ test("only the creator manages identities, gateway policy, and provider credenti
 		"settings.update",
 		"providers.save",
 		"auth.login",
+		"plugins.enable",
+		"plugins.change",
+		"plugins.list",
+		"providers.accountUsage",
+		"providers.checkin",
+		"accounts.add",
+		"accounts.remove",
 		"aiServices.save",
 		"skydive.offer",
 	] as const) {

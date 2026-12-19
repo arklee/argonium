@@ -9,6 +9,7 @@ import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
 import { defaultChatRoot } from "./folderless.ts";
+import { magpieCapabilities } from "./magpie/handlers.ts";
 import { CAPABILITIES, createHandler } from "./methods.ts";
 import { connectRelay } from "./relay.ts";
 import { createGatewayServer, type GatewayServer } from "./server.ts";
@@ -137,7 +138,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		config,
 		devices,
 		environment,
-		capabilities: [...CAPABILITIES, ...workspace.capabilities],
+		capabilities: [...CAPABILITIES, ...workspace.capabilities, ...(engine.models.magpie ? magpieCapabilities : [])],
 		handle: createHandler({
 			config,
 			engine,

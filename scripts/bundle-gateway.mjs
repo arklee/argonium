@@ -16,7 +16,11 @@ export function bundleGateway(
 	if (aot && (registry || platform !== process.platform || arch !== process.arch))
 		throw new Error("AOT requires a local build for the host platform.");
 	if (platform === "win32") installWindowsSandbox(join(out, "gateway"), arch);
-	if (!aot) return bundleModules(root, join(out, "gateway"), registry, false);
+	if (!aot) {
+		// The child Bun loads plugins dynamically. Keep the unmodified host and its license together.
+		cpSync(join(root, "packages/gateway/vendor/magpie"), join(out, "gateway/magpie"), { recursive: true });
+		return bundleModules(root, join(out, "gateway"), registry, false);
+	}
 	if (Bun.version !== "1.5.0") throw new Error("Build the AOT gateway with Bun 1.5.0.");
 	installBunLicense(out);
 	mkdirSync(join(out, "bin"), { recursive: true });

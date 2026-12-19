@@ -306,7 +306,7 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 		case "name_changed":
 			return { ...state, name: event.name };
 		case "model_changed":
-			return { ...state, model: event.model, modelPool: event.pool };
+			return { ...state, model: event.model };
 		case "thinking_level_changed":
 			return event.availableLevels
 				? { ...state, thinkingLevel: event.level, availableThinkingLevels: event.availableLevels }

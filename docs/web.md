@@ -48,7 +48,9 @@
 
 ## 管理账号和选择模型
 
-在「设置 → 供应商」添加账号。同一类型可添加多个实例，例如「个人」和「公司」。点「管理模型」可直接修改可见列表，展开「连接设置」可修改地址和认证。内置供应商列出自带的目录。兼容接口通过「从该地址获取」预览模型，勾选后保存。全选和取消只作用于当前筛选结果。手动输入模型 ID 后按回车或点加号，可设置显示名称、上下文长度和推理能力。[目录合并逻辑](../packages/web/src/components/settings/provider-catalog.ts)
+在设置的「模型」分组下，「内置供应商」用于添加账号和兼容接口，「Magpie 插件」用于安装社区插件和登录插件账号。两者的模型都能在会话中直接选择。
+
+在「内置供应商」中，同一类型可添加多个实例，例如「个人」和「公司」。点「管理模型」可直接修改可见列表，展开「连接设置」可修改地址和认证。内置供应商列出自带的目录。兼容接口通过「从该地址获取」预览模型，勾选后保存。全选和取消只作用于当前筛选结果。手动输入模型 ID 后按回车或点加号，可设置显示名称、上下文长度和推理能力。[目录合并逻辑](../packages/web/src/components/settings/provider-catalog.ts)
 
 聊天工具栏只显示模型名，悬停可查看供应商。[模型选择器](../packages/web/src/components/ModelCombobox.tsx) 默认打开当前账号的模型列表。在左侧切换供应商，窄窗口用顶部下拉框。搜索账号、模型名或 ID 时会跨供应商查找，清空搜索后回到之前浏览的账号。
 
@@ -56,7 +58,7 @@
 
 ## AI 服务
 
-网关所有者在「设置 → AI 服务」配置联网搜索、语音输入和图像生成。配置对整个网关生效，三项默认关闭，各自独立。打开开关后按提示选择来源并保存。关闭开关会保留配置。已有账号可直接从「供应商」复用。删除绑定的账号会关闭对应服务。
+网关所有者在设置的「应用」分组下打开「AI 服务」，配置联网搜索、语音输入和图像生成。配置对整个网关生效，三项默认关闭，各自独立。打开开关后按提示选择来源并保存。关闭开关会保留配置。已有账号可直接从「内置供应商」复用。删除绑定的账号会关闭对应服务。
 
 - **联网搜索**可跟随当前对话模型、固定搜索模型或使用独立搜索服务。跟随模式下，当前模型不支持搜索时不会切换到其他账号。支持读取网页正文的来源还会提供 `url_context`。查询词和要读取的网址会发给所选服务。
 - **语音输入**启用后，点击输入框旁的麦克风开始录音。音频通过网关发给转写服务，转写文字插入草稿，确认后再发送。网页需要 HTTPS 或 localhost。设置里的「试录音」也会调用转写服务，结果只显示在设置页。
@@ -115,12 +117,12 @@
 
 ## 界面从哪里装配
 
-| 入口                                                                                                                                                                           | 实际装配                                                                                         | 容易误读之处                                                                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [外壳](../packages/web/src/App.tsx)和[设置分区](../packages/web/src/components/settings/SettingsDialog.tsx)                                                                    | 直接渲染导航、对话、设置等，部分页面检查 `requires`                                              | 设置 ID `accounts` 已接到 `ProvidersSection`。旧 [AccountsSection](../packages/web/src/components/settings/AccountsSection.tsx) 仍被[插件页](../packages/web/src/components/settings/PluginsSection.tsx)导入，该页需要网关未声明的 `plugins`。 |
-| [registerBuiltinSlots](../packages/web/src/slots/builtin.tsx)                                                                                                                  | Web 注册文件、Git、终端、会话检查器侧栏入口，后面三项分别检查 `git`、`terminal`、`sessions.tree` | 文件编辑器可展开到工作区主视图，检查器可展开到会话主视图。使用插槽不代表实现已移到独立包。                                                                                                                                                     |
-| [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。goal、todo 需要 `ui.extensions`，本网关没有提供。                                                                                                                 |
-| [扩展客户端宿主](../packages/web/src/slots/extension-clients.tsx)                                                                                                              | 连接后同步内置定义。外部模块或 iframe 还有能力、来源和信任条件。                                 | 网关未声明 `ui.extensions.client` 或 `ui.extensions.global`。                                                                                                                                                                                  |
+| 入口                                                                                                                                                                           | 实际装配                                                                                         | 容易误读之处                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [外壳](../packages/web/src/App.tsx)和[设置分区](../packages/web/src/components/settings/SettingsDialog.tsx)                                                                    | 直接渲染导航、对话、设置等，部分页面检查 `requires`                                              | 设置 ID `accounts` 对应「内置供应商」。[Magpie 插件页](../packages/web/src/components/settings/PluginsSection.tsx)用 [PluginAccounts](../packages/web/src/components/settings/PluginAccounts.tsx) 管理插件账号。 |
+| [registerBuiltinSlots](../packages/web/src/slots/builtin.tsx)                                                                                                                  | Web 注册文件、Git、终端、会话检查器侧栏入口，后面三项分别检查 `git`、`terminal`、`sessions.tree` | 文件编辑器可展开到工作区主视图，检查器可展开到会话主视图。使用插槽不代表实现已移到独立包。                                                                                                                       |
+| [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。goal、todo 需要 `ui.extensions`，本网关没有提供。                                                                                   |
+| [扩展客户端宿主](../packages/web/src/slots/extension-clients.tsx)                                                                                                              | 连接后同步内置定义。外部模块或 iframe 还有能力、来源和信任条件。                                 | 网关未声明 `ui.extensions.client` 或 `ui.extensions.global`。                                                                                                                                                    |
 
 ## 同一目录的两个会话会共享什么
 

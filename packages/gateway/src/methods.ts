@@ -22,6 +22,7 @@ import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { chatRoot, checkProjectPath } from "./folderless.ts";
+import { magpieHandlers } from "./magpie/handlers.ts";
 import { ONBOARDING_VERSION, onboardingState } from "./onboarding.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { liveHandlers } from "./services/live.ts";
@@ -222,6 +223,7 @@ export function createHandler(options: {
 		...audioHandlers(engine.services),
 		...liveHandlers(engine.services),
 		...skydiveHandlers(engine.services),
+		...magpieHandlers(engine.models.magpie, auth, broadcast),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {
@@ -673,7 +675,12 @@ export function createHandler(options: {
 		"providers.list": async (_, client) => {
 			const providers = await engine.models.providers();
 			// Custom headers may contain credentials. Only administrators can edit connections.
-			if (client.userId !== OWNER_ID) for (const provider of providers) delete provider.config;
+			if (client.userId !== OWNER_ID) {
+				for (const provider of providers) {
+					delete provider.config;
+					delete provider.accountLabel;
+				}
+			}
 			return { providers };
 		},
 		"providers.types": () => ({ types: engine.models.types() }),
@@ -737,7 +744,10 @@ export function createHandler(options: {
 					`Finish or cancel the sign-in of ${other.providerName} first: two of the same kind cannot run at once.`,
 				);
 			try {
-				return { flowId: auth.start(providerId, type) };
+				const magpie = engine.models.magpie;
+				const plugin = magpie?.accounts.has(providerId) ? magpie.login(providerId) : undefined;
+				if (plugin && type !== "api_key") throw new Error("Unknown plugin sign-in method");
+				return { flowId: auth.start(providerId, type, plugin) };
 			} catch (error) {
 				throw new RequestError("not_found", error instanceof Error ? error.message : String(error));
 			}
@@ -748,6 +758,8 @@ export function createHandler(options: {
 			return empty;
 		},
 		"auth.logout": async ({ providerId }) => {
+			const magpie = engine.models.magpie;
+			if (magpie?.accounts.has(providerId)) return changeProviders(() => magpie.signOut(providerId));
 			await auth.logout(providerId);
 			return empty;
 		},

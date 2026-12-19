@@ -1096,6 +1096,43 @@ async function main() {
 		JSON.stringify({ naming, cleared, left: left.length }),
 	);
 
+	if (f.client.hasCapability("plugins")) {
+		// A local OpenCode plugin in this test gateway only. No registry access or vendor accounts.
+		const dir = join(home, "magpie");
+		mkdirSync(dir, { recursive: true });
+		const target = join(here, "../src/magpie/fixture.mjs");
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ plugins: [{ spec: "fixture", target }] }));
+		const providerId = "magpie-fixture";
+		const off = !(await req("plugins.list", {})).status.enabled;
+		await req("plugins.enable", { confirmed: true });
+		const listed = await req("plugins.list", {});
+		if (listed.errors.length) throw new Error(listed.errors.join("\n"));
+		const observer = new Mirror("plugin");
+		const unsubscribe = f.client.onGlobalEvent((event) => {
+			if (event.type !== "auth_flow" || event.flow.providerId !== providerId || !event.flow.prompt) return;
+			const { flowId, prompt } = event.flow;
+			void req("auth.respond", { flowId, promptId: prompt.id, value: prompt.type === "select" ? "0" : "test-key" });
+		});
+		try {
+			await req("auth.login", { providerId, type: "api_key" });
+			for (let i = 0; i < 50 && !(await modelsOf(providerId)).length; i++) await new Promise((r) => setTimeout(r, 100));
+			const { usage } = await req("providers.accountUsage", { providerId });
+			await observer.create(home);
+			await observer.prompt("hi", "plugin-1");
+			await observer.until("Magpie reply", () => observer.count("assistant") === 1 && observer.idle(), 5000);
+			await req("auth.logout", { providerId });
+			const withdrawn = (await modelsOf(providerId)).length === 0;
+			await req("plugins.disable", {});
+			check(
+				"Magpie：经网关登录，在会话直接调用插件模型，登出、停用后撤下",
+				off && usage.plan === "first" && observer.lastAnswer() === "first" && withdrawn && !(await find(providerId)),
+			);
+		} finally {
+			unsubscribe();
+			observer.client.close();
+		}
+	}
+
 	const { path: created } = await req("fs.createFile", { path: join(home, "notes.txt") });
 	await req("fs.writeFile", { path: created, text: "hello workspace" });
 	const read = (await req("fs.readFile", { target: created })) as { text?: string };

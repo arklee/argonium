@@ -52,7 +52,8 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { log } from "./config.ts";
+import { log, nativeRoot } from "./config.ts";
+import { Magpie } from "./magpie/host.ts";
 import { asInstance } from "./provider-instance.ts";
 
 export interface ModelChoice {
@@ -62,6 +63,7 @@ export interface ModelChoice {
 
 export interface ModelSetup {
 	models: MutableModels;
+	readonly magpie?: Magpie;
 	readonly revision: number;
 	/** The model new sessions start with: the preferred one while it is offered, else the first offered. */
 	readonly model: ModelChoice;
@@ -404,9 +406,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		const wanted = Object.entries(state.providers).filter(
 			([, stored]) => stored.enabled && (!stored.apiKey || Boolean(resolveKey(stored.apiKey))),
 		);
-		for (const provider of models.getProviders()) {
-			if (provider.id !== FAUX && !wanted.some(([id]) => id === provider.id)) models.deleteProvider(provider.id);
-		}
+		const keep = new Set([FAUX, ...wanted.map(([id]) => id), ...(magpie?.accounts.keys() ?? [])]);
+		for (const provider of models.getProviders()) if (!keep.has(provider.id)) models.deleteProvider(provider.id);
 		for (const [id, stored] of wanted) {
 			try {
 				models.setProvider(build(id, stored) as never);
@@ -415,6 +416,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 				log(`provider ${id} is not usable:`, error instanceof Error ? error.message : error);
 			}
 		}
+		// Restoring plugins on restart must not move them ahead of the user's regular providers.
+		for (const { provider } of magpie?.accounts.values() ?? []) models.setProvider(provider);
 		const available = (await models.getAvailable()) as readonly Model<string>[];
 		if (current !== revision) return;
 		const real = available.filter((model) => model.provider !== FAUX);
@@ -425,6 +428,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		for (const listener of changeListeners) listener();
 	}
 	models.setProvider(faux.provider);
+	// AOT's process.execPath is the compiled application, not the Bun CLI. Never re-launch the gateway as a host.
+	const magpie = home && !nativeRoot ? new Magpie(home, taken, refresh) : undefined;
+	await magpie?.restart();
 	await refresh();
 	// Some providers publish their model list at run time; fetch those once the gateway is up, without holding it up.
 	void models
@@ -434,7 +440,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 
 	const describe = (model: Model<string>): ModelInfo => ({
 		provider: model.provider,
-		providerName: state.providers[model.provider]?.name,
+		providerName: state.providers[model.provider]?.name ?? magpie?.accounts.get(model.provider)?.provider.name,
 		id: model.id,
 		name: model.name,
 		reasoning: model.reasoning,
@@ -526,6 +532,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	// Resolve names and previous settings only after earlier credential and configuration writes finish.
 	const write = writeQueue();
 	const setup: ModelSetup = {
+		magpie,
 		get revision() {
 			return revision;
 		},
@@ -621,7 +628,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 				}),
 			);
 			const order = Object.keys(state.providers);
-			return listed.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+			listed.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+			for (const { info } of magpie?.accounts.values() ?? []) listed.push({ ...info });
+			return listed;
 		},
 		add(type, change) {
 			return write(async () => {

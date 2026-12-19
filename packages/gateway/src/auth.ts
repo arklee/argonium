@@ -21,6 +21,14 @@ type LoginInteraction = AuthInteraction;
 type PiAuthPrompt = AuthPrompt;
 type PiAuthEvent = AuthEvent;
 
+/** For plugin accounts the plugin host saves the credential, not Pi (including for a new account). */
+export interface PluginLogin {
+	name: string;
+	/** A host restart also cancels a prompt that is still waiting on the client. */
+	signal: AbortSignal;
+	run(interaction: AuthInteraction): Promise<void>;
+}
+
 interface FlowEntry {
 	flow: AuthFlow;
 	controller: AbortController;
@@ -42,8 +50,8 @@ export class AuthFlows {
 		return [...this.flows.values()].map((entry) => entry.flow);
 	}
 
-	start(providerId: string, type: AuthType): string {
-		const provider = this.models.getProvider(providerId);
+	start(providerId: string, type: AuthType, plugin?: PluginLogin): string {
+		const provider = plugin ?? this.models.getProvider(providerId);
 		if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 		for (const entry of this.flows.values()) {
 			if (entry.flow.providerId === providerId && entry.flow.status === "running") return entry.flow.flowId;
@@ -62,7 +70,7 @@ export class AuthFlows {
 		};
 		this.flows.set(entry.flow.flowId, entry);
 		this.publish(entry);
-		void this.run(entry);
+		void this.run(entry, plugin);
 		return entry.flow.flowId;
 	}
 
@@ -94,26 +102,31 @@ export class AuthFlows {
 		for (const entry of this.flows.values()) this.cancel(entry.flow.flowId);
 	}
 
-	private async run(entry: FlowEntry): Promise<void> {
+	private async run(entry: FlowEntry, plugin?: PluginLogin): Promise<void> {
 		const interaction: LoginInteraction = {
 			signal: entry.controller.signal,
 			prompt: (prompt) => this.ask(entry, prompt),
 			notify: (event) => this.addEvent(entry, event),
 		};
+		const cancel = () => this.cancel(entry.flow.flowId);
+		plugin?.signal.addEventListener("abort", cancel, { once: true });
 		try {
-			await this.models.login(entry.flow.providerId, entry.flow.type, interaction, { agentName: "argonium" });
+			if (plugin) await plugin.run(interaction);
+			else await this.models.login(entry.flow.providerId, entry.flow.type, interaction, { agentName: "argonium" });
 			entry.flow = { ...entry.flow, status: "succeeded", prompt: undefined };
 			await this.onChanged();
 		} catch (error) {
 			const cancelled = entry.controller.signal.aborted;
 			const message = error instanceof Error ? error.message : String(error);
-			if (!cancelled) log(`login to ${entry.flow.providerId} failed: ${message}`);
+			if (!cancelled && !plugin) log(`login to ${entry.flow.providerId} failed: ${message}`);
 			entry.flow = {
 				...entry.flow,
 				status: cancelled ? "cancelled" : "failed",
 				prompt: undefined,
 				error: cancelled ? undefined : message,
 			};
+		} finally {
+			plugin?.signal.removeEventListener("abort", cancel);
 		}
 		entry.answer = undefined;
 		this.publish(entry);

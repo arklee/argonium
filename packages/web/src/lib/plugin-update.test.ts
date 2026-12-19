@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { isNewerPluginVersion, pluginSearchState } from "./plugin-update";
+import { isNewerPluginVersion, isPinnedPluginSpec, pluginSearchState } from "./plugin-update";
 
 describe("plugin updates", () => {
+	it("requires an exact version for install and update requests", () => {
+		expect(isPinnedPluginSpec("@magpie-community/example@1.2.3-rc.1")).toBe(true);
+		expect(isPinnedPluginSpec("example@1.2.3")).toBe(true);
+		for (const spec of ["example", "@scope/example", "example@", "example@latest", "example@^1.2.3", "a@b@1.2.3"]) {
+			expect(isPinnedPluginSpec(spec)).toBe(false);
+		}
+	});
+
 	it.each([
 		["0.2.45", "0.2.43", true],
 		["0.2.10", "0.2.9", true],
