@@ -9,6 +9,7 @@ import { type Dictation, startDictation } from "@/lib/dictation";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
+import { ImageModelPicker, imageModelFor } from "./ImageModelPicker";
 
 const icons = { search: Globe, voice: Mic, image: ImageIcon };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -84,6 +85,7 @@ function Service({
 	const current = active ?? preferred;
 	const [source, select] = useState(info.source);
 	const [model, setModel] = useState(info.model ?? "");
+	const [pickerVersion, resetPicker] = useState(0);
 	const [baseUrl, setUrl] = useState(info.baseUrl ?? "");
 	const [key, setKey] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -116,7 +118,11 @@ function Service({
 				saved.type === "current" && effective?.type === "model"
 					? effective.name
 					: kind === "image"
-						? saved.fixedModel || info.model || "gpt-image-2"
+						? saved.image?.route === "codex"
+							? info.model
+								? t("requestedImage", { id: info.model })
+								: t("codexAuto")
+							: saved.fixedModel || info.model || "gpt-image-2"
 						: undefined,
 			]
 				.filter(Boolean)
@@ -137,6 +143,7 @@ function Service({
 	};
 	const reset = () => {
 		select(info.source);
+		resetPicker((v) => v + 1);
 		setKey("");
 		setModel(info.model ?? "");
 		setUrl(info.baseUrl ?? "");
@@ -175,7 +182,9 @@ function Service({
 		kind === "voice"
 			? t("mic")
 			: kind === "image"
-				? t("pic")
+				? selected?.image?.route === "codex"
+					? t("codexImageHint")
+					: t("pic")
 				: resolve(selected)?.type === "current"
 					? t("auto")
 					: resolve(selected)?.fetch
@@ -233,8 +242,11 @@ function Service({
 								select(e.target.value);
 								notify(undefined);
 								setKey("");
-								const previous = choices.find((c) => c.id === e.target.value)?.custom;
-								setModel(previous?.model ?? (e.target.value === info.source ? (info.model ?? "") : ""));
+								const choice = choices.find((c) => c.id === e.target.value);
+								const previous = choice?.custom;
+								setModel(
+									previous?.model ?? (e.target.value === info.source ? (info.model ?? "") : imageModelFor(choice)),
+								);
 								setUrl(previous?.baseUrl ?? (e.target.value === info.source ? (info.baseUrl ?? "") : ""));
 							}}
 						>
@@ -278,7 +290,15 @@ function Service({
 							)}
 						</label>
 					)}
-					{selected && (custom || kind === "image" || selected.fixedModel) && (
+					{selected?.image && (
+						<ImageModelPicker
+							key={JSON.stringify([selected.id, pickerVersion])}
+							choice={selected}
+							model={model}
+							change={setModel}
+						/>
+					)}
+					{selected && !selected.image && (custom || kind === "image" || selected.fixedModel) && (
 						<div className="flex flex-wrap items-center justify-between gap-2">
 							<span>{t("modelId")}</span>
 							{selected.fixedModel ? (

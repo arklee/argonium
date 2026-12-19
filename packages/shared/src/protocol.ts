@@ -2238,6 +2238,7 @@ export type SessionEvent =
 	| {
 			type: "tool_ended";
 			interactionResult?: ToolCallState["interactionResult"];
+			imageModel?: ToolCallState["imageModel"];
 			toolCallId: string;
 			/** Package source at execution time, never inferred from the registry during replay. */
 			recordedSource?: string;
@@ -2629,6 +2630,7 @@ export interface Methods {
 	"environment.info": { params: Record<string, never>; result: EnvironmentInfo };
 	/** Lists gateway settings and candidate sources without credentials. */
 	"aiServices.list": { params: Record<string, never>; result: { services: AiServiceInfo[] } };
+	"aiServices.imageModels": { params: { source: string }; result: { models: string[] } };
 	"aiServices.save": { params: AiServiceChange; result: { services: AiServiceInfo[] } };
 	/** Resolve the saved configuration without performing search, transcription or image generation. */
 	"aiServices.check": { params: { kind: AiServiceKind; model?: ModelRef }; result: Record<string, never> };
@@ -3700,6 +3702,8 @@ export interface AiServiceChoice {
 	fetch?: boolean;
 	keySource?: "stored" | "env";
 	fixedModel?: string;
+	/** Suggested requests are separate from the model the service reports. */
+	image?: { route: "codex" | "openai" | "compatible"; savedModel?: string };
 }
 export interface AiServiceConfig {
 	enabled: boolean;

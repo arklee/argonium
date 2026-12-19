@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { GatewayConfig } from "../config.ts";
 import type { ModelChoice, ModelSetup } from "../models.ts";
 import { RequestError } from "../server.ts";
+import { requestJson } from "./http.ts";
 
 const standalone = [
 	{ kind: "search", id: "tavily", name: "Tavily", env: "TAVILY_API_KEY" },
@@ -51,6 +52,7 @@ const fail = (message: string): never => {
 type Data = {
 	routes: Partial<Record<AiServiceKind, AiServiceConfig>>;
 	keys: Record<string, string>;
+	imageModels?: Record<string, string>;
 	custom?: { baseUrl: string; model: string };
 };
 export type Route = AiServiceChoice & {
@@ -104,8 +106,10 @@ export class AiServices {
 		});
 	}
 	forget(kind: AiServiceKind, id: string) {
-		if (this.references(id).includes(kind))
-			this.store({ ...this.data, routes: { ...this.data.routes, [kind]: { enabled: false, source: "" } } });
+		if (!this.references(id).includes(kind)) return;
+		const imageModels = { ...this.data.imageModels };
+		if (kind === "image") delete imageModels[providerId(id)];
+		this.store({ ...this.data, imageModels, routes: { ...this.data.routes, [kind]: { enabled: false, source: "" } } });
 	}
 	private routes(kind: AiServiceKind, providers: ProviderInfo[]): Route[] {
 		const routes: Route[] = [];
@@ -152,7 +156,16 @@ export class AiServices {
 					provider: p,
 					type: "provider",
 					ready: p.enabled !== false && p.auth.configured && !!official,
-					...(kind === "image" && codex ? { fixedModel: "gpt-image-2" } : {}),
+					...(kind === "image" && {
+						image: {
+							route: codex
+								? "codex"
+								: p.type === "openai" && (!base || /^https:\/\/api\.openai\.com\/v1\/?$/.test(base))
+									? "openai"
+									: "compatible",
+							savedModel: this.data.imageModels?.[providerId(p.id)],
+						},
+					}),
 				});
 			}
 		}
@@ -237,13 +250,23 @@ export class AiServices {
 			if (cfg.baseUrl !== (custom?.baseUrl ?? this.configFor(kind).baseUrl)) delete keys.custom;
 			custom = { baseUrl: cfg.baseUrl, model };
 		}
-		if (kind === "image" && model && !route?.fixedModel) cfg.model = model;
+		const imageModels = { ...this.data.imageModels };
+		if (kind === "image") {
+			const previous = this.configFor(kind);
+			if (previous.source) imageModels[previous.source] = previous.model ?? "";
+			if (model) {
+				if (Array.from(model).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))
+					return fail("Invalid image model ID.");
+				cfg.model = model;
+				imageModels[source] = model;
+			} else delete imageModels[source];
+		}
 		if (key !== undefined) {
 			if (route?.type !== "service" && route?.type !== "custom") return fail("Edit credentials in Providers.");
 			if (key === null) delete keys[source];
 			else keys[source] = key;
 		}
-		this.store({ keys, custom, routes: { ...this.data.routes, [kind]: cfg } });
+		this.store({ keys, custom, imageModels, routes: { ...this.data.routes, [kind]: cfg } });
 	}
 	async route(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Route | undefined> {
 		const cfg = this.configFor(kind);
@@ -253,11 +276,31 @@ export class AiServices {
 		if (!r?.ready || r.type === "current") return;
 		return { ...r, url: r.url ?? cfg.baseUrl, model: r.fixedModel ?? cfg.model };
 	}
+	/** Only explicit refreshes on the official API route may query the model list. */
+	async imageModels(source: string) {
+		const revision = this.models.revision;
+		const route = this.routes("image", await this.models.providers()).find((r) => r.id === source);
+		if (!route?.ready || route.image?.route !== "openai" || revision !== this.models.revision)
+			return fail("Select a connected OpenAI API account.");
+		const target = await this.resolveTarget("image", route, revision);
+		if (target.url !== "https://api.openai.com/v1") return fail("Unsupported model list endpoint.");
+		const data = await requestJson(`${target.url}/models`, target.headers, undefined, AbortSignal.timeout(12000));
+		const parsed = z.object({ data: z.array(z.object({ id: z.string() })) }).safeParse(data);
+		if (!parsed.success) return fail("Invalid model list.");
+		return [...new Set(parsed.data.data.map((m) => m.id).filter((id) => /^gpt-image-[a-z0-9._-]{1,128}$/i.test(id)))]
+			.sort()
+			.reverse();
+	}
 	async target(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Target> {
 		const snapshot = this.data;
+		const revision = this.models.revision;
 		const r = await this.route(kind, current, check);
 		if (this.data !== snapshot) return fail("Service settings changed. Try again.");
 		if (!r) return fail("Service unavailable. Check the source and credentials in AI Services.");
+		return this.resolveTarget(kind, r, revision);
+	}
+	private async resolveTarget(kind: AiServiceKind, r: Route, revision: number): Promise<Target> {
+		const snapshot = this.data;
 		const headers: Record<string, string> = {};
 		const p = r.provider;
 		if (!p) {
@@ -267,6 +310,8 @@ export class AiServices {
 			return { ...r, headers, key };
 		}
 		const resolved = await this.models.models.getAuth(p.id).catch(() => undefined);
+		if (this.data !== snapshot || revision !== this.models.revision)
+			return fail("Service settings changed. Try again.");
 		if (!resolved) return fail("Sign in again or check the provider key.");
 		const { auth } = resolved;
 		const key = auth.apiKey ?? "";

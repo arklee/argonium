@@ -62,6 +62,7 @@ export interface ModelChoice {
 
 export interface ModelSetup {
 	models: MutableModels;
+	readonly revision: number;
 	/** The model new sessions start with: the preferred one while it is offered, else the first offered. */
 	readonly model: ModelChoice;
 	/** Where the preferred model comes from (the settings); read at every use. */
@@ -191,6 +192,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	);
 	const builtin = new Map(builtinProviders().map((provider) => [provider.id, provider as unknown as Provider]));
 	let offered: Model<string>[] = [];
+	let revision = 0;
 	const changeListeners = new Set<() => void>();
 	const faux = scriptedModel(Number(env.ARGONIUM_FAUX_TPS ?? 40));
 	const resolveKey = (value: string | undefined) => (value?.startsWith("$") ? env[value.slice(1)] : value);
@@ -394,6 +396,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	 * Running requests keep the provider they started with.
 	 */
 	async function refresh() {
+		const current = ++revision;
 		const wanted = Object.entries(state.providers).filter(
 			([, stored]) => stored.enabled && (!stored.apiKey || Boolean(resolveKey(stored.apiKey))),
 		);
@@ -409,6 +412,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			}
 		}
 		const available = (await models.getAvailable()) as readonly Model<string>[];
+		if (current !== revision) return;
 		const real = available.filter((model) => model.provider !== FAUX);
 		// The scripted model stays registered (old test sessions keep working) but is only offered when asked for,
 		// or when there is nothing else.
@@ -516,6 +520,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			reasoning,
 		}));
 	const setup: ModelSetup = {
+		get revision() {
+			return revision;
+		},
 		models,
 		preferred: () => undefined,
 		get model() {

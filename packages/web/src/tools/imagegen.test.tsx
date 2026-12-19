@@ -105,3 +105,12 @@ it.each(["builtin", undefined])("shows incomplete arguments for source %s", (sou
 		expect(render(<Body view={view} />)).toContain("sunrise");
 	}
 });
+
+it.each([undefined, "gpt-image-2.5-flare"])("distinguishes requested and reported image models (%s)", (reported) => {
+	const tool = { ...done, imageModel: { requested: "gpt-image-2.6-flare", reported } };
+	const view = viewFor(call, tool);
+	const { Body } = rendererFor(view);
+	const html = render(<Body view={view} />);
+	expect(html).toContain("tools.imagegen.requested");
+	expect(html).toContain(reported ? "tools.imagegen.reported" : "tools.imagegen.unreported");
+});

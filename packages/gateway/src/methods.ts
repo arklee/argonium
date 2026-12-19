@@ -168,6 +168,7 @@ export function createHandler(options: {
 	const handlers: Handlers = {
 		...sharing,
 		...audioHandlers(engine.services),
+		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {
 			await engine.services.save(change);

@@ -255,6 +255,7 @@ export interface ToolCallState {
 	output?: string;
 	/** Number of images in the result (images are not sent inline yet). */
 	imageCount?: number;
+	imageModel?: { requested: string; reported?: string };
 	durationMs?: number;
 	/**
 	 * Per-file previews and results in pi's display diff format (lines start with "+", "-" or " ", then a line number).

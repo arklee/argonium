@@ -262,6 +262,14 @@ function ImagegenPrompt({ view }: { view: ToolView }) {
 	return (
 		<div className="space-y-1 text-xs">
 			<p className="whitespace-pre-wrap break-words">{prompt}</p>
+			{view.tool?.imageModel && (
+				<p className="text-muted-foreground break-all">
+					{t("tools.imagegen.requested", { id: view.tool.imageModel.requested })} ·{" "}
+					{view.tool.imageModel.reported
+						? t("tools.imagegen.reported", { id: view.tool.imageModel.reported })
+						: t("tools.imagegen.unreported")}
+				</p>
+			)}
 			{path && (
 				<p className="text-muted-foreground">
 					{t("tools.imagegen.savedTo")} <span className="font-mono break-all">{path}</span>

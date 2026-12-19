@@ -185,8 +185,20 @@ export async function generate(services: AiServices, prompt: string, transparent
 		deadline(300000, abort),
 		24 * 1024 * 1024,
 	);
-	const base64 = z.object({ data: z.array(z.object({ b64_json: z.string() })).length(1) }).parse(data)
-		.data[0]!.b64_json;
+	// Never infer the effective model from HTTP success, the prompt, or the request ID.
+	const result = z
+		.object({
+			model: z.unknown().optional(),
+			data: z.array(z.object({ b64_json: z.string(), model: z.unknown().optional() })).length(1),
+		})
+		.parse(data);
+	const item = result.data[0]!;
+	const base64 = item.b64_json;
+	const reported = [item.model, result.model].find(
+		(id): id is string =>
+			typeof id === "string" && /^[a-z0-9._:/-]{1,200}$/i.test(id) && (!t.key || !id.includes(t.key)),
+	);
+	const imageModel = { requested: model, ...(reported && { reported }) };
 	const bytes = Buffer.from(base64, "base64");
 	const mimeType =
 		bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
@@ -197,7 +209,7 @@ export async function generate(services: AiServices, prompt: string, transparent
 					? "image/webp"
 					: undefined;
 	if (!mimeType || bytes.toString("base64") !== base64) return invalid("Invalid image data.");
-	return { type: "image" as const, data: base64, mimeType };
+	return { type: "image" as const, data: base64, mimeType, imageModel };
 }
 const text = (value: string) => ({ type: "text" as const, text: value });
 const failure = (e: unknown) => ({
@@ -251,11 +263,10 @@ export function createServiceTools(services: AiServices) {
 			parameters: obj({ prompt: str({ minLength: 1, maxLength: 16000 }), transparent: opt(bool()) }),
 			async execute(args, _api, ctx) {
 				try {
+					const { imageModel, ...image } = await generate(services, args.prompt, !!args.transparent, ctx.abortSignal);
 					return {
-						output: [
-							text("Generated image attached."),
-							await generate(services, args.prompt, !!args.transparent, ctx.abortSignal),
-						],
+						output: [text("Generated image attached."), image],
+						details: { imageModel },
 					};
 				} catch (e) {
 					return failure(e);

@@ -74,6 +74,7 @@ export interface DurableMessage {
 		diff?: string;
 		diffs?: FileDiff[];
 		calls?: NestedCall[];
+		imageModel?: ToolCallState["imageModel"];
 		prompts?: AskPrompt[];
 		answers?: AskAnswer[];
 		cancelled?: boolean;
@@ -313,6 +314,7 @@ export function projectSession(
 				toolCallId: message.toolCallId,
 				name,
 				...(interactionResult && { interactionResult }),
+				...(name === "codex_imagegen" && details?.imageModel && { imageModel: details.imageModel }),
 				args: previous?.args,
 				status: message.isError ? "error" : "done",
 				output: textOf(message.content),

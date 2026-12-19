@@ -203,7 +203,7 @@ it("runs built-in tools over the gateway and scopes audio to its client", async 
 		await client.request("aiServices.save", { kind: "image", source: `provider:${provider}`, enabled: true });
 		await prompt('!!codex_imagegen {"prompt":"example"}');
 		const tool = Object.values((await state()).tools).find((t) => t.name === "codex_imagegen")!;
-		expect(tool).toMatchObject({ imageCount: 1, source: "builtin" });
+		expect(tool).toMatchObject({ imageCount: 1, source: "builtin", imageModel: { requested: "gpt-image-2" } });
 		expect(
 			(await client.request("sessions.getImages", { sessionId, toolCallId: tool.toolCallId })).images[0]?.data,
 		).toBe(png);
@@ -236,3 +236,90 @@ it("runs built-in tools over the gateway and scopes audio to its client", async 
 		await gateway.close();
 	}
 }, 20000);
+
+it.each(["service", "provider"])("discards a pending image request if its %s is disabled during auth", async (kind) => {
+	const home = temporary();
+	const models = await setupModels({}, home);
+	const id = await models.add("openai", { name: "A", apiKey: "test-key" });
+	const services = new AiServices({ home, providerEnv: {} }, models);
+	const image = { kind: "image", source: `provider:${id}`, enabled: true };
+	await services.save(image);
+	const auth = models.models.getAuth.bind(models.models);
+	vi.spyOn(models.models, "getAuth").mockImplementationOnce(async (...args) => {
+		const result = await auth(...args);
+		if (kind === "service") await services.save({ ...image, enabled: false });
+		else await models.setEnabled(id, false);
+		return result;
+	});
+	const fetch = vi.fn(async () => Response.json({ data: [{ b64_json: png }] }));
+	vi.stubGlobal("fetch", fetch);
+	await expect(generate(services, "test", false)).rejects.toThrow("settings changed");
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps Codex defaults and distinguishes a requested model from a reported model", async () => {
+	const home = temporary();
+	const account = Buffer.from(
+		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } }),
+	).toString("base64url");
+	const models = {
+		revision: 1,
+		providers: async () => [
+			{ id: "sub", type: "openai-codex", auth: { configured: true }, enabled: true, name: "ChatGPT" },
+		],
+		list: () => [],
+		models: {
+			getAuth: async () => ({ auth: { apiKey: `a.${account}.b`, baseUrl: "https://chatgpt.com/backend-api/codex" } }),
+		},
+	} as unknown as Parameters<typeof generate>[0]["models"];
+	const services = new AiServices({ home, providerEnv: {} }, models);
+	const image = { kind: "image", source: "provider:sub", enabled: true };
+	await services.save(image);
+	const choice = (await services.list()).find((s) => s.kind === "image")!.choices[0]!;
+	expect(choice.image?.route).toBe("codex");
+	expect(choice.fixedModel).toBeUndefined();
+	const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ data: [{ b64_json: png }] }));
+	vi.stubGlobal("fetch", fetch);
+	await expect(services.imageModels(image.source)).rejects.toThrow();
+	expect(fetch).not.toHaveBeenCalled();
+	expect((await generate(services, "test", false)).imageModel).toEqual({ requested: "gpt-image-2" });
+	const model = "gpt-image-2.6-sunburst";
+	await services.save({ ...image, model });
+	expect((await generate(services, "test", false)).imageModel).toEqual({ requested: model });
+	const [url, init] = fetch.mock.calls[1]!;
+	expect(url).toBe("https://chatgpt.com/backend-api/codex/images/generations");
+	expect(JSON.parse(String(init.body)).model).toBe(model);
+	fetch.mockResolvedValueOnce(Response.json({ model: "gpt-image-2.5", data: [{ b64_json: png }] }));
+	expect((await generate(services, "test", false)).imageModel).toEqual({ requested: model, reported: "gpt-image-2.5" });
+	fetch.mockResolvedValueOnce(new Response("not supported", { status: 400 }));
+	await expect(generate(services, "test", false)).rejects.toThrow("400");
+	expect(fetch).toHaveBeenCalledTimes(4);
+	await services.save(image);
+	expect((await services.route("image"))?.model).toBeUndefined();
+});
+it("stores image preferences by source and filters official image model listings", async () => {
+	const home = temporary();
+	const models = await setupModels({}, home);
+	const id = await models.add("openai", { name: "A", apiKey: "key123" });
+	const other = await models.add("openai", { name: "B", apiKey: "key456" });
+	const services = new AiServices({ home, providerEnv: {} }, models);
+	const a = { kind: "image", source: `provider:${id}`, enabled: true, model: "gpt-image-2.5-flare" };
+	const b = { ...a, source: `provider:${other}`, model: "my/custom-image" };
+	await services.save(a);
+	await services.save(b);
+	const choices = (await new AiServices({ home, providerEnv: {} }, models).list()).find(
+		(s) => s.kind === "image",
+	)!.choices;
+	for (const item of [a, b])
+		expect(choices.find((x) => x.id === item.source)?.image).toEqual({ route: "openai", savedModel: item.model });
+	const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({ data: ["gpt-6", "gpt-image-new", "gpt-image-new", "whisper-1"].map((id) => ({ id })) }),
+	);
+	vi.stubGlobal("fetch", fetch);
+	expect(await services.imageModels(a.source)).toEqual(["gpt-image-new"]);
+	expect(fetch).toHaveBeenCalledWith(
+		"https://api.openai.com/v1/models",
+		expect.objectContaining({ method: "GET", headers: expect.objectContaining({ authorization: "Bearer key123" }) }),
+	);
+	expect((await services.route("image"))?.model).toBe(b.model);
+});
