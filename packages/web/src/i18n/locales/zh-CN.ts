@@ -720,6 +720,7 @@ export const zhCN = {
 		stopFirst: "先停止当前轮次",
 		tokens: "{{tokens}} tokens",
 		tokensWithCost: "{{tokens}} tokens · {{cost}}",
+		tokenUnit: "单位：tokens",
 		tokenUsage: "{{used}} / {{total}}",
 		total: "合计",
 		unknownUsage: "下次回复后可见",

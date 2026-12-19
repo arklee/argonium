@@ -736,6 +736,7 @@ export const en = {
 		stopFirst: "Stops the current turn first",
 		tokens: "{{tokens}} tok",
 		tokensWithCost: "{{tokens}} tok · {{cost}}",
+		tokenUnit: "Unit: tokens",
 		tokenUsage: "{{used}} / {{total}}",
 		total: "Total",
 		unknownUsage: "unknown until the next reply",
