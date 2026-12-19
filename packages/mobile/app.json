@@ -9,8 +9,18 @@
 			"icon": "../web/public/apple-touch-icon.png",
 			"userInterfaceStyle": "automatic"
 		},
-		"android": { "package": "app.argonium.mobile" },
-		"plugins": [["expo-secure-store", { "faceIDPermission": false }]],
+		"android": {
+			"package": "app.argonium.mobile",
+			"versionCode": 2,
+			"allowBackup": false,
+			"icon": "../web/public/apple-touch-icon.png",
+			"blockedPermissions": [
+				"android.permission.SYSTEM_ALERT_WINDOW",
+				"android.permission.READ_EXTERNAL_STORAGE",
+				"android.permission.WRITE_EXTERNAL_STORAGE"
+			]
+		},
+		"plugins": [["expo-secure-store", { "faceIDPermission": false }], "./scripts/with-android-loopback.js"],
 		"web": { "bundler": "metro" }
 	}
 }

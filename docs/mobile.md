@@ -20,6 +20,35 @@ bun run --cwd packages/mobile web
 3. 开始另一轮，点停止。也可以在等待确认时打开左上角的会话列表，切到另一条会话，再从「等你确认」回来。各会话的草稿分开保存。
 4. 要在 iOS 或 Android 上试原生界面，用 `bun run --cwd packages/mobile start` 启动开发服务器，使用与 Expo SDK 58 兼容的客户端或开发构建。浏览器预览只用于检查交互和布局。
 
+### 在 Android 真机上安装测试 APK
+
+不需要 Android Studio、模拟器或 Expo 账号。使用 JDK 21 和 Android SDK 命令行工具。在 Mac 上，打包脚本默认从 `~/Library/Android/sdk` 找 SDK；其他位置请设置 `ANDROID_HOME`。首次准备环境时，用 SDK 管理器安装以下组件：
+
+```sh
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+sdkmanager --sdk_root="$ANDROID_HOME" platform-tools 'platforms;android-37.0' \
+  'build-tools;37.0.0' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+```
+
+在仓库根目录运行 `bun run --cwd packages/mobile apk`。这会生成 `packages/mobile/android` 工程，使用 Gradle Wrapper 打包，输出 `dist/argonium-mobile-preview.apk`。APK 支持 ARM64 和 32 位 ARM，内置 JavaScript，不需要 Metro。测试签名保存在 `.build.noindex/mobile-android/preview.p12`，不可用于正式发布。`bun run clean` 会清除测试签名，重新生成后不能覆盖安装旧签名的版本。
+
+先让 ADB 连上手机，以下两种方式任选其一：
+
+- USB：在手机开发者选项中开启 USB 调试，连接电脑并确认授权。
+- 同一 Wi-Fi（Android 11 及以上）：在开发者选项中打开「无线调试 → 使用配对码配对设备」。在电脑上运行 `adb pair 手机IP:配对端口`，按提示输入手机显示的配对码。返回无线调试主页，如果还没自动连上，运行 `adb connect 手机IP:连接端口`。两处显示的端口通常不同。这一步只授权 ADB 调试，不是给 Argonium 配对。
+
+确认 `adb devices` 显示 `device` 后，运行：
+
+```sh
+adb install -r dist/argonium-mobile-preview.apk
+adb reverse tcp:7980 tcp:7980
+```
+
+这里假设电脑运行的是 `7980` 端口的开发网关。在「连接电脑」页点「填入 ADB 转发地址 · 7980」，或手动输入 `http://127.0.0.1:7980`，再输入电脑「设置 → 设备」生成的 8 位配对码。端口转发仅在 ADB 连接期间有效，断开后需重新设置。独立 APK 只允许回环地址使用 HTTP，脱离 ADB 直连电脑仍需可信的 HTTPS 地址。
+
+需要调试界面时，`bun run --cwd packages/mobile android --device` 可启动调试构建和 Metro。Expo 调试构建和上面的 APK 使用不同签名，不能互相覆盖安装。
+
 ### 在 Mac 上运行 iOS 模拟器
 
 安装 Xcode、iOS 模拟器运行时和 CocoaPods 后，在仓库根目录运行以下命令。第一次构建会在 `packages/mobile/ios` 生成 Xcode 工程。该目录不入库，原生配置放在 [app.json](../packages/mobile/app.json)。
@@ -62,7 +91,7 @@ Release 构建内置 JavaScript 包，关闭开发服务器后仍可从模拟器
 
 ## 连接自己的电脑
 
-1. 保持网关运行。准备手机能访问的 HTTPS 网关根地址，需支持 `POST /pair` 和 WebSocket 升级。只连上同一个 Wi-Fi 不会自动建立连接。
+1. 保持网关运行。准备手机能访问的 HTTPS 网关根地址，需支持 `POST /pair` 和 WebSocket 升级。没有 HTTPS 时可用上面的 ADB 端口转发。只连上同一个 Wi-Fi 不会自动建立连接。
 2. 在电脑的「设置 → 设备」生成 [8 位直连配对码](sessions.md#连接和身份)。在手机「连接电脑」页填写地址和一次性配对码。浏览器预览跨源调试时，网关的 `ARGONIUM_ALLOWED_ORIGINS` 需要包含预览页的实际来源，保留仍在使用的其他来源。
 3. 打开已有会话，或点右上角「新建会话」选择电脑上的项目。支持无文件夹的网关还可以创建独立工作目录。无需事先在电脑新建对话。项目列表遵循电脑上的隐藏和置顶设置。会话按「等你确认」「进行中」「最近」分组，可按标题或项目名搜索。发送的消息会交给真实网关执行，可能使用模型额度。
 
