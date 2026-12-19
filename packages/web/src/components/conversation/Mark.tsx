@@ -1,9 +1,10 @@
-/** The same mark anchors the project rail and an empty conversation. */
+/** Monochrome version of public/favicon.svg, cropped for the rail and transcript. */
 export function Mark({ className }: { className: string }) {
 	return (
-		<svg aria-hidden="true" className={className} viewBox="0 0 40 40" fill="currentColor">
-			<path d="M4 30.7 16.3 6.4a4.15 4.15 0 0 1 7.4 0L36 30.7c1 2-.3 4.3-2.6 4.3H29L20 16.1 11 35H6.6c-2.3 0-3.6-2.3-2.6-4.3Z" />
-			<path d="m20 23.5 5.4 11.4H14.6Z" opacity=".6" />
+		<svg aria-hidden="true" className={className} viewBox="10 10 80 80" fill="currentColor">
+			<path opacity=".65" d="M44 28 61 26 74 54H54L46 37Z" />
+			<path d="M16 75 39 26Q42.75 18 50 18T61 26L63 30.3Q56 27.4 51 39L34 76Q32 80 28 80H19Q13.65 80 16 75Z" />
+			<path d="M41 77 46.6 65Q48 62 51 62H77.75L84 75Q86.35 80 81 80H43Q39.6 80 41 77Z" />
 		</svg>
 	);
 }

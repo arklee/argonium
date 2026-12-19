@@ -19,6 +19,7 @@
 		"typecheck": "npm run typecheck --workspaces --if-present",
 		"test": "npm run test --workspaces --if-present",
 		"verify": "npm run verify -w @argonium/gateway",
+		"icons": "node scripts/icons.mjs",
 		"lint": "biome check .",
 		"format": "biome check --write .",
 		"argonium": "npm run cli -w @argonium/gateway --",

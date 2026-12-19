@@ -382,6 +382,10 @@ async function openWindow() {
 		show: !SMOKE,
 		backgroundColor: "#171717",
 		title: "Argonium",
+		icon:
+			process.platform === "darwin"
+				? undefined
+				: join(here, PACKAGED ? "../icon.png" : "../../desktop-tauri/src-tauri/icons/icon.png"),
 		webPreferences: {
 			contextIsolation: true,
 			sandbox: true,

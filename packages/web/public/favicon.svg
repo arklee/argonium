@@ -1,1 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><title>Argon</title><style>.dark{display:none}@media (prefers-color-scheme:dark){.light{display:none}.dark{display:inline}}</style><defs><radialGradient id="light-bg" cx="50%" cy="46%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f6f6f8"/></radialGradient><radialGradient id="light-halo"><stop offset="0" stop-color="#d6c9fa" stop-opacity="0.55"/><stop offset="0.45" stop-color="#d6c9fa" stop-opacity="0.16"/><stop offset="1" stop-color="#d6c9fa" stop-opacity="0"/></radialGradient><filter id="light-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="13.72"/></filter><radialGradient id="dark-bg" cx="50%" cy="46%" r="70%"><stop offset="0" stop-color="#26252b"/><stop offset="1" stop-color="#18171c"/></radialGradient><radialGradient id="dark-halo"><stop offset="0" stop-color="#8d78d8" stop-opacity="0.55"/><stop offset="0.45" stop-color="#8d78d8" stop-opacity="0.16"/><stop offset="1" stop-color="#8d78d8" stop-opacity="0"/></radialGradient><filter id="dark-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="22.53"/></filter></defs><g class="light"><rect x="0" y="0" width="1024" height="1024" rx="230.4" fill="url(#light-bg)"/><circle cx="512" cy="512" r="471.04" fill="url(#light-halo)"/><circle cx="512" cy="512" r="317.44" fill="none" stroke="#7360c8" stroke-width="102.4" stroke-linecap="round" stroke-dasharray="70.12 179.2" transform="rotate(-73.83 512 512)"/><circle cx="512" cy="512" r="122.88" fill="#4a37a3"/></g><g class="dark"><rect x="0" y="0" width="1024" height="1024" rx="230.4" fill="url(#dark-bg)"/><circle cx="512" cy="512" r="471.04" fill="url(#dark-halo)"/><circle cx="512" cy="512" r="317.44" fill="none" stroke="#cbbcf2" stroke-width="102.4" stroke-linecap="round" stroke-dasharray="70.12 179.2" transform="rotate(-73.83 512 512)"/><circle cx="512" cy="512" r="122.88" fill="#fbfaff"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
+	<title>Argonium</title>
+	<defs>
+		<linearGradient id="pine" x1=".28" y1="0" x2=".62" y2="1">
+			<stop stop-color="#178c75"/>
+			<stop offset=".48" stop-color="#04675d"/>
+			<stop offset="1" stop-color="#003c39"/>
+		</linearGradient>
+		<linearGradient id="rim" x2="0" y2="1">
+			<stop stop-color="#fff" stop-opacity=".32"/>
+			<stop offset=".6" stop-color="#a4ffdc" stop-opacity=".06"/>
+			<stop offset="1" stop-color="#001715" stop-opacity=".22"/>
+		</linearGradient>
+		<linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="54" y1="30" x2="66" y2="54">
+			<stop stop-color="#108979"/>
+			<stop offset=".5" stop-color="#41cfaa"/>
+			<stop offset="1" stop-color="#80f6ce"/>
+		</linearGradient>
+		<linearGradient id="ribbon" x1=".5" y1=".1" x2=".18" y2="1">
+			<stop stop-color="#fffff8"/>
+			<stop offset=".48" stop-color="#e7fff5"/>
+			<stop offset="1" stop-color="#a1f6d9"/>
+		</linearGradient>
+		<linearGradient id="cursor" x1="0" y1=".25" x2=".95" y2=".5">
+			<stop stop-color="#f0ff99"/>
+			<stop offset="1" stop-color="#b8f956"/>
+		</linearGradient>
+	</defs>
+	<rect width="100" height="100" rx="22" fill="url(#pine)"/>
+	<rect x=".4" y=".4" width="99.2" height="99.2" rx="21.6" fill="none" stroke="url(#rim)" stroke-width=".8"/>
+	<path fill="url(#fold)" d="M44 28 61 26 74 54H54L46 37Z"/>
+	<path fill="url(#ribbon)" d="M16 75 39 26Q42.75 18 50 18T61 26L63 30.3Q56 27.4 51 39L34 76Q32 80 28 80H19Q13.65 80 16 75Z"/>
+	<path fill="url(#cursor)" d="M41 77 46.6 65Q48 62 51 62H77.75L84 75Q86.35 80 81 80H43Q39.6 80 41 77Z"/>
+</svg>

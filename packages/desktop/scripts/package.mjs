@@ -17,6 +17,7 @@ import { installWindowsSandbox } from "../../../scripts/windows-sandbox.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = join(here, "..");
 const root = join(desktop, "../..");
+const icons = join(root, "packages/desktop-tauri/src-tauri/icons");
 const require = createRequire(import.meta.url);
 const run = (command, args, options = {}) => execFileSync(command, args, { stdio: "inherit", cwd: root, ...options });
 const { version } = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8"));
@@ -45,6 +46,8 @@ if (process.platform === "darwin") {
 	set("CFBundleShortVersionString", version);
 	set("CFBundleVersion", version);
 	resources = join(product, "Contents/Resources");
+	set("CFBundleIconFile", "icon.icns");
+	cpSync(join(icons, "icon.icns"), join(resources, "icon.icns"));
 } else {
 	product = join(out, `Argonium-${process.platform}-${process.arch}`);
 	cpSync(electronDist, product, { recursive: true, verbatimSymlinks: true });
@@ -57,6 +60,7 @@ rmSync(join(resources, "default_app.asar"), { force: true });
 const app = join(resources, "app");
 mkdirSync(join(app, "gateway"), { recursive: true });
 if (process.platform === "win32") installWindowsSandbox(join(app, "gateway"), process.arch);
+if (process.platform !== "darwin") cpSync(join(icons, "icon.png"), join(app, "icon.png"));
 cpSync(join(desktop, "src"), join(app, "src"), { recursive: true });
 cpSync(join(root, "packages/web/dist"), join(app, "web"), { recursive: true });
 writeFileSync(
