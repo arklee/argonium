@@ -73,6 +73,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 	);
 	const factories = slots.map((tab) => ({
 		id: tab.id,
+		preload: tab.preload,
 		Icon: tab.id === "files" ? FolderTree : tab.icon,
 		label:
 			tab.id === "files"
@@ -256,8 +257,8 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 						</Button>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end" className="min-w-44">
-						{factories.map(({ id, label, Icon, open }) => (
-							<DropdownMenuItem key={id} onSelect={open}>
+						{factories.map(({ id, label, Icon, open, preload }) => (
+							<DropdownMenuItem key={id} onSelect={open} onPointerEnter={preload} onFocus={preload}>
 								<Icon className="size-4" />
 								{label}
 							</DropdownMenuItem>
@@ -279,11 +280,13 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 				<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6">
 					<div className="w-full max-w-60 space-y-1">
 						<h3 className="mb-3 px-3 text-xs font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
-						{factories.map(({ id, label, Icon, open }) => (
+						{factories.map(({ id, label, Icon, open, preload }) => (
 							<Button
 								key={id}
 								variant="ghost"
 								className="h-10 w-full justify-start gap-3 rounded-xl px-3 hover:bg-sidebar-accent/60"
+								onPointerEnter={preload}
+								onFocus={preload}
 								onClick={open}
 							>
 								<Icon className="size-4 text-muted-foreground" />

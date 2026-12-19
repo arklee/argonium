@@ -16,7 +16,7 @@ import { Sidebar, SidebarToggle } from "@/components/Sidebar";
 import { SshAuthDialog } from "@/components/SshAuthDialog";
 import { SshConnectionsDialog } from "@/components/SshConnectionsDialog";
 import { StatusBanner } from "@/components/StatusBanner";
-import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import { SettingsDialog } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Toaster } from "@/components/ui/sonner";

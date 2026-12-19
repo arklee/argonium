@@ -16,13 +16,15 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { lazyFeature } from "@/components/lazyFeature";
 import { formatDuration } from "@/lib/format";
 import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
 import { useTreeView } from "@/stores/tree-view";
-import { JobLog } from "./JobLog";
+
+const JobLog = lazyFeature(() => import("./JobLog").then((m) => m.JobLog));
 
 function openLog(sessionId: string, job: SessionJob) {
 	useSidePanel.getState().selectTab({

@@ -32,8 +32,10 @@ const TOKEN = randomUUID();
 let gateway: ChildProcess | undefined;
 async function startGateway(extraEnv: Record<string, string> = {}) {
 	const bundle = process.env.ARGONIUM_VERIFY_BUNDLE;
+	const executable = process.env.ARGONIUM_VERIFY_EXECUTABLE;
 	const args = bundle ? [bundle, "serve"] : [join(here, "../src/main.ts")];
-	const child = spawn(process.execPath, ["--no-install", "--no-env-file", ...args], {
+	const params = executable ? ["serve"] : ["--no-install", "--no-env-file", ...args];
+	const child = spawn(executable ?? process.execPath, params, {
 		cwd: join(here, ".."),
 		env: {
 			// Keep real providers, relay settings and user-level gateway configuration out of the test.

@@ -30,12 +30,18 @@ export interface GatewayConfig {
 	relay?: { url: string; gatewayId: string };
 }
 
+// AOT modules have virtual URLs. Resolve external resources relative to the installed executable.
+declare const ARGONIUM_AOT: boolean;
+export const nativeRoot =
+	typeof ARGONIUM_AOT !== "undefined" && ARGONIUM_AOT ? dirname(dirname(process.execPath)) : undefined;
+
 /** The web client built by `bun run build`, served from the gateway's own origin when it exists. */
 // Next to the source tree (packages/web/dist), or next to a packaged gateway's folder (scripts/package-gateway.mjs).
-const BUNDLED_WEB =
-	["../../web/dist", "../web/dist"]
-		.map((path) => join(dirname(fileURLToPath(import.meta.url)), path))
-		.find((path) => existsSync(join(path, "index.html"))) ?? "";
+const BUNDLED_WEB = nativeRoot
+	? join(nativeRoot, "web/dist")
+	: (["../../web/dist", "../web/dist"]
+			.map((path) => join(dirname(fileURLToPath(import.meta.url)), path))
+			.find((path) => existsSync(join(path, "index.html"))) ?? "");
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
 	const home = env.ARGONIUM_HOME ?? join(homedir(), ".argonium");

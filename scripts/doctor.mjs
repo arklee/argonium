@@ -18,7 +18,7 @@ function tool(command, ...args) {
 	const result = spawnSync(command, args, { encoding: "utf8", timeout: 10000 });
 	check(command, result.status === 0, (result.stdout || result.stderr || result.error?.message || "").split("\n")[0]);
 }
-check("Bun", Bun.semver.satisfies(Bun.version, ">=1.4.5") && typeof Bun.Terminal === "function", Bun.version);
+check("Bun", Bun.semver.satisfies(Bun.version, ">=1.5.0") && typeof Bun.Terminal === "function", Bun.version);
 const require = createRequire(import.meta.url);
 const deps = ["typescript", "esbuild", "@biomejs/biome/package.json", "vite"];
 if (target === "desktop") deps.push("@tauri-apps/cli/tauri.js");

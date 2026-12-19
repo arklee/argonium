@@ -6,9 +6,14 @@
 
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import type { FileDiff } from "@argonium/shared";
-import { diffLines } from "diff";
 import { canonical } from "./exec/policy.ts";
 import { fileToolPath } from "./file-operations.ts";
+
+declare const Bun: {
+	diff: {
+		lines(before: string, after: string): { value: string; added: boolean; removed: boolean }[];
+	};
+};
 
 const MAX_BYTES = 1024 * 1024;
 const CONTEXT = 4;
@@ -35,9 +40,10 @@ export function approvalFileVersion(path: string): string | undefined {
 
 /** Changed lines with a few unchanged ones around them; "..." stands for what is left out. */
 export function displayDiff(before: string, after: string): string {
+	if (before === after) return "";
 	const width = String(Math.max(before.split("\n").length, after.split("\n").length)).length;
 	const number = (line: number) => String(line).padStart(width, " ");
-	const parts = diffLines(before, after);
+	const parts = Bun.diff.lines(before, after);
 	const output: string[] = [];
 	let oldLine = 1;
 	let newLine = 1;

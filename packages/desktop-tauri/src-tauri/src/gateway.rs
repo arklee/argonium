@@ -57,14 +57,24 @@ impl Gateway {
                     return Err("The managed gateway is still running but did not answer".into());
                 }
             }
-            let bun = runtime.join(if cfg!(windows) { "bun.exe" } else { "bin/bun" });
-            let mut cmd = Command::new(bun);
-            cmd.args(["--no-env-file", "--no-install"]).arg(format!(
-                "--config={}",
-                runtime.join("bunfig.toml").display()
-            ));
-            cmd.arg(runtime.join("gateway/gateway.mjs"))
-                .arg("serve")
+            let mut cmd = if cfg!(feature = "aot-gateway") {
+                Command::new(runtime.join("bin").join(if cfg!(windows) {
+                    "argonium.exe"
+                } else {
+                    "argonium"
+                }))
+            } else {
+                let bun = runtime.join(if cfg!(windows) { "bun.exe" } else { "bin/bun" });
+                let mut cmd = Command::new(bun);
+                cmd.args(["--no-env-file", "--no-install"])
+                    .arg(format!(
+                        "--config={}",
+                        runtime.join("bunfig.toml").display()
+                    ))
+                    .arg(runtime.join("gateway/gateway.mjs"));
+                cmd
+            };
+            cmd.arg("serve")
                 .env("ARGONIUM_HOME", &self.home)
                 .env("ARGONIUM_PORT", self.port.to_string())
                 .env(

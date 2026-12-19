@@ -17,12 +17,13 @@
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type WebSocket, WebSocketServer } from "ws";
+import { serveWeb } from "../../server/web-assets.ts";
 
 const PORT = Number(process.env.RELAY_PORT ?? 7900);
 const HOST = process.env.RELAY_HOST ?? "0.0.0.0";
@@ -133,18 +134,6 @@ function serveClient(socket: WebSocket, gatewayId: string) {
 
 // ---- http -------------------------------------------------------------------------------------------------------
 
-const MIME: Record<string, string> = {
-	".html": "text/html; charset=utf-8",
-	".js": "text/javascript; charset=utf-8",
-	".css": "text/css; charset=utf-8",
-	".json": "application/json",
-	".webmanifest": "application/manifest+json",
-	".svg": "image/svg+xml",
-	".png": "image/png",
-	".woff2": "font/woff2",
-	".wasm": "application/wasm",
-};
-
 const http = createServer((request, response) => {
 	const path = new URL(request.url ?? "/", "http://relay").pathname;
 	if (path === "/healthz") {
@@ -157,16 +146,7 @@ const http = createServer((request, response) => {
 		response.writeHead(404).end("This relay does not serve the web client.");
 		return;
 	}
-	const requested = normalize(join(WEB_ROOT, path));
-	const file =
-		requested.startsWith(WEB_ROOT) && existsSync(requested) && statSync(requested).isFile()
-			? requested
-			: join(WEB_ROOT, "index.html");
-	response.writeHead(200, {
-		"content-type": MIME[extname(file)] ?? "application/octet-stream",
-		"cache-control": /\/assets\//.test(file) ? "public, max-age=31536000, immutable" : "no-store",
-	});
-	response.end(readFileSync(file));
+	void serveWeb(WEB_ROOT, path, request, response);
 });
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });

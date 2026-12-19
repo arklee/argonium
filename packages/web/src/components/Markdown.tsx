@@ -1,13 +1,8 @@
 import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { createMathPlugin } from "@streamdown/math";
-import { stableTail, streamingBlocks } from "@/lib/transcript/stream-blocks";
-import "katex/dist/katex.min.css";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
-	type CodeHighlighterPlugin,
 	type Components,
 	defaultComponents,
 	defaultRehypePlugins,
@@ -19,22 +14,36 @@ import { ImageContextMenu } from "@/components/Images";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { t } from "@/i18n";
 import { fileLinkTarget, isWrappedFileLink, rehypeFileLinks } from "@/lib/file-links";
-import { normalizeMath } from "@/lib/math-delimiters";
+import { prepareMath } from "@/lib/math-delimiters";
 import { useSmoothText } from "@/lib/smooth-text";
+import { settledCode } from "@/lib/syntax-highlight";
 import { useShikiThemes } from "@/lib/theme";
+import { stableTail, streamingBlocks } from "@/lib/transcript/stream-blocks";
 import { useRemoteEnvironmentName } from "@/stores/desktop";
 
-// Single-dollar inline math is on; normalizeMath escapes dollars that do not pair (currency) before parsing.
-// Render live code as plain lines using the same block geometry. Shiki runs when the fence closes.
-const baseCode: CodeHighlighterPlugin = code;
-const settledCode: CodeHighlighterPlugin = {
-	...code,
-	highlight(options, report) {
-		if (options.isIncomplete) return { tokens: options.code.split("\n").map((content) => [{ content }]) };
-		return baseCode.highlight(options, report);
-	},
-};
-const plugins = { code: settledCode, cjk, math: createMathPlugin({ singleDollarTextMath: true }) };
+const basePlugins = { code: settledCode, cjk };
+type MathPlugin = typeof import("@/lib/markdown-math").math;
+let loadedMath: MathPlugin | undefined;
+
+function useMarkdownPlugins(hasMath: boolean) {
+	const [math, setMath] = useState(loadedMath);
+	useEffect(() => {
+		if (!hasMath || math) return;
+		let active = true;
+		void import("@/lib/markdown-math")
+			.then((module) => {
+				loadedMath = module.math;
+				if (active) setMath(module.math);
+			})
+			.catch(() => {
+				/* Keep the Markdown readable when the optional chunk is unavailable. */
+			});
+		return () => {
+			active = false;
+		};
+	}, [hasMath, math]);
+	return useMemo(() => (math && hasMath ? { ...basePlugins, math } : basePlugins), [math, hasMath]);
+}
 // Code blocks are flat cards without line numbers; copying is enough (see .argon-markdown in index.css).
 const controls = { code: { copy: true, download: false } } as const;
 
@@ -132,10 +141,11 @@ function MarkdownContent({ text, streaming, cwd, allowFiles = true }: MarkdownPr
 	const smooth = useSmoothText(text, Boolean(streaming));
 	const animating = Boolean(streaming) || smooth.pending;
 	const split = useMemo(streamingBlocks, []);
-	const source = useMemo(
-		() => normalizeMath(animating ? stableTail(smooth.text) : smooth.text),
+	const { source, hasMath } = useMemo(
+		() => prepareMath(animating ? stableTail(smooth.text) : smooth.text),
 		[smooth.text, animating],
 	);
+	const plugins = useMarkdownPlugins(hasMath);
 	const translations = useMemo(
 		() => ({
 			...t("markdown", { returnObjects: true }),

@@ -1,9 +1,10 @@
 import type { FileDiff } from "@argonium/shared";
-import { MessageSquarePlus } from "lucide-react";
-import { Fragment, useMemo, useRef } from "react";
+import { ChevronDown, MessageSquarePlus } from "lucide-react";
+import { type ComponentProps, Fragment, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { HighlightedTokens } from "@/components/HighlightedCode";
 import { CommentBox } from "@/components/ReviewComments";
+import { Button } from "@/components/ui/button";
 import { useHighlightedLines } from "@/lib/syntax-highlight";
 import { cn } from "@/lib/utils";
 import { addComment, type CommentedDiffRow, type DiffComment, useReviewComments } from "@/stores/review-comments";
@@ -95,7 +96,34 @@ function selectedRows(table: HTMLElement): [number, number] | undefined {
 	return [Math.min(a, b), Math.max(a, b)];
 }
 
-export function DiffView({
+const PAGE_LINES = 400;
+
+/** Append rows without renumbering selections, comment anchors or review jump targets. */
+export function DiffView({ diff, focusIndex, ...props }: ComponentProps<typeof DiffTable> & { focusIndex?: number }) {
+	const { t } = useTranslation();
+	const [requested, setRequested] = useState(PAGE_LINES);
+	const limit = Math.max(requested, (focusIndex ?? -1) + 1);
+	const lines = useMemo(() => diff.split("\n"), [diff]);
+	const more = lines.length - limit;
+	return (
+		<>
+			<DiffTable {...props} diff={more > 0 ? lines.slice(0, limit).join("\n") : diff} />
+			{more > 0 && (
+				<Button
+					className="w-full rounded-none"
+					size="sm"
+					variant="ghost"
+					onClick={() => setRequested(limit + PAGE_LINES)}
+				>
+					<ChevronDown />
+					{t("chat.reviewMore", { number: String(Math.min(more, PAGE_LINES)) })}
+				</Button>
+			)}
+		</>
+	);
+}
+
+function DiffTable({
 	diff,
 	path,
 	className,

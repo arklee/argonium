@@ -14,9 +14,9 @@ import {
 import { PromptTab } from "@/components/profiles/ProfileEditor";
 import { KeyFeatureSwitches, PresetCards, Segmented, StepList, WorkModeFields } from "@/components/profiles/parts";
 import { ColorSchemeGroup } from "@/components/settings/ColorSchemePicker";
+import { FontInput } from "@/components/settings/FontPicker";
 import { PluginsSection } from "@/components/settings/PluginsSection";
 import { ProvidersSection } from "@/components/settings/ProvidersSection";
-import { FontInput } from "@/components/settings/SettingsDialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { getLanguagePreference, type LanguagePreference, setLanguagePreference } from "@/i18n";

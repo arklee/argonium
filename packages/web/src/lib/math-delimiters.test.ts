@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeMath } from "./math-delimiters";
+import { normalizeMath, prepareMath } from "./math-delimiters";
 
 describe("normalizeMath", () => {
 	it("leaves text without math untouched", () => {
@@ -55,5 +55,14 @@ describe("normalizeMath", () => {
 
 	it("skips an unclosed fence while streaming", () => {
 		expect(normalizeMath("text\n```js\nconst a = `$5`")).toBe("text\n```js\nconst a = `$5`");
+	});
+});
+
+describe("loading the math renderer", () => {
+	it.each(["$5 and $10", "`$x$`", "~~~sh\n$x$\n~~~", "\\$x\\$", "$a + "])("keeps %s lightweight", (text) => {
+		expect(prepareMath(text).hasMath).toBe(false);
+	});
+	it.each(["$x$", "$$x", "\\[x", "\\(x\\)", "before `code` then $x$"])("recognizes %s", (text) => {
+		expect(prepareMath(text).hasMath).toBe(true);
 	});
 });

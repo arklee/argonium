@@ -16,8 +16,8 @@ import assets from "./runtime-assets.json" with { type: "json" };
 
 const cache = join(root, "packages/gateway/dist/runtime-cache");
 const bunLicense = {
-	url: "https://raw.githubusercontent.com/oven-sh/bun/bun-v1.4.5/LICENSE.md",
-	integrity: "sha256-Ni/jLJVOyCkkC9dCnFPXBe7wjGv6Rf/C0CAF+FfLpN0=",
+	url: "https://raw.githubusercontent.com/oven-sh/bun/bun-v1.5.0/LICENSE.md",
+	integrity: "sha256-FvJDA88Ju+pTIzmYLXZpPhJvyLqoYjgnlBn6hpJusf8=",
 };
 
 // Integrity comes from npm dist.integrity or the upstream GitHub release asset digest.
@@ -65,10 +65,15 @@ export function installSearchTools(runtime, target) {
 	}
 }
 
+export function installBunLicense(runtime) {
+	mkdirSync(join(runtime, "licenses"), { recursive: true });
+	copyFileSync(verified(bunLicense, "bun-1.5.0-LICENSE.md"), join(runtime, "licenses/bun.md"));
+}
+
 export function installBun(runtime, target, executable) {
 	const pins = targetAssets(target);
 	const config = join(runtime, "bunfig.toml");
-	mkdirSync(join(runtime, "licenses"), { recursive: true });
+	installBunLicense(runtime);
 	writeFileSync(config, '[install]\nauto = "disable"\n');
 	const windows = target.startsWith("win32-");
 	const dest = join(runtime, windows ? "bun.exe" : "bin/bun");
@@ -84,7 +89,6 @@ export function installBun(runtime, target, executable) {
 		extract(verified(pins.bun), windows ? "package/bin/bun.exe" : "package/bin/bun", dest);
 	}
 	chmodSync(dest, 0o755);
-	copyFileSync(verified(bunLicense, "bun-1.4.5-LICENSE.md"), join(runtime, "licenses/bun.md"));
 	if (target === `${process.platform}-${process.arch}`) {
 		const info = execFileSync(
 			dest,
@@ -97,7 +101,7 @@ export function installBun(runtime, target, executable) {
 			],
 			{ cwd: runtime, encoding: "utf8" },
 		).trim();
-		if (info !== `1.4.5-${target}-function`)
-			throw new Error(`Expected Bun 1.4.5 with Terminal for ${target}, got ${info}`);
+		if (info !== `1.5.0-${target}-function`)
+			throw new Error(`Expected Bun 1.5.0 with Terminal for ${target}, got ${info}`);
 	}
 }

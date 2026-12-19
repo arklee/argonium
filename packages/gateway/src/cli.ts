@@ -10,14 +10,16 @@
  */
 
 import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { WebSocketAgentClient } from "@argonium/shared";
 import { registerLazyOAuthFlows } from "@earendil-works/pi-ai/lazy-oauth";
 import WebSocket from "ws";
-import { loadConfig } from "./config.ts";
+import { loadConfig, nativeRoot } from "./config.ts";
 
 const [command = "serve", ...args] = process.argv.slice(2);
 
 if (command === "serve") {
+	if (nativeRoot) process.env.ARGONIUM_BUNDLED_TOOLS = join(nativeRoot, "tools");
 	// Include pi-ai OAuth modules in standalone builds before resolving provider credentials.
 	registerLazyOAuthFlows();
 	await import("./main.ts");

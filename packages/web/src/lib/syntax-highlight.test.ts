@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { tokenize } from "./highlight-engine";
 import {
-	highlightLines,
+	type HighlightRequest,
+	highlightBlocks,
 	isTooLargeToHighlight,
 	MAX_HIGHLIGHT_CHARS,
 	MAX_HIGHLIGHT_LINE_LENGTH,
 	MAX_HIGHLIGHT_LINES,
-	resolveHighlightLanguage,
-	type ThemedToken,
-	tokenStyle,
-} from "./syntax-highlight";
+	type Source,
+} from "./highlight-types";
+import { resolveHighlightLanguage, type ThemedToken, tokenStyle } from "./syntax-highlight";
 
 describe("resolveHighlightLanguage", () => {
 	it("resolves explicit languages and aliases", () => {
@@ -84,6 +85,14 @@ describe("tokenStyle", () => {
 		});
 	});
 });
+
+async function highlightLines(
+	input: Source,
+	language: HighlightRequest["language"],
+	themes: HighlightRequest["themes"],
+) {
+	return (await tokenize({ blocks: highlightBlocks(input), language, themes }))?.tokens;
+}
 
 describe("highlightLines", () => {
 	it("resets the grammar across gaps and keeps old and new context separate", async () => {

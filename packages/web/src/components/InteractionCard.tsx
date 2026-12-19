@@ -3,6 +3,7 @@ import { ChevronDown, ExternalLink, ShieldAlert, ShieldCheck } from "lucide-reac
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DiffStat } from "@/components/DiffView";
+import { lazyFeature } from "@/components/lazyFeature";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -21,7 +22,8 @@ import { useIsAdmin, useIsCreator } from "@/stores/users";
 import { displayFor, rendererFor, type ToolView } from "@/tools";
 import { AskCard } from "./AskCard";
 import { PlanApprovalCard } from "./PlanApprovalCard";
-import { TuiCard } from "./TuiCard";
+
+const TuiCard = lazyFeature(() => import("./TuiCard").then((m) => m.TuiCard));
 
 /** A pending request from the agent (tool approval or an extension dialog). Owned by the backend. */
 export function InteractionCard({

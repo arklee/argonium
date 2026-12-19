@@ -55,6 +55,7 @@ export interface SlotMap {
 		icon: SlotIcon;
 		title: SlotLabel;
 		component: ComponentType<SidePanelTabProps>;
+		preload?(): void;
 		/** Preserve local state while inactive, with effects disconnected. */
 		keepAlive?: boolean;
 		main?: {

@@ -1,13 +1,15 @@
 import { ChartPie, FileText, GitBranch, ListTodo, ListTree, SquareTerminal } from "lucide-react";
-import { ContextPanel } from "@/components/ContextPanel";
-import { ExecutionPanel } from "@/components/ExecutionPanel";
 import { FileEditorMainView, FilesTab } from "@/components/FilePanel";
-import { GitTab } from "@/components/GitTab";
 import { JobsPanel } from "@/components/JobsPanel";
-import { TerminalTab } from "@/components/TerminalTab";
+import { lazyFeature } from "@/components/lazyFeature";
 import { canExpandEditor, fileNavigationService } from "@/gui/adapters/file-navigation";
 import { gitHistoryCommand, openTerminalCommand } from "@/gui/adapters/panel-commands";
 import { registerSlot } from "./registry";
+
+const GitTab = lazyFeature(() => import("@/components/GitTab").then((m) => m.GitTab));
+const TerminalTab = lazyFeature(() => import("@/components/TerminalTab").then((m) => m.TerminalTab));
+const ContextPanel = lazyFeature(() => import("@/components/ContextPanel").then((m) => m.ContextPanel));
+const ExecutionPanel = lazyFeature(() => import("@/components/ExecutionPanel").then((m) => m.ExecutionPanel));
 
 /**
  * Built-in features registered into the GUI slots (decisions D28). They use the same slots an extension would,
@@ -37,6 +39,7 @@ export function registerBuiltinSlots(): void {
 		icon: GitBranch,
 		title: (t) => t("sidePanel.git"),
 		component: GitTab,
+		preload: GitTab.preload,
 		keepAlive: true,
 		commands: { "git.history": gitHistoryCommand },
 	});
@@ -47,6 +50,7 @@ export function registerBuiltinSlots(): void {
 		icon: SquareTerminal,
 		title: (t) => t("sidePanel.terminal"),
 		component: TerminalTab,
+		preload: TerminalTab.preload,
 		commands: { "terminal.open": openTerminalCommand },
 	});
 	registerSlot("sidePanel.tab", {
@@ -63,6 +67,7 @@ export function registerBuiltinSlots(): void {
 		icon: ListTree,
 		title: (t) => t("execution.title"),
 		component: ExecutionPanel,
+		preload: ExecutionPanel.preload,
 	});
 	registerSlot("sidePanel.tab", {
 		id: "context",
@@ -71,5 +76,6 @@ export function registerBuiltinSlots(): void {
 		icon: ChartPie,
 		title: (t) => t("context.title"),
 		component: ContextPanel,
+		preload: ContextPanel.preload,
 	});
 }

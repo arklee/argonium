@@ -11,10 +11,17 @@
  * `\[` or `$$` opens a display block that remend completes; an unclosed `$` or `\(` stays text until it closes.
  */
 export function normalizeMath(text: string): string {
-	if (!/[$\\]/.test(text)) return text;
+	return prepareMath(text).source;
+}
+
+/** Use the same delimiter decisions for loading KaTeX and for rendering. */
+export function prepareMath(text: string) {
+	const result = { source: text, hasMath: false };
+	if (!/[$\\]/.test(text)) return result;
 	let out = "";
-	for (const segment of splitCode(text)) out += segment.code ? segment.text : normalizeProse(segment.text);
-	return out;
+	for (const segment of splitCode(text)) out += segment.code ? segment.text : normalizeProse(segment.text, result);
+	result.source = out;
+	return result;
 }
 
 type Segment = { code: boolean; text: string };
@@ -94,7 +101,7 @@ function findBacktickRun(text: string, from: number, length: number): number {
 	return -1;
 }
 
-function normalizeProse(text: string): string {
+function normalizeProse(text: string, result: { hasMath: boolean }): string {
 	let out = "";
 	let i = 0;
 	while (i < text.length) {
@@ -110,12 +117,14 @@ function normalizeProse(text: string): string {
 				out += "\\(";
 				i += 2;
 			} else {
+				result.hasMath = true;
 				out += `$${body}$`;
 				i = close + 2;
 			}
 		} else if (ch === "\\" && next === "[") {
 			const close = text.indexOf("\\]", i + 2);
 			const body = (close === -1 ? text.slice(i + 2) : text.slice(i + 2, close)).trim();
+			result.hasMath = true;
 			const indent = lineIndent(text, i);
 			out += `\n${indent}$$\n${indent}${body}${close === -1 ? "" : `\n${indent}$$\n`}`;
 			i = close === -1 ? text.length : close + 2;
@@ -123,6 +132,7 @@ function normalizeProse(text: string): string {
 			out += ch + (next ?? "");
 			i += 2;
 		} else if (ch === "$" && next === "$") {
+			result.hasMath = true;
 			const close = text.indexOf("$$", i + 2);
 			const end = close === -1 ? text.length : close + 2;
 			out += text.slice(i, end);
@@ -133,6 +143,7 @@ function normalizeProse(text: string): string {
 				out += "\\$";
 				i++;
 			} else {
+				result.hasMath = true;
 				out += text.slice(i, close + 1);
 				i = close + 1;
 			}

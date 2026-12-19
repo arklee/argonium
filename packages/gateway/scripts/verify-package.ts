@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { WebSocketAgentClient } from "@argonium/shared";
 
 const root = resolve(process.argv[2] ?? ".");
-const offline = process.argv.includes("--offline");
+const aot = process.argv.includes("--aot");
+const offline = aot || process.argv.includes("--offline");
 const windows = process.platform === "win32";
 const dir = mkdtempSync(join(tmpdir(), "argonium package "));
 const cwd = join(dir, "project");
@@ -17,8 +18,8 @@ mkdirSync(cwd);
 writeFileSync(join(cwd, "needle-test.txt"), "text-to-find");
 const token = randomUUID();
 const child = spawn(
-	windows ? "cmd.exe" : join(root, "bin/argonium"),
-	windows ? ["/d", "/c", "bin\\argonium.cmd"] : [],
+	windows ? (aot ? join(root, "bin/argonium.exe") : "cmd.exe") : join(root, "bin/argonium"),
+	windows && !aot ? ["/d", "/c", "bin\\argonium.cmd"] : [],
 	{
 		cwd: root,
 		env: {
@@ -59,7 +60,17 @@ try {
 		});
 	});
 	const host = `127.0.0.1:${port}`;
-	assert.match(await (await fetch(`http://${host}/`)).text(), /id="root"/);
+	const page = await (await fetch(`http://${host}/`)).text();
+	assert.match(page, /id="root"/);
+	const entry = page.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
+	assert(entry, "Missing Web entry");
+	const original = readFileSync(join(root, "web/dist", entry));
+	for (const encoding of ["br", "gzip", "identity"]) {
+		const result = await fetch(`http://${host}${entry}`, { headers: { "Accept-Encoding": encoding } });
+		assert.equal(result.headers.get("content-encoding"), encoding === "identity" ? null : encoding);
+		assert.equal(result.headers.get("vary"), "Accept-Encoding");
+		assert(original.equals(Buffer.from(await result.arrayBuffer())), encoding);
+	}
 	client = new WebSocketAgentClient({ url: `ws://${host}`, token, clientName: "package-test" });
 	const { state } = await client.request("sessions.create", { cwd });
 	assert(client.hasCapability("terminal"));
@@ -78,7 +89,12 @@ try {
 		});
 		assert(completion?.items.some((item) => item.value.includes("needle-test.txt")));
 	}
-	console.log("PASS", process.platform, offline ? "offline gateway, Web, PTY, rg, fd" : "Bun gateway, Web, PTY");
+	console.log(
+		"PASS",
+		process.platform,
+		aot ? "AOT" : "Bun",
+		offline ? "offline gateway, Web, PTY, rg, fd" : "gateway, Web, PTY",
+	);
 } finally {
 	client?.close();
 	child.stdin.end();

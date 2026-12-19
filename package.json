@@ -10,7 +10,7 @@
 		"!packages/desktop"
 	],
 	"engines": {
-		"bun": ">=1.4.5"
+		"bun": ">=1.5.0"
 	},
 	"scripts": {
 		"doctor": "bun --no-env-file scripts/doctor.mjs",
@@ -41,8 +41,10 @@
 		"desktop": "bun --no-env-file packages/desktop-tauri/run.mjs desktop",
 		"client": "bun --no-env-file packages/desktop-tauri/run.mjs client",
 		"package:desktop": "bun --no-env-file packages/desktop-tauri/run.mjs desktop --package",
+		"package:desktop:aot": "bun --no-env-file packages/desktop-tauri/run.mjs desktop --package --aot",
 		"package:client": "bun --no-env-file packages/desktop-tauri/run.mjs client --package",
 		"smoke:desktop:mac": "bun --no-env-file packages/desktop-tauri/smoke.mjs",
+		"package:gateway:aot": "bun --no-env-file scripts/package-gateway.mjs --aot",
 		"package:gateway:offline": "bun --no-env-file scripts/package-gateway.mjs --offline",
 		"package:gateway": "bun --no-env-file scripts/package-gateway.mjs",
 		"relay": "bun --no-env-file packages/relay/src/main.ts",
@@ -53,5 +55,5 @@
 		"esbuild": "^0.28.2",
 		"typescript": "^5.9.0"
 	},
-	"packageManager": "bun@1.4.5"
+	"packageManager": "bun@1.5.0"
 }

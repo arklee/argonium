@@ -8,21 +8,24 @@ macOS、Windows 和 Linux 统一使用 Tauri。在目标系统的仓库根目录
 | ------- | ------------------------ | ------------------------- | ------------------------------------------------------ |
 | Desktop | `bun run desktop`        | `bun run package:desktop` | Tauri 2、Web、Bun、Gateway、PTY、rg 和 fd              |
 | Client  | `bun run client`         | `bun run package:client`  | Tauri 2 和 Web。需连接正在运行的网关，可用一次性配对码 |
-| Gateway | `bun run argonium serve` | `bun run package:gateway` | 轻量版 CLI、Web 和 PTY。目标机需要 Bun 1.4.5+          |
+| Gateway | `bun run argonium serve` | `bun run package:gateway` | 轻量版 CLI、Web 和 PTY。目标机需要 Bun 1.5.0+          |
 
-先执行 `bun install --frozen-lockfile`，桌面开发机另需 Rust stable 和 [Tauri 的平台依赖](https://v2.tauri.app/start/prerequisites/)。按当前操作系统和 CPU 架构构建。完整版用 curl 和 tar 组装运行时，按[清单](../scripts/runtime-assets.json)校验 Bun 1.4.5、ripgrep 和 fd 的归档。构建缓存位于 `packages/gateway/dist/runtime-cache`。重复构建可加 `--skip-web` 复用已有 Web 产物。
+先执行 `bun install --frozen-lockfile`，桌面开发机另需 Rust stable 和 [Tauri 的平台依赖](https://v2.tauri.app/start/prerequisites/)。按当前操作系统和 CPU 架构构建。完整版用 curl 和 tar 组装运行时，按[清单](../scripts/runtime-assets.json)校验 Bun 1.5.0、ripgrep 和 fd 的归档。构建缓存位于 `packages/gateway/dist/runtime-cache`。重复构建可加 `--skip-web` 复用已有 Web 产物。
 
 默认安装包在 `packages/desktop-tauri/src-tauri/target/release/bundle/`。macOS 下构建完成会把裸应用移到 `.build.noindex/tauri/release/`，供冒烟测试使用，减少 Spotlight 里的重复入口。显式设置 `CARGO_TARGET_DIR` 时保留自定义输出路径。独立网关在仓库根目录的 `dist/`。不同壳使用不同的浏览器存储，已有远端连接需要重新配对。网关数据仍在 `~/.argonium` 或 `ARGONIUM_HOME`。
 
+完整版另有实验性构建 `bun run package:desktop:aot`，仅把随包 Gateway 编译为原生可执行文件。macOS 默认将该版本的裸应用放在 `.build.noindex/tauri/release/aot/`。常规构建和发布流程不启用 AOT。参见 [AOT 构建和验证](bun-runtime.md#可选的-aot-网关)。
+
 ## 独立网关
 
-所有版本都包含同一份 Gateway 和 Web 静态页面。解压版从包内运行 `bin/argonium`，Windows 使用 `bin\argonium.cmd`。默认监听本机 127.0.0.1 的 7979 端口，数据放在用户目录的 `.argonium`。用 `argonium pair` 配对客户端。升级时可以替换程序目录，数据目录应放在包外。
+所有版本都包含同一份 Gateway 和 Web 静态页面。解压版从包内运行 `bin/argonium`。Windows 常规版使用 `bin\argonium.cmd`，AOT 版使用 `bin\argonium.exe`。默认监听本机 127.0.0.1 的 7979 端口，数据放在用户目录的 `.argonium`。用 `argonium pair` 配对客户端。升级时可以替换程序目录，数据目录应放在包外。
 
 | 构建命令                           | 目标机准备                              | 产物                                                 |
 | ---------------------------------- | --------------------------------------- | ---------------------------------------------------- |
-| `bun run package:gateway`          | Bun 1.4.5+，自备 rg 和 fd               | tar.gz，含 QuickJS WASM，终端使用 Bun.Terminal       |
-| `bun run package:gateway:registry` | Bun 1.4.5+，自备 rg 和 fd               | 本地测试用 tgz，安装时 Bun 安装 quickjs-wasi         |
+| `bun run package:gateway`          | Bun 1.5.0+，自备 rg 和 fd               | tar.gz，含 QuickJS WASM，终端使用 Bun.Terminal       |
+| `bun run package:gateway:registry` | Bun 1.5.0+，自备 rg 和 fd               | 本地测试用 tgz，安装时 Bun 安装 quickjs-wasi         |
 | `bun run package:gateway:offline`  | 匹配的系统与 CPU，无需 Node、Bun 或 npm | tar.gz，含 Bun、Bun.Terminal、QuickJS WASM、rg 和 fd |
+| `bun run package:gateway:aot`      | 构建机与运行平台须匹配，无需预装 Bun    | 实验性原生网关，Windows 入口为 `bin\argonium.exe`    |
 
 在联网构建机上制作 Linux x64 包。把所需的单个归档传到服务器即可。tgz 版本当前带 private 标记，按平台生成，未发布到 registry。使用 `bun add -g ./argonium-gateway-0.1.0-registry-linux-x64.tgz` 后可直接运行 `argonium`。离线版本直接解压，须保留完整目录。
 
@@ -40,7 +43,7 @@ tar -xzf argonium-gateway-0.1.0-offline-linux-x64.tar.gz
 
 离线覆盖网关自身启动、Web 和内置搜索。按功能仍需系统 Shell、Git、Linux 的 bwrap 或 Windows 的 PSEC 等。桌面壳还依赖系统 WebView。代理使用的编译器、外部 CLI、模型和凭据由部署方提供。云模型需要能访问相应接口。没有 rg 时工作区全文搜索不可用，缺少 fd 时文件补全可回退。包内工具通过 ARGONIUM_BUNDLED_TOOLS 供工作区使用，不改用户全局 PATH。
 
-用 `bun --no-env-file packages/gateway/scripts/verify-package.ts <解压目录> --offline` 验证离线包，轻量版去掉 `--offline`。测试从独立临时配置启动，检查 Web、终端能力、内置工具路径、全文搜索和文件补全。
+用 `bun --no-env-file packages/gateway/scripts/verify-package.ts <解压目录> --offline` 验证离线包。轻量版去掉 `--offline`，原生版将其换为 `--aot`。测试从独立临时配置启动，检查 Web 入口的 Brotli、gzip 和原始响应、终端能力、内置工具路径、全文搜索和文件补全。
 
 ## 宿主边界
 

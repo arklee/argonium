@@ -45,9 +45,26 @@ test("a change shows with numbered lines and nearby context only", () => {
 	]);
 });
 
+test("native line diffs preserve numbering, blank lines, Unicode and final newline changes", () => {
+	expect(displayDiff("", "")).toBe("");
+	expect(displayDiff("a\n", "a")).toBe("-1 a\n+1 a");
+	expect(displayDiff("a\na\n", "新🙂\n\na\na\n")).toBe("+1 新🙂\n+2 \n 1 a\n 2 a");
+	expect(displayDiff("only", "")).toBe("-1 only");
+});
+
+test("a full rewrite lists all removals before additions", () => {
+	const lines = Array.from({ length: 1000 }, (_, i) => i + 1);
+	const text = (prefix: string) => lines.map((n) => prefix + n).join("\n");
+	const diff = displayDiff(text("old"), text("new")).split("\n");
+	expect(diff).toHaveLength(2000);
+	expect(diff.slice(999, 1001)).toEqual(["-1000 old1000", "+   1 new1"]);
+	expect(diff.at(-1)).toBe("+1000 new1000");
+});
+
 test("previews an edit, a write over a file, and a new file", () => {
 	const dir = mkdtempSync(join(tmpdir(), "diffs-"));
 	writeFileSync(join(dir, "a.txt"), "one\ntwo\n");
+	expect(previewDiffs({ name: "write", arguments: { path: "a.txt", content: "one\r\ntwo\r\n" } }, dir)).toBeUndefined();
 	expect(
 		previewDiffs({ name: "edit", arguments: { path: "a.txt", edits: [{ oldText: "two", newText: "2" }] } }, dir),
 	).toEqual([{ path: "a.txt", diff: " 1 one\n-2 two\n+2 2" }]);

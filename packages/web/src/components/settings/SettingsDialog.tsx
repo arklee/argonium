@@ -43,7 +43,7 @@ import { DesktopUpdatesGroup } from "@/components/settings/DesktopUpdatesGroup";
 import { DevicesSection } from "@/components/settings/DevicesSection";
 import { EnabledModelsEditor, enabledModelsSummary } from "@/components/settings/EnabledModelsEditor";
 import { ExtensionsSection } from "@/components/settings/ExtensionsSection";
-import { FontPicker } from "@/components/settings/FontPicker";
+import { FontInput } from "@/components/settings/FontPicker";
 import { SettingsJsonEditor } from "@/components/settings/ModelsJsonEditor";
 import { NotificationSettingsGroup } from "@/components/settings/NotificationSettingsGroup";
 import { OverlaySettingsGroup } from "@/components/settings/OverlaySettingsGroup";
@@ -55,21 +55,12 @@ import { Choice, Group, Loading, Row, ScopeSwitch } from "@/components/settings/
 import { ResourcesSection } from "@/components/settings/ResourcesSection";
 import { SearchToolsSection } from "@/components/settings/SearchToolsSection";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { getLanguagePreference, type LanguagePreference, setLanguagePreference, t } from "@/i18n";
 import { desktopWindowBridge, useDesktopWindow } from "@/lib/desktop-window";
-import {
-	clampFontSize,
-	DEFAULT_SIZE,
-	FONT_ROLES,
-	type FontRole,
-	getFonts,
-	MAX_FONT_SIZE,
-	MIN_FONT_SIZE,
-	setFont,
-} from "@/lib/fonts";
+import { FONT_ROLES } from "@/lib/fonts";
 import { basename, displayPath, thinkingPreferenceLabel } from "@/lib/format";
 import { setThemePreference, type ThemePreference, useThemePreference } from "@/lib/theme";
 import { canSaveMax, thinkingOptions } from "@/lib/thinking-options";
@@ -182,70 +173,65 @@ function useSections(): ShownSection[] {
 	return [...fixed, ...added].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.order - b.order);
 }
 
-export function SettingsDialog() {
+export function SettingsContent() {
 	const { t } = useTranslation();
-	const open = useSettings((s) => s.open);
 	const section = useSettings((s) => s.section);
 	const setSection = useSettings((s) => s.setSection);
-	const close = useSettings((s) => s.close);
 	const sections = useSections();
 	const current = sections.find((x) => x.id === section) ?? sections[0];
 	const Content = current?.component;
 	const pluginUpdates = usePluginUpdateCount();
 
 	return (
-		<Dialog open={open} onOpenChange={(next) => !next && close()}>
-			<DialogContent className="settings-surface flex h-[min(700px,90vh)] gap-0 overflow-hidden rounded-2xl border-0 p-0 shadow-2xl ring-1 ring-black/[0.06] sm:max-w-[940px] dark:ring-white/[0.08]">
-				{/* The list of pages sits on a slightly different surface; no rule between it and the page. */}
-				<nav className="flex w-12 sm:w-[220px] shrink-0 flex-col gap-px overflow-y-auto bg-foreground/[0.025] px-1.5 sm:px-2.5 py-3 dark:bg-black/20">
-					<DialogTitle className="max-sm:sr-only px-2.5 pt-2.5 pb-3 text-[15px] font-semibold tracking-tight">
-						{t("settings.title")}
-					</DialogTitle>
-					{GROUPS.map((group) => {
-						const items = sections.filter((x) => x.group === group);
-						if (items.length === 0) return null;
-						return (
-							<div key={group} className={cn("flex flex-col gap-px", group === "other" && "mt-4")}>
-								{items.map(({ id, icon: Icon, title }) => (
-									<button
-										key={id}
-										type="button"
-										title={title}
-										onClick={() => setSection(id)}
-										aria-current={id === current?.id ? "page" : undefined}
-										className={cn(
-											"flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] text-foreground/70 outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
-											id === current?.id &&
-												"bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08]",
-										)}
-									>
-										<Icon className="size-4 shrink-0 opacity-80" />
-										<span className="flex-1 truncate max-sm:sr-only">{title}</span>
-										{id === "plugins" && pluginUpdates > 0 && (
-											<span
-												className="size-1.5 rounded-full bg-primary"
-												title={t("settings.plugins.updatesFound", { count: pluginUpdates })}
-											/>
-										)}
-									</button>
-								))}
-							</div>
-						);
-					})}
-				</nav>
-				<div className="flex min-w-0 flex-1 flex-col">
-					<div className="min-h-0 flex-1 overflow-y-auto">
-						<div className="mx-auto max-w-[640px] px-4 sm:px-8 pt-10 pb-12">
-							<header className="mb-7 pr-8">
-								<h2 className="text-[22px] leading-7 font-semibold tracking-tight">{current?.title}</h2>
-								<DialogDescription className="mt-1.5 text-[13.5px] leading-5">{current?.description}</DialogDescription>
-							</header>
-							{Content && <Content key={current.id} />}
+		<>
+			{/* The list of pages sits on a slightly different surface; no rule between it and the page. */}
+			<nav className="flex w-12 sm:w-[220px] shrink-0 flex-col gap-px overflow-y-auto bg-foreground/[0.025] px-1.5 sm:px-2.5 py-3 dark:bg-black/20">
+				<div className="max-sm:sr-only px-2.5 pt-2.5 pb-3 text-[15px] font-semibold tracking-tight">
+					{t("settings.title")}
+				</div>
+				{GROUPS.map((group) => {
+					const items = sections.filter((x) => x.group === group);
+					if (items.length === 0) return null;
+					return (
+						<div key={group} className={cn("flex flex-col gap-px", group === "other" && "mt-4")}>
+							{items.map(({ id, icon: Icon, title }) => (
+								<button
+									key={id}
+									type="button"
+									title={title}
+									onClick={() => setSection(id)}
+									aria-current={id === current?.id ? "page" : undefined}
+									className={cn(
+										"flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-left text-[13.5px] text-foreground/70 outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+										id === current?.id && "bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08]",
+									)}
+								>
+									<Icon className="size-4 shrink-0 opacity-80" />
+									<span className="flex-1 truncate max-sm:sr-only">{title}</span>
+									{id === "plugins" && pluginUpdates > 0 && (
+										<span
+											className="size-1.5 rounded-full bg-primary"
+											title={t("settings.plugins.updatesFound", { count: pluginUpdates })}
+										/>
+									)}
+								</button>
+							))}
 						</div>
+					);
+				})}
+			</nav>
+			<div className="flex min-w-0 flex-1 flex-col">
+				<div className="min-h-0 flex-1 overflow-y-auto">
+					<div className="mx-auto max-w-[640px] px-4 sm:px-8 pt-10 pb-12">
+						<header className="mb-7 pr-8">
+							<h2 className="text-[22px] leading-7 font-semibold tracking-tight">{current?.title}</h2>
+							<DialogDescription className="mt-1.5 text-[13.5px] leading-5">{current?.description}</DialogDescription>
+						</header>
+						{Content && <Content key={current.id} />}
 					</div>
 				</div>
-			</DialogContent>
-		</Dialog>
+			</div>
+		</>
 	);
 }
 
@@ -506,54 +492,6 @@ function EnabledModels() {
 				onChange={(enabledModels) => void update({ enabledModels })}
 			/>
 		</>
-	);
-}
-
-/** One font role: a family (any installed font, with suggestions) and a size in px, applied as you type. */
-export function FontInput({ role }: { role: FontRole }) {
-	const { t } = useTranslation();
-	const [pref, setPref] = useState(() => getFonts()[role]);
-	const [sizeDraft, setSizeDraft] = useState(String(pref.size));
-	const apply = (next: typeof pref) => {
-		setPref(next);
-		setFont(role, next);
-	};
-	const commitSize = () => {
-		const typed = Number(sizeDraft);
-		const size = sizeDraft.trim() === "" ? DEFAULT_SIZE[role] : clampFontSize(typed, pref.size);
-		setSizeDraft(String(size));
-		if (size !== pref.size) apply({ ...pref, size });
-	};
-	return (
-		<div className="flex items-center gap-1.5">
-			<FontPicker
-				role={role}
-				value={pref.family}
-				ariaLabel={t(`settings.general.font.${role}`)}
-				onChange={(family) => apply({ ...pref, family })}
-			/>
-			<Input
-				type="number"
-				inputMode="numeric"
-				min={MIN_FONT_SIZE}
-				max={MAX_FONT_SIZE}
-				step={1}
-				value={sizeDraft}
-				aria-label={t("settings.general.fontSize", { role: t(`settings.general.font.${role}`) })}
-				onChange={(e) => {
-					setSizeDraft(e.target.value);
-					// Valid sizes apply while typing or using the arrows; anything else is clamped on commit.
-					const value = Number(e.target.value);
-					if (e.target.value !== "" && value === clampFontSize(value, pref.size)) apply({ ...pref, size: value });
-				}}
-				onBlur={commitSize}
-				onKeyDown={(e) => {
-					if (e.key === "Enter" && !e.nativeEvent.isComposing) commitSize();
-				}}
-				className="h-8 w-20 text-right tabular-nums"
-			/>
-			<span className="text-sm text-muted-foreground">px</span>
-		</div>
 	);
 }
 

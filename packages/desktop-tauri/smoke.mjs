@@ -13,19 +13,22 @@ import { staging } from "../../scripts/build.mjs";
 const mac = process.env.CARGO_TARGET_DIR
 	? join(process.env.CARGO_TARGET_DIR, "release/bundle/macos")
 	: join(staging, "tauri/release");
-const desktop = join(mac, "Argonium.app/Contents");
+const aot = process.argv.includes("--aot");
+const desktop = join(mac, aot && !process.env.CARGO_TARGET_DIR ? "aot" : "", "Argonium.app/Contents");
 const client = join(mac, "Argonium Client.app/Contents");
 const runtime = join(desktop, "Resources/runtime");
-const executable = join(runtime, "bin/bun");
+const executable = join(runtime, aot ? "bin/argonium" : "bin/bun");
 assert(existsSync(executable));
+if (aot) assert(!existsSync(join(runtime, "bin/bun")));
 assert(!existsSync(join(runtime, "bin/node")));
 assert(!existsSync(join(runtime, "gateway/node_modules/@lydell")));
-const flags = ["--no-env-file", "--no-install", `--config=${join(runtime, "bunfig.toml")}`];
+const flags = aot
+	? []
+	: ["--no-env-file", "--no-install", `--config=${join(runtime, "bunfig.toml")}`, join(runtime, "gateway/gateway.mjs")];
 for (const tool of ["rg", "fd"]) {
 	const version = execFileSync(join(runtime, "tools", tool), ["--version"], { encoding: "utf8" });
 	assert(version.startsWith(tool === "rg" ? "ripgrep " : "fd "));
 }
-const cli = join(runtime, "gateway/gateway.mjs");
 assert(existsSync(join(client, "MacOS/argonium-client")), "Build both macOS app bundles first");
 assert(!existsSync(join(client, "Resources/runtime")));
 const socket = createServer().listen(0, "127.0.0.1");
@@ -67,13 +70,13 @@ try {
 	const full = join(desktop, "MacOS/argonium");
 	check(full);
 	assert(!(await online()), "The desktop left its own gateway running");
-	gateway = spawn(executable, [...flags, cli, "serve"], { env, stdio: "ignore" });
+	gateway = spawn(executable, [...flags, "serve"], { env, stdio: "ignore" });
 	for (let i = 0; i < 80 && !(await online()); i++) await wait(100);
 	assert(await online());
 	check(full);
 	assert(await online(), "Exiting the desktop stopped a separately launched gateway");
 	for (const binary of [full, join(client, "MacOS/argonium-client")]) {
-		const pairing = execFileSync(executable, [...flags, cli, "pair", "smoke"], { env, encoding: "utf8" });
+		const pairing = execFileSync(executable, [...flags, "pair", "smoke"], { env, encoding: "utf8" });
 		const code = pairing.match(/Pairing code: (\S+)/)[1];
 		check(binary, new URLSearchParams({ pair: code, backend: `ws://127.0.0.1:${port}` }).toString());
 		assert(await online());

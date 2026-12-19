@@ -1,8 +1,19 @@
 import { Check, ChevronDown } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { FONT_SUGGESTIONS, type FontRole, familyStack } from "@/lib/fonts";
+import {
+	clampFontSize,
+	DEFAULT_SIZE,
+	FONT_SUGGESTIONS,
+	type FontRole,
+	familyStack,
+	getFonts,
+	MAX_FONT_SIZE,
+	MIN_FONT_SIZE,
+	setFont,
+} from "@/lib/fonts";
 import { cn } from "@/lib/utils";
 
 /**
@@ -134,5 +145,53 @@ export function FontPicker({
 				</div>
 			</PopoverContent>
 		</Popover>
+	);
+}
+
+/** One font role: a family (any installed font, with suggestions) and a size in px, applied as you type. */
+export function FontInput({ role }: { role: FontRole }) {
+	const { t } = useTranslation();
+	const [pref, setPref] = useState(() => getFonts()[role]);
+	const [sizeDraft, setSizeDraft] = useState(String(pref.size));
+	const apply = (next: typeof pref) => {
+		setPref(next);
+		setFont(role, next);
+	};
+	const commitSize = () => {
+		const typed = Number(sizeDraft);
+		const size = sizeDraft.trim() === "" ? DEFAULT_SIZE[role] : clampFontSize(typed, pref.size);
+		setSizeDraft(String(size));
+		if (size !== pref.size) apply({ ...pref, size });
+	};
+	return (
+		<div className="flex items-center gap-1.5">
+			<FontPicker
+				role={role}
+				value={pref.family}
+				ariaLabel={t(`settings.general.font.${role}`)}
+				onChange={(family) => apply({ ...pref, family })}
+			/>
+			<Input
+				type="number"
+				inputMode="numeric"
+				min={MIN_FONT_SIZE}
+				max={MAX_FONT_SIZE}
+				step={1}
+				value={sizeDraft}
+				aria-label={t("settings.general.fontSize", { role: t(`settings.general.font.${role}`) })}
+				onChange={(e) => {
+					setSizeDraft(e.target.value);
+					// Valid sizes apply while typing or using the arrows; anything else is clamped on commit.
+					const value = Number(e.target.value);
+					if (e.target.value !== "" && value === clampFontSize(value, pref.size)) apply({ ...pref, size: value });
+				}}
+				onBlur={commitSize}
+				onKeyDown={(e) => {
+					if (e.key === "Enter" && !e.nativeEvent.isComposing) commitSize();
+				}}
+				className="h-8 w-20 text-right tabular-nums"
+			/>
+			<span className="text-sm text-muted-foreground">px</span>
+		</div>
 	);
 }

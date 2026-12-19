@@ -21,6 +21,7 @@ import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { SessionContextMenu, SessionNameInput, useSessionActions } from "@/components/SessionMenu";
+import { preloadSettings } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -864,6 +865,8 @@ export function Sidebar() {
 							aria-label={t("settings.title")}
 							title={t("sidebar.settingsShortcut", { shortcut: shortcutLabels.settings })}
 							disabled={!environment}
+							onPointerEnter={preloadSettings}
+							onFocus={preloadSettings}
 							onClick={() => openSettings()}
 						>
 							<Settings />

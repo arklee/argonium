@@ -25,6 +25,7 @@ libc = "0.2"
 [features]
 default = ["custom-protocol"]
 bundled-gateway = []
+aot-gateway = ["bundled-gateway"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]

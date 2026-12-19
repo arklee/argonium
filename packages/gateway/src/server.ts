@@ -8,9 +8,7 @@
  */
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize } from "node:path";
 import {
 	type ClientFrame,
 	type EnvironmentInfo,
@@ -24,6 +22,7 @@ import {
 	type SessionEventEnvelope,
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
+import { serveWeb } from "../../server/web-assets.ts";
 import { accessVersion, isAdmin, roleOf } from "./access.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { AttemptLimiter, type DeviceStore, OWNER_ID } from "./devices.ts";
@@ -76,19 +75,6 @@ export interface GatewayServer {
 	listen(): Promise<void>;
 	close(): Promise<void>;
 }
-
-const MIME: Record<string, string> = {
-	".html": "text/html; charset=utf-8",
-	".js": "text/javascript; charset=utf-8",
-	".css": "text/css; charset=utf-8",
-	".json": "application/json",
-	".webmanifest": "application/manifest+json",
-	".svg": "image/svg+xml",
-	".png": "image/png",
-	".ico": "image/x-icon",
-	".woff2": "font/woff2",
-	".wasm": "application/wasm",
-};
 
 export function createGatewayServer(options: {
 	config: GatewayConfig;
@@ -155,16 +141,7 @@ export function createGatewayServer(options: {
 			return;
 		}
 		// Static files only, confined to webRoot; unknown paths fall back to the app shell.
-		const requested = normalize(join(config.webRoot, path));
-		const file =
-			requested.startsWith(config.webRoot) && existsSync(requested) && statSync(requested).isFile()
-				? requested
-				: join(config.webRoot, "index.html");
-		response.writeHead(200, {
-			"content-type": MIME[extname(file)] ?? "application/octet-stream",
-			"cache-control": /\/assets\//.test(file) ? "public, max-age=31536000, immutable" : "no-store",
-		});
-		response.end(readFileSync(file));
+		void serveWeb(config.webRoot, path, request, response);
 	});
 
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });

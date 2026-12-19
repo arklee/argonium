@@ -19,12 +19,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { CodeEditor, type CodeEditorHandle } from "@/components/CodeEditor";
-import { ConflictDiff } from "@/components/ConflictDiff";
 import { DiffStat, DiffView } from "@/components/DiffView";
 import { FileIcon } from "@/components/FileIcon";
 import { FilePathMenuItems } from "@/components/FileLink";
 import { FileTree } from "@/components/FileTree";
 import { ImageContextMenu } from "@/components/Images";
+import { lazyFeature } from "@/components/lazyFeature";
 import { Markdown } from "@/components/Markdown";
 import { ReviewCommentsTray } from "@/components/ReviewComments";
 import { Button } from "@/components/ui/button";
@@ -72,6 +72,8 @@ import {
 	useFileWorkspace,
 } from "@/stores/file-workspace";
 import { useSidePanel } from "@/stores/side-panel";
+
+const ConflictDiff = lazyFeature(() => import("@/components/ConflictDiff").then((m) => m.ConflictDiff));
 
 type Load = { status: "loading" } | { status: "ready"; content: FileContent } | { status: "error"; message: string };
 type Reload = { key: string; doc: Text; draft: Draft };

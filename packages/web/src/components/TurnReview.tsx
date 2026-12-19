@@ -20,7 +20,6 @@ import { useReviewComments } from "@/stores/review-comments";
 import type { WorkspaceTab } from "@/stores/side-panel";
 
 const INITIAL_FILES = 8;
-const INITIAL_LINES = 400;
 
 interface View {
 	top: number;
@@ -76,19 +75,17 @@ type ReviewRow = ReturnType<typeof reviewRow>;
 
 function ReviewDiff({ row, diff, step, page }: { row: ReviewRow; diff: string; step?: number; page: WorkspaceTab }) {
 	const { t } = useTranslation();
-	const [requested, setLimit] = useState(INITIAL_LINES);
 	const { focus, path } = page.changes!;
-	const limit =
-		focus && row.file.path === path && step === focus.step ? Math.max(requested, focus.index + 1) : requested;
-	const lines = useMemo(() => diff.split("\n"), [diff]);
+	const focusIndex = focus && row.file.path === path && step === focus.step ? focus.index : undefined;
 	const label = step !== undefined ? t("chat.reviewStep", { number: String(step + 1) }) : undefined;
-	const more = lines.length - limit;
+
 	return (
 		<>
 			{label && <div className="border-b bg-card px-3 py-1.5 text-xs text-muted-foreground">{label}</div>}
 			<DiffView
 				path={row.file.path}
-				diff={more > 0 ? lines.slice(0, limit).join("\n") : diff}
+				diff={diff}
+				focusIndex={focusIndex}
 				className="rounded-none border-x-0 border-t-0"
 				review={{
 					cwd: page.changes!.cwd,
@@ -98,17 +95,6 @@ function ReviewDiff({ row, diff, step, page }: { row: ReviewRow; diff: string; s
 					label: [row.turnLabel, label].filter(Boolean).join(" · "),
 				}}
 			/>
-			{more > 0 && (
-				<Button
-					className="w-full rounded-none"
-					size="sm"
-					variant="ghost"
-					onClick={() => setLimit(limit + INITIAL_LINES)}
-				>
-					<ChevronDown />
-					{t("chat.reviewMore", { number: String(Math.min(more, INITIAL_LINES)) })}
-				</Button>
-			)}
 		</>
 	);
 }

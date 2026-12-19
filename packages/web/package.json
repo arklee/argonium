@@ -6,7 +6,7 @@
 	"description": "Shared Web client for browsers and the desktop WebView.",
 	"scripts": {
 		"dev": "bun --bun vite",
-		"build": "bun --bun tsc -p tsconfig.json && bun --bun vite build",
+		"build": "bun --bun tsc -p tsconfig.json && bun --bun vite build && bun --no-env-file ../../scripts/precompress.mjs",
 		"preview": "bun --bun vite preview",
 		"typecheck": "bun --bun tsc -p tsconfig.json",
 		"test": "bun --no-env-file --bun vitest run"
