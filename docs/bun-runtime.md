@@ -16,7 +16,7 @@ bun run test:integration
 bun --no-env-file packages/gateway/scripts/verify-bun-pty.ts
 bun run build
 bun run package:gateway:offline --skip-web
-bun --no-env-file packages/gateway/scripts/verify-package.ts dist/argonium-gateway-0.1.0-offline-darwin-arm64 --offline
+bun --no-env-file packages/gateway/scripts/verify-package.ts dist/argonium-gateway-0.1.1-offline-darwin-arm64 --offline
 ```
 
 最后一条按当前平台替换目录。轻量包测试去掉 `--offline`。桌面包验证见 [macOS 本地验收](desktop-tauri.md#macos-本地验收)。
@@ -41,7 +41,7 @@ Git、文件预览和回合审查的文本差异默认显示前 400 行，每次
 
 ```sh
 bun run package:gateway:aot
-pkg="$PWD/dist/argonium-gateway-0.1.0-aot-darwin-arm64"
+pkg="$PWD/dist/argonium-gateway-0.1.1-aot-darwin-arm64"
 bun --no-env-file packages/gateway/scripts/verify-package.ts "$pkg" --aot
 ARGONIUM_VERIFY_EXECUTABLE="$pkg/bin/argonium" bun run verify
 

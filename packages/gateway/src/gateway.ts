@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir, hostname, platform } from "node:os";
 import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
+import { version as gatewayVersion } from "../package.json";
 import { AuthFlows } from "./auth.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
@@ -32,7 +33,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		hostname: hostname(),
 		platform: platform(),
 		homeDir: homedir(),
-		argonVersion: "0.1.0",
+		argonVersion: gatewayVersion,
 		piVersion: "durable-1.10.0",
 		sandbox: engine.sandbox.support,
 	};

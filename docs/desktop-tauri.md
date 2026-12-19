@@ -27,7 +27,7 @@ macOS、Windows 和 Linux 统一使用 Tauri。在目标系统的仓库根目录
 | `bun run package:gateway:offline`  | 匹配的系统与 CPU，无需 Node、Bun 或 npm | tar.gz，含 Bun、Bun.Terminal、QuickJS WASM、rg 和 fd |
 | `bun run package:gateway:aot`      | 构建机与运行平台须匹配，无需预装 Bun    | 实验性原生网关，Windows 入口为 `bin\argonium.exe`    |
 
-在联网构建机上制作 Linux x64 包。把所需的单个归档传到服务器即可。tgz 版本当前带 private 标记，按平台生成，未发布到 registry。使用 `bun add -g ./argonium-gateway-0.1.0-registry-linux-x64.tgz` 后可直接运行 `argonium`。离线版本直接解压，须保留完整目录。
+在联网构建机上制作 Linux x64 包。把所需的单个归档传到服务器即可。tgz 版本当前带 private 标记，按平台生成，未发布到 registry。使用 `bun add -g ./argonium-gateway-0.1.1-registry-linux-x64.tgz` 后可直接运行 `argonium`。离线版本直接解压，须保留完整目录。
 
 ```sh
 bun run package:gateway:registry --target=linux-x64
@@ -35,8 +35,8 @@ bun run package:gateway:offline --target=linux-x64
 ```
 
 ```sh
-tar -xzf argonium-gateway-0.1.0-offline-linux-x64.tar.gz
-./argonium-gateway-0.1.0-offline-linux-x64/bin/argonium serve
+tar -xzf argonium-gateway-0.1.1-offline-linux-x64.tar.gz
+./argonium-gateway-0.1.1-offline-linux-x64/bin/argonium serve
 ```
 
 `--target` 支持 darwin、linux、win32 与 arm64、x64 的组合。Linux x64 包用 glibc baseline Bun，目标机需支持 SSE4.2 和 glibc 2.17+，另需兼容的内核。见 [Bun 平台要求](https://bun.com/docs/installation)。Windows ARM64 的 Bun 和 MXC 是原生 ARM64，rg 和 fd 用 Windows 11 可模拟执行的 x64 GNU 版，避免干净系统缺少 VCRUNTIME140.dll。

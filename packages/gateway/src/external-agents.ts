@@ -6,6 +6,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
+import { version as gatewayVersion } from "../package.json";
 import type { AgentDefinition } from "./agents.ts";
 import { signalGroup } from "./exec/process-group.ts";
 
@@ -133,7 +134,7 @@ async function runAcp(proc: ChildProcessWithoutNullStreams, round: ExternalRound
 	try {
 		const hello = await agent.request("initialize", {
 			protocolVersion: acp.PROTOCOL_VERSION,
-			clientInfo: { name: "argonium", version: "0.1.0" },
+			clientInfo: { name: "argonium", version: gatewayVersion },
 			clientCapabilities: {},
 		});
 		if (hello.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error("Incompatible ACP version.");

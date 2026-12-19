@@ -24,6 +24,6 @@ Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 
 
 1. 在同一提交更新根目录、`packages/gateway`、`packages/desktop-tauri` 的 `package.json` 和 `packages/desktop-tauri/src-tauri/Cargo.toml`。同步 `bun.lock` 和 `Cargo.lock`。以根目录版本为准，标签名是 `v` 加完整版本。
 2. 运行 `bun scripts/release.mjs version` 和 `bun run check`。用手动构建验证要发布的提交。
-3. 用 `git tag -a v0.1.0 --cleanup=whitespace -F <发行说明文件>` 创建带说明的标签，替换为实际版本号和 Markdown 文件路径。Actions 使用标签注释作为 Release 正文。确认准备好发布后再推送对应标签。普通分支合并不会自动发布。
+3. 用 `git tag -a v0.1.1 --cleanup=whitespace -F <发行说明文件>` 创建带说明的标签，替换为实际版本号和 Markdown 文件路径。Actions 使用标签注释作为 Release 正文。确认准备好发布后再推送对应标签。普通分支合并不会自动发布。
 
 [打包脚本](../scripts/release.mjs)从临时目录启动解压后的两种 Gateway。每个系统还要执行真实 PTY 检查和桌面启动测试。所有 24 个文件须名称匹配、非空，汇总任务生成 `SHA256SUMS`。发布任务在独立环境重新校验。下载全部文件后可在同一目录运行 `shasum -a 256 -c SHA256SUMS`。校验和用于发现文件损坏，不能替代代码签名。
