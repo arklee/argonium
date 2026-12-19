@@ -22,7 +22,22 @@ it("accepts only a finished, short user message, never commands or tool calls", 
 	expect(predictionText(fauxAssistantMessage("  那第二种方案呢？ "))).toBe("那第二种方案呢？");
 });
 
-it("shares the last provider request prefix and cache identity, but not the conversation or continuation", async () => {
+const scenarios = [
+	{ api: "faux", level: "off", flagged: false, managed: false, expected: undefined },
+	{ api: "openai-codex-responses", level: "high", flagged: true, managed: true, expected: "low" },
+	{ api: "openai-responses", level: "medium", flagged: true, managed: true, expected: "low" },
+	{ api: "anthropic-messages", level: "high", flagged: true, managed: true, expected: "low" },
+	// Sign in with ChatGPT on the OpenAI provider ignores the catalog flag.
+	{ api: "openai-responses", level: "high", flagged: true, managed: false, expected: "high" },
+	{ api: "anthropic-messages", level: "medium", flagged: false, managed: true, expected: "medium" },
+	{ api: "openai-codex-responses", level: "low", flagged: true, managed: true, expected: "low" },
+	{ api: "openai-responses", level: "minimal", flagged: true, managed: true, expected: "minimal" },
+	{ api: "openai-completions", level: "high", flagged: true, managed: true, expected: "high" },
+] as const;
+
+it.each(scenarios)("reuses the $api prefix in isolation ($level → $expected)", checkPrediction, 15000);
+
+async function checkPrediction({ api, level, flagged, managed, expected }: (typeof scenarios)[number]) {
 	const root = mkdtempSync(join(tmpdir(), "argonium-prediction-"));
 	const engine = await openEngine(
 		loadConfig({
@@ -42,18 +57,27 @@ it("shares the last provider request prefix and cache identity, but not the conv
 	try {
 		const provider = "test-local";
 		const modelId = "demo";
-		const fake = fauxProvider({ provider, models: [{ id: modelId }], tokensPerSecond: 10000 });
+		const fake = fauxProvider({
+			provider,
+			api,
+			models: [{ id: modelId, reasoning: level !== "off" }],
+			tokensPerSecond: 10000,
+		});
+		if (api === "openai-codex-responses") fake.models[0].thinkingLevelMap = { off: null };
+		if (flagged) Object.assign(fake.models[0], { compat: { supportsMidConvoEffort: true } });
 		engine.models.models.setProvider(fake.provider);
 		await registry.update(chat.id, (record) => {
 			record.name = "No title sampling";
 		});
-		await engine.setModel(chat.id, { provider, modelId }, "off", "temporary");
+		await engine.setModel(chat.id, { provider, modelId }, level, "temporary");
 		const calls: Parameters<FauxResponseFactory>[] = [];
 		const record =
 			(answer: string): FauxResponseFactory =>
 			(...args) => {
 				calls.push(args);
-				return fauxAssistantMessage(answer);
+				const reply = fauxAssistantMessage(answer);
+				if (managed) reply.providerThinkingLevel = args[1]?.reasoning;
+				return reply;
 			};
 		fake.setResponses([record("First answer"), record("Second answer"), record("Show me the tests")]);
 		const send = async (id: string) => {
@@ -89,7 +113,14 @@ it("shares the last provider request prefix and cache identity, but not the conv
 		expect(options?.sessionId).toBeTruthy();
 		expect(sampling?.sessionId).toBe(options?.sessionId);
 		expect(sampling?.cacheRetention).toBe(options?.cacheRetention);
-		expect(sampling).toMatchObject({ disableContinuation: true, transport: "sse", maxRetries: 0, maxTokens: 96 });
+		expect(options?.reasoning).toBe(level === "off" ? undefined : level);
+		expect(sampling?.reasoning).toBe(expected);
+		expect(sampling).toMatchObject({
+			disableContinuation: true,
+			transport: "sse",
+			maxRetries: 0,
+			maxTokens: level === "off" ? 96 : 1024,
+		});
 		expect(main.messages.some((m) => m.role === "system" && m.toolsAdded?.length)).toBe(true);
 		expect(JSON.stringify(main.messages)).toContain("First answer");
 		expect(sample.messages.slice(0, -2)).toEqual(main.messages);
@@ -105,6 +136,7 @@ it("shares the last provider request prefix and cache identity, but not the conv
 
 		fake.appendResponses([record("Third answer"), record("Ignore this one")]);
 		const next = await send("third request");
+		expect(calls[3]![1]?.reasoning).toBe(options?.reasoning);
 		expect(JSON.stringify(calls[3]![0])).not.toContain("Show me the tests");
 		const stop = new AbortController();
 		const pending = predict(next, stop.signal);
@@ -117,4 +149,4 @@ it("shares the last provider request prefix and cache identity, but not the conv
 		await engine.close();
 		rmSync(root, { recursive: true, force: true });
 	}
-}, 15000);
+}

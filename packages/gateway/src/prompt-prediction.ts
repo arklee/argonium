@@ -1,6 +1,6 @@
 import { predictionReply, type SessionState } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, MutableModels } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, MutableModels, ThinkingLevel } from "@earendil-works/pi-ai";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
 import type { DurableView } from "./project.ts";
 
@@ -53,6 +53,21 @@ interface Candidate {
 	result?: Promise<string | undefined>;
 }
 
+function predictionEffort(model: Model<Api>, reply: AssistantMessage, level: ThinkingLevel | undefined) {
+	if (!level || level === "minimal" || level === "low") return level;
+	const { api, compat, thinkingLevelMap } = model;
+	if (api !== "openai-responses" && api !== "openai-codex-responses" && api !== "anthropic-messages") return level;
+	if (!compat || !("supportsMidConvoEffort" in compat) || !compat.supportsMidConvoEffort) return level;
+	// Pi only records the native level on managed turns. Some logins ignore the catalog flag.
+	// Without this marker Pi can't replay the original effort before appending the new one.
+	if (reply.provider !== model.provider || reply.api !== api || reply.model !== model.id) return level;
+	if (reply.providerThinkingLevel !== level) return level;
+	if (!model.reasoning || model.samplingParamsByThinkingLevel) return level;
+	if (thinkingLevelMap?.low !== undefined && thinkingLevelMap.low !== "low") return level;
+	// Omitting reasoning to request "off" can also omit historical effort markers.
+	return "low";
+}
+
 /** Install inside the tool-description wrapper: these are the actual outgoing messages, after all filters.
  * A Durable fork would mint a different provider session ID. Replay the immutable prefix directly instead. */
 export function configurePromptPredictions(models: MutableModels) {
@@ -66,10 +81,15 @@ export function configurePromptPredictions(models: MutableModels) {
 		candidate.controller.abort();
 	}
 	models.streamSimple = (model, request, options) => {
-		const { sessionId, cacheRetention, onPayload, reasoning, headers, identity, samplingParams } = options ?? {};
-		if (!sessionId) return stream(model, request, options);
+		if (!options?.sessionId) return stream(model, request, options);
+		const { sessionId, cacheRetention, onPayload, headers, identity, metadata } = options;
 		discard(sessionId);
 		if (cacheRetention === "none") return stream(model, request, options);
+		// Effort can be encoded in the cached prefix. Keep the work request's settings, not its task callbacks.
+		const { reasoning, thinkingBudgets, samplingParams, temperature, toolChoice, maxTokens } = options;
+		const thinking = reasoning || (model.reasoning && model.thinkingLevelMap?.off === null);
+		// Leave room for reasoning. Budget-based Claude adds its thinking budget to this answer allowance.
+		const sampleLimit = Math.min(maxTokens ?? model.maxTokens, thinking ? 1024 : 96);
 		const provider = models.getProvider(model.provider);
 		// A task hook may replace the wire payload (e.g. expand an opaque checkpoint). Don't reuse
 		// a finished task's hooks, or send an unexpanded transcript with a different cache prefix.
@@ -89,10 +109,6 @@ export function configurePromptPredictions(models: MutableModels) {
 			.then((reply) => {
 				// Don't speculate on providers that haven't reported any cache activity.
 				if (replaced || reply.stopReason !== "stop" || !(reply.usage.cacheRead || reply.usage.cacheWrite)) return;
-				// Reasoning-only models cannot turn reasoning off and exhaust maxTokens: 96.
-				if (model.reasoning && model.thinkingLevelMap?.off === null) return;
-				// Anthropic invalidates the message cache when thinking is toggled off, and enabling it wastes budget.
-				if (model.api === "anthropic-messages" && reasoning) return;
 				const controller = new AbortController();
 				discard(sessionId);
 				if (recent.size >= 32) discard(recent.keys().next().value!);
@@ -115,11 +131,16 @@ export function configurePromptPredictions(models: MutableModels) {
 								cacheRetention,
 								headers,
 								identity,
+								metadata,
+								reasoning: predictionEffort(model, reply, reasoning),
+								thinkingBudgets,
 								samplingParams,
+								temperature,
+								toolChoice,
 								// Never advance the main WebSocket or provider thread. No agent loop to execute tools.
 								transport: "sse",
 								disableContinuation: true,
-								maxTokens: 96,
+								maxTokens: sampleLimit,
 								maxRetries: 0,
 								signal,
 							},

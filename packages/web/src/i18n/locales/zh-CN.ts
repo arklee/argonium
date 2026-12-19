@@ -517,7 +517,8 @@ export const zhCN = {
 		placeholder: "描述任务，或输入 / 查看命令…",
 		input: "输入框",
 		predict: "预测下一条消息",
-		predictHint: "额外调用当前模型，尽量复用上下文缓存，仍可能计费。按 Tab 填入草稿，不会自动发送。",
+		predictHint:
+			"额外调用当前模型，支持保留缓存时降低预测的思考强度。即使命中缓存也可能计费。按 Tab 填入草稿，不会自动发送。",
 		queuedFollowUp: "已排队 · 将在 Agent 完成后发送",
 		backgroundProcesses_one: "{{count}} 个后台命令",
 		backgroundProcesses_other: "{{count}} 个后台命令",

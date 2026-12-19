@@ -530,7 +530,7 @@ export const en = {
 		input: "Message box",
 		predict: "Predict the next message",
 		predictHint:
-			"Makes an extra request to the current model. It tries to reuse cached context but may incur charges. Tab fills the draft without sending it.",
+			"Makes an extra request with the current model, lowering reasoning effort when the cached prefix can be preserved. Charges may apply even with cached context. Tab fills the draft without sending it.",
 		queuedFollowUp: "Queued · sent when the agent finishes",
 		backgroundProcesses_one: "{{count}} background command",
 		backgroundProcesses_other: "{{count}} background commands",
