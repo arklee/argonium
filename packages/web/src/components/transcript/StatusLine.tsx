@@ -48,7 +48,6 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 	}
 	const elapsed = startedAt !== undefined ? Math.max(0, now - startedAt) : undefined;
 	const timed = elapsed !== undefined && elapsed >= 1000;
-	// Keep the timer separate from the animated label, including when an extension supplies the text.
 	const text = status.type === "compacting" ? t("chat.compacting") : (message ?? t("chat.working"));
 	return (
 		<div
@@ -61,12 +60,7 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 			) : (
 				<Mark className="size-3.5 shrink-0 text-primary" />
 			)}
-			{text && <ShimmerText>{text}</ShimmerText>}
-			{timed && (
-				<span className="shrink-0 font-mono fs-code tabular-nums text-muted-foreground/70">
-					{formatElapsed(elapsed)}
-				</span>
-			)}
+			<ShimmerText timer={timed ? formatElapsed(elapsed) : undefined}>{text}</ShimmerText>
 		</div>
 	);
 }
