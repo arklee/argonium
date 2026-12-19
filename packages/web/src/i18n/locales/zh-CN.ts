@@ -65,8 +65,10 @@ export const zhCN = {
 		isolated: "可修改工作区文件。命令在隔离网络的沙箱内运行，越界操作需审批。",
 		confirmFull: "为这个会话开启完全权限？",
 		defaultFull: "将完全权限设为网关默认值？",
-		sessionRisk: "工具可以在宿主机上直接执行命令、访问网络和修改工作区外的文件，无需再次询问。",
-		defaultRisk: "所有新会话和仍跟随默认值的会话都将关闭沙箱与审批。这会影响网关上的其他用户。",
+		sessionRisk:
+			"工具无需确认即可在宿主机上执行命令、联网和修改工作区外的文件。外部代理启动和 ACP 工具请求也会自动批准。",
+		defaultRisk:
+			"新会话和跟随默认值的会话将关闭沙箱与审批，自动批准外部代理启动和 ACP 工具请求。这也会影响网关上的其他用户。",
 		enableFull: "开启完全权限",
 		olderJobs: "仍有 {{count}} 条命令沿用启动时的较高权限",
 		allowProject: "本项目允许",
@@ -1247,7 +1249,7 @@ export const zhCN = {
 		subagents: {
 			localTitle: "网关上的外部代理",
 			localHint:
-				"用 @名称 分派任务。每轮确认后，代理使用本机账号在 Argonium 沙箱外运行。只传递任务说明，代理可以读写工作区文件。",
+				"用 @名称 分派任务。只传递任务说明，代理使用本机账号在 Argonium 沙箱外运行，可以读写工作区文件。完全权限下，网关自动批准启动和 ACP 工具请求。",
 			runTitle: "运行",
 			maxConcurrent: "后台并发上限",
 			maxConcurrentDesc: "每个会话同时运行的子代理数量。超出时会告诉模型自己做或稍后再派。",
@@ -2320,7 +2322,7 @@ export const zhCN = {
 		continue: "发送",
 		externalBlocked: "只读或规划模式下不能调用外部代理。",
 		externalTask: "本轮任务",
-		externalHint: "{{agent}} · 确认后只发送任务说明",
+		externalHint: "{{agent}} · 只发送任务说明",
 		newSubagent: "新子代理",
 		continuePlaceholder: "继续和这个子代理对话…",
 		fromSubagent: "来自子代理 @{{name}}",

@@ -381,10 +381,16 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const localAgents = config.providerEnv.ARGONIUM_EXTERNAL_AGENTS === "off" ? [] : discoverLocalAgents();
 	const allowsExternal = (id: string) =>
 		!!index[id] && !index[id]?.deleted && !index[id]?.parent && !index[id]?.planMode && modeOf(id) !== "read-only";
+	// Decide each launch and ACP request against the current mode, without granting persistent agent permissions.
+	const externalDecision = (id: string) => {
+		if (!allowsExternal(id)) return false;
+		return modeOf(id) === "full-access" ? true : undefined;
+	};
 	const recheckExternalApprovals = () => {
 		for (const [taskId, answer] of externalAnswers) {
 			const item = pending.get(taskId);
-			if (!item || !allowsExternal(item.sessionId)) answer(false);
+			const decision = item ? externalDecision(item.sessionId) : false;
+			if (decision !== undefined) answer(decision);
 		}
 	};
 	const checkExternal = (sessionId: string, name: string, transport: ExternalTransport) => {
@@ -406,7 +412,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const cwd = index[sessionId]!.cwd;
 			const approve = (details: Record<string, unknown>) =>
 				new Promise<boolean>((resolve) => {
-					if (signal.aborted || !allowsExternal(sessionId)) return resolve(false);
+					const decision = signal.aborted ? false : externalDecision(sessionId);
+					if (decision !== undefined) return resolve(decision);
 					const taskId = `external-${randomUUID()}`;
 					const cancel = () => finish(false);
 					const timer = setTimeout(cancel, DAY);
@@ -1387,7 +1394,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			if (!current) throw new Error(`No such session: ${id}`);
 			const next = { ...current, ...patch };
 			await writeRecord(id, next);
-			if (patch.permissionMode === "read-only" || patch.planMode || patch.deleted) recheckExternalApprovals();
+			if (patch.permissionMode !== undefined || patch.planMode || patch.deleted) recheckExternalApprovals();
 			return next;
 		});
 	/**

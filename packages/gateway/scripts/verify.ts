@@ -194,7 +194,11 @@ async function verifyExternal() {
 const fs=require("node:fs");
 const send=message=>console.log(JSON.stringify({jsonrpc:"2.0",...message}));
 const sessionId="child-123";
-let loaded=false, pending;
+let loaded=false, pending, repeat=false;
+function ask(id){
+	send({id,method:"session/request_permission",params:{sessionId,toolCall:{toolCallId:String(id),title:"Write"},
+		options:[{kind:"reject_once",name:"Deny",optionId:"deny"},{kind:"allow_once",name:"Allow",optionId:"yes"}]}});
+}
 function report(id,text){
 	send({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
 	send({id,result:{stopReason:"end_turn"}});
@@ -209,16 +213,20 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 		if(prompt==="wait"){
 			fs.writeFileSync("external.pid",String(process.pid));
 			setTimeout(()=>process.exit(1),15000);
-		}else if(prompt==="ask"){
+		}else if(prompt==="ask" || prompt==="ask twice"){
 			pending=id;
-			send({id:101,method:"session/request_permission",params:{sessionId,toolCall:{toolCallId:"t",title:"Write"},
-				options:[{kind:"reject_once",name:"Deny",optionId:"deny"},{kind:"allow_once",name:"Allow",optionId:"yes"}]}});
+			repeat=prompt==="ask twice";
+			ask(101);
 		}else{
 			fs.appendFileSync("external.log",prompt+"\\n");
 			report(id,(loaded?"continued ":"new ")+prompt);
 		}
 	}
-	if(id===101 && result)report(pending,result.outcome.optionId || "cancelled");
+	if(id===101 && result){
+		if(repeat && result.outcome.optionId==="yes")ask(102);
+		else report(pending,result.outcome.optionId || "cancelled");
+	}
+	if(id===102 && result)report(pending,"twice:"+result.outcome.optionId);
 });
 `,
 		{ mode: 0o755 },
@@ -232,7 +240,7 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 		client.client.request("subagents.mention", {
 			sessionId,
 			target,
-			clientMessageId: text,
+			clientMessageId: randomUUID(),
 			text: `@${target} ${text}`,
 		});
 	const last = () => client.state.subagents?.at(-1);
@@ -279,6 +287,15 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 	await client.respond("deny");
 	await client.until("declined", () => last()?.status === "failed" && client.idle());
 	check("外部代理：拒绝后不启动进程", !readFileSync(log, "utf8").includes("do not run"));
+	await mention("codex", "ask twice");
+	await client.until("pending inherited launch", () => !!last()?.waitingApproval);
+	await client.client.request("settings.update", { defaultPermissionMode: "full-access" });
+	await client.until("automatic launch and ACP approvals", () => last()?.status === "completed" && client.idle());
+	check(
+		"外部代理：继承完全权限后自动放行待启动任务和连续 ACP 请求",
+		last()?.external?.report === "twice:yes" && !client.state.pendingInteractions.length,
+	);
+	await client.client.request("settings.update", { defaultPermissionMode: "workspace-write" });
 	await mention("codex", "pending");
 	await client.until("pending launch", () => !!last()?.waitingApproval);
 	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "read-only" });
@@ -291,21 +308,36 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
 	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "workspace-write" });
 	await mention("codex", "ask");
 	await approve();
-	await client.until("ACP tool approval", () =>
+	const waitingForTool = () =>
 		client.state.pendingInteractions.some(
 			(item) => item.kind === "tool_approval" && !!(item.args as { tool?: unknown }).tool,
-		),
+		);
+	await client.until("ACP tool approval", waitingForTool);
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "full-access" });
+	await client.until("released ACP approval", () => last()?.status === "completed" && client.idle());
+	check("外部代理：切到完全权限自动放行待审批的 ACP 请求", last()?.external?.report === "yes");
+	await mention(last()!.handle, "ask twice");
+	await client.until("automatic resume", () => last()?.round === 2 && last()?.status === "completed" && client.idle());
+	check(
+		"外部代理：完全权限下续聊和连续 ACP 请求无需审批",
+		last()?.external?.report === "twice:yes" && !client.state.pendingInteractions.length,
 	);
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "workspace-write" });
+	await mention("codex", "ask");
+	await approve();
+	await client.until("ACP approval after downgrade", waitingForTool);
 	await client.client.request("sessions.setPlanMode", { sessionId, active: true });
 	await client.until(
 		"ACP tool rejected",
 		() => last()?.status === "completed" && !client.state.pendingInteractions.length,
 	);
 	check("外部代理：规划模式清理在途审批，单次拒绝仍能回报", last()?.external?.report === "deny");
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "full-access" });
 	const blocked = await mention("codex", "plan").then(
 		() => false,
 		() => true,
 	);
+	await client.client.request("sessions.setPermissionMode", { sessionId, mode: "workspace-write" });
 	await client.client.request("sessions.setPlanMode", { sessionId, active: false });
 	check("外部代理：只读和计划模式阻止外部调用", refused && blocked);
 	await mention("codex", "stop before approval");

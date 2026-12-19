@@ -64,9 +64,9 @@ export const en = {
 		confirmFull: "Enable full access for this session?",
 		defaultFull: "Make full access the gateway default?",
 		sessionRisk:
-			"Tools can run commands on the host, use the network and change files outside the workspace without asking.",
+			"Tools can run commands on the host, use the network and change files outside the workspace without asking. External agent launches and ACP tool requests are also approved automatically.",
 		defaultRisk:
-			"This disables sandboxing and approvals for all new sessions and existing sessions that follow the default, including other users’ sessions.",
+			"New sessions and sessions that follow the default will run without sandboxing or approval prompts, even for external agents and ACP tools. This also affects other users on this gateway.",
 		enableFull: "Enable full access",
 		olderJobs: "Running with earlier, broader access · {{count}}",
 		allowProject: "Allow for project",
@@ -1270,7 +1270,7 @@ export const en = {
 		subagents: {
 			localTitle: "Local agents on the gateway",
 			localHint:
-				"Use @name to delegate a task. Each round asks for approval and runs outside the Argonium sandbox with the local account. Only the task is sent. The agent can read and change workspace files.",
+				"Use @name to send only the task. The agent runs outside the Argonium sandbox with the local account and can read and change workspace files. Full access automatically approves launches and ACP tool requests.",
 			runTitle: "Running",
 			maxConcurrent: "Background limit",
 			maxConcurrentDesc:
@@ -2361,7 +2361,7 @@ export const en = {
 		continue: "Send",
 		externalBlocked: "External agents are unavailable in read-only or Plan Mode.",
 		externalTask: "Task",
-		externalHint: "{{agent}} · Send only the task after approval",
+		externalHint: "{{agent}} · Send only the task",
 		newSubagent: "New subagent",
 		continuePlaceholder: "Continue with this subagent…",
 		fromSubagent: "Requested by subagent @{{name}}",

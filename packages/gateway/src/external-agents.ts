@@ -73,7 +73,7 @@ export function externalDefinition({ name, displayName, transport }: LocalAgent)
 		source: "builtin",
 		readOnly: false,
 		systemPrompt: "",
-		description: `External ${displayName} (${transport.toUpperCase()}) on the gateway. Use when requested. Sends only your task in this workspace after approval. No inherit_context, isolation, max_turns or mid-run steering.`,
+		description: `External ${displayName} (${transport.toUpperCase()}) on the gateway. Use when requested. Sends only the task and runs in this workspace. Full access skips gateway approval. No inherit_context, isolation, max_turns or mid-run steering.`,
 	};
 }
 
