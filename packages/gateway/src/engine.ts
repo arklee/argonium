@@ -76,6 +76,7 @@ import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
+import { configurePromptPredictions, PredictionUsage } from "./prompt-prediction.ts";
 import { isMcp, Resources, resourceExtension, type ServerChoice } from "./resources.ts";
 import { RequestError } from "./server.ts";
 import { AiServices } from "./services/config.ts";
@@ -185,6 +186,7 @@ export interface Engine {
 	readonly services: AiServices;
 	readonly edits: EditUndo;
 	readonly models: Awaited<ReturnType<typeof setupModels>>;
+	readonly predictions: ReturnType<typeof configurePromptPredictions>;
 	readonly settings: SettingsStore;
 	/** Start running unfinished work. Call once listeners are attached: resuming reruns parked approval gates. */
 	start(): void;
@@ -280,6 +282,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const models = await setupModels(config.providerEnv, config.home);
 	const settings = openSettings(config);
 	const services = new AiServices(config, models);
+	const predictions = configurePromptPredictions(models.models);
 	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
 	models.preferred = () => {
 		const model = settings.pi.defaultModel;
@@ -1454,6 +1457,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		edits,
 		services,
 		models,
+		predictions,
 		settings,
 		jobs,
 		sandbox,
@@ -1779,9 +1783,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// without charging the shared prefix twice or counting other sessions on the same harness.
 			const total: UsageInfo = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, costTotal: 0 };
 			for (const conversationId of conversationsOf(record.branches ?? [], record.conversationId)) {
-				const ledger = await harness.snapshot(UsageDoc, conversationId as never, context);
-				if (!ledger) continue;
-				for (const usage of Object.values(ledger.models)) {
+				const [ledger, samples] = await Promise.all([
+					harness.snapshot(UsageDoc, conversationId as never, context),
+					harness.snapshot(PredictionUsage, conversationId as never, context),
+				]);
+				for (const usage of [...Object.values(ledger?.models ?? {}), samples]) {
+					if (!usage) continue;
 					total.input += usage.input;
 					total.output += usage.output;
 					total.cacheRead += usage.cacheRead;
@@ -1872,6 +1879,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			return result;
 		},
 		close: async () => {
+			predictions.close();
 			await subagents.closeExternal();
 			await resources.close();
 			jobs.dispose();

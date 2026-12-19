@@ -19,7 +19,7 @@ import { SlashCompletionMenu, useSlashCompletion } from "@/components/SlashCompl
 import { Button } from "@/components/ui/button";
 import { matchBuiltin } from "@/lib/builtin-commands";
 import { commandDraft } from "@/lib/command-draft";
-import { editedText, type Suggestion } from "@/lib/composer-completion";
+import { editedText, type Suggestion, textEdit } from "@/lib/composer-completion";
 import { registerComposer, useComposerTarget } from "@/lib/composer-insert";
 import { draftKey, loadDraft, saveDraft } from "@/lib/drafts";
 import {
@@ -32,6 +32,7 @@ import {
 import { hasDraggedPath, readDraggedPath } from "@/lib/file-drag";
 import { targetOf } from "@/lib/folderless";
 import { collapseLargeBlocks, expandPastes, type Paste, rememberSentFold } from "@/lib/pastes";
+import { usePromptPrediction } from "@/lib/prompt-prediction";
 import { mac } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
@@ -217,6 +218,17 @@ export function Composer({ session }: { session: SessionState }) {
 	};
 	const running = session.status === "running";
 	const queued = [...session.queue.steering, ...session.queue.followUp];
+	const awaitingPrompt = useApp((s) => s.sendingPrompt?.sessionId === session.sessionId);
+	const { hint, dismissHint } = usePromptPrediction(
+		session,
+		connected &&
+			!sending &&
+			!awaitingPrompt &&
+			!text &&
+			!attachments.images.length &&
+			!attachments.files.length &&
+			!suggestions.length,
+	);
 	const visibleStatusSlots = useSlot("composer.status", "session", session.sessionId);
 	const visiblePillSlots = useSlot("composer.pill", "session", session.sessionId);
 	const visibleActionSlots = useSlot("composer.action", "session", session.sessionId);
@@ -368,6 +380,7 @@ export function Composer({ session }: { session: SessionState }) {
 				<div
 					className={cn("conversation-input", settled && "motion-safe:transition-[border-color,box-shadow]")}
 					data-active={session.planMode?.active || dragging || undefined}
+					data-follow-up={hint ? true : undefined}
 					onDragOver={(e) => {
 						if (!e.dataTransfer.types.includes("Files") && !hasDraggedPath(e.dataTransfer)) return;
 						e.preventDefault();
@@ -423,7 +436,7 @@ export function Composer({ session }: { session: SessionState }) {
 						initialText={initialDraft.text}
 						initialPastes={initialDraft.pastes}
 						initialFiles={initialInlineFiles}
-						placeholder={running ? t("composer.steerPlaceholder") : t("composer.placeholder")}
+						placeholder={hint ?? (running ? t("composer.steerPlaceholder") : t("composer.placeholder"))}
 						className="conversation-text min-h-16 px-[18px] pt-4 pb-3 @max-md/panels:min-h-11 @max-md/panels:px-3.5 @max-md/panels:pt-2.5 @max-md/panels:pb-1.5"
 						autoFocus
 						onPasteFiles={(files) => void attachments.addFiles(files)}
@@ -469,6 +482,18 @@ export function Composer({ session }: { session: SessionState }) {
 									pick(current);
 									return true;
 								}
+							}
+							if (
+								hint &&
+								!e.shiftKey &&
+								!e.altKey &&
+								!e.ctrlKey &&
+								!e.metaKey &&
+								(e.key === "Tab" || e.key === "Escape")
+							) {
+								dismissHint();
+								if (e.key === "Tab") editorRef.current?.applyCompletion("", textEdit(0, 0, hint));
+								return true;
 							}
 							if (e.key === "Enter" && !e.shiftKey) {
 								e.preventDefault();

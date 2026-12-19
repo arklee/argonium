@@ -91,6 +91,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   `sessions.navigateTree`), entry bookmarking (`sessions.setEntryLabel`), and cloning from a
  *   specific leaf (`sessions.clone { leafId }`).
  * - "sessions.contextBreakdown": heuristic context composition and autocompact headroom
+ * - "sessions.predictPrompt": opt-in, temporary next-message samples after a live reply
  *   (`sessions.getContextBreakdown`).
  * - "codex.exec": paired exec_command / write_stdin shell tools in agent presets (always announced since protocol 5,
  *   decisions D62)
@@ -190,6 +191,7 @@ export type Capability =
 	| "sessions.tree"
 	| "sessions.treeSummary"
 	| "sessions.contextBreakdown"
+	| "sessions.predictPrompt"
 	| "sessions.liveHttp"
 	| "codex.exec"
 	| "jobs.inspect"
@@ -2186,6 +2188,29 @@ export interface SessionSnapshot {
 	notifications?: Extract<SessionEvent, { type: "notification" }>[];
 }
 
+/** Both ends check the same completed turn before spending tokens on a suggestion. */
+export function predictionReply(session: SessionState) {
+	const last = session.items.at(-1);
+	if (
+		session.readOnly ||
+		session.status !== "idle" ||
+		session.lastRunOutcome !== "completed" ||
+		session.planMode?.active ||
+		session.compacting ||
+		session.retry ||
+		session.pendingInteractions.length ||
+		session.queue.steering.length ||
+		session.queue.followUp.length ||
+		session.queue.pending?.ids.length ||
+		last?.kind !== "assistant" ||
+		last.streaming ||
+		last.stopReason !== "stop" ||
+		!last.blocks.some((block) => block.type === "text" && block.text.trim())
+	)
+		return;
+	return last;
+}
+
 // ---------------------------------------------------------------------------
 // Session events (backend -> client). Applied in order by the shared reducer.
 // ---------------------------------------------------------------------------
@@ -2801,6 +2826,14 @@ export interface Methods {
 		result: { snapshot: SessionSnapshot } | { events: SessionEventEnvelope[] };
 	};
 	"sessions.detach": { params: { sessionId: string }; result: Record<string, never> };
+	"sessions.predictPrompt": {
+		params: { sessionId: string; replyId: string };
+		result: { text?: string };
+	};
+	"sessions.cancelPrediction": {
+		params: { sessionId: string; replyId: string };
+		result: Record<string, never>;
+	};
 	"sessions.prompt": {
 		params: {
 			sessionId: string;

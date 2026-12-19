@@ -63,6 +63,7 @@ export const CAPABILITIES: string[] = [
 	"planMode",
 	"sessions.tree",
 	"sessions.contextBreakdown",
+	"sessions.predictPrompt",
 	"sessions.skills",
 	"sessions.reloadResources",
 	"projects.trust",
@@ -198,6 +199,17 @@ export function createHandler(options: {
 		};
 
 	const attach = (client: ClientConnection, sessionId: string) => void client.attached.add(sessionId);
+	const predicting = new WeakMap<
+		ClientConnection,
+		{ sessionId: string; replyId: string; controller: AbortController }
+	>();
+	const observed = new WeakSet<ClientConnection>();
+	function cancelPrediction(client: ClientConnection, sessionId?: string, replyId?: string) {
+		const active = predicting.get(client);
+		if (!active || (sessionId && active.sessionId !== sessionId) || (replyId && active.replyId !== replyId)) return;
+		predicting.delete(client);
+		active.controller.abort();
+	}
 
 	const listAgents = (cwd: string | undefined, enabledOnly = false) => ({
 		agents: engine.agentTypes(cwd, !enabledOnly).map(agentInfo),
@@ -258,7 +270,29 @@ export function createHandler(options: {
 			return events ? { events } : { snapshot: session.snapshot() };
 		},
 		"sessions.detach": ({ sessionId }, client) => {
+			cancelPrediction(client, sessionId);
 			client.attached.delete(sessionId);
+			return empty;
+		},
+		"sessions.predictPrompt": async ({ sessionId, replyId }, client) => {
+			if (!client.attached.has(sessionId)) return {};
+			if (!observed.has(client)) {
+				observed.add(client);
+				client.onClose(() => cancelPrediction(client));
+			}
+			cancelPrediction(client);
+			const controller = new AbortController();
+			predicting.set(client, { sessionId, replyId, controller });
+			try {
+				const session = await registry.get(sessionId);
+				const text = await engine.predictions.predict(session, replyId, controller.signal);
+				return text ? { text } : {};
+			} finally {
+				if (predicting.get(client)?.controller === controller) predicting.delete(client);
+			}
+		},
+		"sessions.cancelPrediction": ({ sessionId, replyId }, client) => {
+			cancelPrediction(client, sessionId, replyId);
 			return empty;
 		},
 		"sessions.prompt": async ({ sessionId, clientMessageId, text, images, streamingBehavior }, client) => ({

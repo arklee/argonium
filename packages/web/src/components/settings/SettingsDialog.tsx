@@ -65,6 +65,7 @@ import { getLanguagePreference, type LanguagePreference, setLanguagePreference, 
 import { desktopWindowBridge, useDesktopWindow } from "@/lib/desktop-window";
 import { FONT_ROLES } from "@/lib/fonts";
 import { basename, displayPath, thinkingPreferenceLabel } from "@/lib/format";
+import { usePredictionSetting } from "@/lib/prompt-prediction";
 import { setThemePreference, type ThemePreference, useThemePreference } from "@/lib/theme";
 import { canSaveMax, thinkingOptions } from "@/lib/thinking-options";
 import { levels, setToolLevel, useToolLevel } from "@/lib/transcript/tool-level";
@@ -104,7 +105,7 @@ const FIXED_SECTIONS: {
 }[] = [
 	{ id: "general", order: 10, icon: SlidersHorizontal, component: GeneralSection },
 	{ id: "appearance", order: 20, icon: Palette, component: AppearanceSection },
-	{ id: "conversation", order: 25, icon: MessageSquareText, component: ToolSettings },
+	{ id: "conversation", order: 25, icon: MessageSquareText, component: ConversationSettings },
 	{ id: "accounts", order: 30, icon: KeyRound, component: ProvidersSection },
 	{ id: "aiServices", order: 35, icon: Sparkles, component: AiServicesSection, requires: "aiServices" },
 	{ id: "plugins", order: 40, icon: Store, component: PluginsSection, requires: "plugins" },
@@ -180,7 +181,7 @@ const SECTION_KEYWORDS: Readonly<Record<string, string>> = {
 	general:
 		"default model thinking proxy network shell bash notification compact retry images 代理 网络 通知 压缩 思考 默认模型",
 	appearance: "language theme dark light font color scheme warm graphite 主题 深色 浅色 字体 配色 语言",
-	conversation: "tool detail compact description 工具 详略 对话 说明",
+	conversation: "tool detail compact description predictions 工具 详略 对话 说明 预测 补全",
 	accounts: "provider openai anthropic google api key oauth base url 供应商 密钥 登录 模型",
 	aiServices: "search voice dictation image tts live 联网搜索 语音 听写 图像生成",
 	plugins: "plugin marketplace account checkin 插件 商店 签到",
@@ -773,6 +774,21 @@ function LinuxWindowGroup() {
 				</Row>
 			)}
 		</Group>
+	);
+}
+
+function ConversationSettings() {
+	const { t } = useTranslation();
+	const { enabled, setEnabled } = usePredictionSetting();
+	return (
+		<>
+			<Group title={t("composer.input")}>
+				<Row label={t("composer.predict")} description={t("composer.predictHint")}>
+					<Switch checked={enabled} aria-label={t("composer.predict")} onCheckedChange={setEnabled} />
+				</Row>
+			</Group>
+			<ToolSettings />
+		</>
 	);
 }
 

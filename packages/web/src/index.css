@@ -161,6 +161,15 @@
 .conversation-input[data-active] {
 	border-color: var(--primary);
 }
+.conversation-input[data-follow-up] .cm-placeholder::after {
+	content: "Tab";
+	margin-inline-start: 0.6em;
+	padding: 0.1em 0.45em;
+	border: 1px solid var(--border);
+	border-radius: 0.35em;
+	font: 500 0.75em var(--ui-font);
+	vertical-align: 0.1em;
+}
 /* Defaults until lib/fonts.ts applies the saved preferences. */
 :root {
 	--ui-font:
