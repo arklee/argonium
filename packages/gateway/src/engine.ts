@@ -26,6 +26,7 @@ import {
 	defineExtension,
 	defineSignal,
 	defineTool,
+	type GenerationHooks,
 	GenerationTask,
 	Harness,
 	hook,
@@ -45,6 +46,7 @@ import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-sch
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
 import { createPatchTool, patchDiffs } from "./apply-patch.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
+import { codexCompact } from "./codex-compact.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { compactionTokens } from "./context-breakdown.ts";
 import { OWNER_ID } from "./devices.ts";
@@ -788,6 +790,53 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			!changesFiles(name) ||
 			(!!writable && (!child?.tools || child.tools.includes(name)) && offersEditor(behavior, name));
 	};
+	// Compaction must see the same tool declarations as the original model request.
+	const prepareRequest: GenerationHooks["beforeRequest"] = async ({ messages }, api, ctx) => {
+		const id = sessionOfConversation(api.conversationId);
+		const limited = restricted(id, api.conversationId);
+		const planning = !!index[id]?.planMode;
+		const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
+		const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
+		const visible = editorFilter(api.conversationId, current);
+		const search = !limited && (await services.route("search", current));
+		const image = !limited && !planning && (await services.route("image"));
+		// Edit only the outgoing tool definitions. Replaying a conversation or changing modes restores the originals.
+		return {
+			messages: messages.map((message) => {
+				if (message.role !== "system" || !message.toolsAdded) return message;
+				const toolsAdded = message.toolsAdded
+					.filter((tool) => {
+						if (!visible(tool)) return false;
+						if (tool.name === "web_search") return !!search;
+						if (tool.name === "url_context") return !!search && search.fetch;
+						if (tool.name === "codex_imagegen") return !!image;
+						if (!limited && !planning) return true;
+						if (tool.name === "bash") return readOnlyShell;
+						if (tool.name === JOB_INPUT) return false;
+						return true;
+					})
+					.map((tool) => {
+						if (tool.name !== "bash" || (!limited && !planning && !powershell)) return tool;
+						if (!limited && !planning)
+							return {
+								...tool,
+								description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command"),
+							};
+						const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
+						delete properties.unsandboxed;
+						delete properties.justification;
+						return {
+							...tool,
+							description: powershell
+								? "Run a read-only Windows PowerShell command without network access."
+								: "Run a read-only Bash command without network access.",
+							parameters: { ...tool.parameters, properties },
+						};
+					});
+				return { ...message, toolsAdded };
+			}),
+		};
+	};
 	const modelSelection = defineExtension({
 		name: "argonium-model-selection",
 		sections: [
@@ -827,52 +876,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				},
 			}),
 			hook(GenerationTask, {
-				beforeRequest: async ({ messages }, api, ctx) => {
-					const id = sessionOfConversation(api.conversationId);
-					const limited = restricted(id, api.conversationId);
-					const planning = !!index[id]?.planMode;
-					const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
-					const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
-					const visible = editorFilter(api.conversationId, current);
-					const search = !limited && (await services.route("search", current));
-					const image = !limited && !planning && (await services.route("image"));
-					// Edit only the outgoing tool definitions. Replaying a conversation or changing modes restores the originals.
-					return {
-						messages: messages.map((message) => {
-							if (message.role !== "system" || !message.toolsAdded) return message;
-							const toolsAdded = message.toolsAdded
-								.filter((tool) => {
-									if (!visible(tool)) return false;
-									if (tool.name === "web_search") return !!search;
-									if (tool.name === "url_context") return !!search && search.fetch;
-									if (tool.name === "codex_imagegen") return !!image;
-									if (!limited && !planning) return true;
-									if (tool.name === "bash") return readOnlyShell;
-									if (tool.name === JOB_INPUT) return false;
-									return true;
-								})
-								.map((tool) => {
-									if (tool.name !== "bash" || (!limited && !planning && !powershell)) return tool;
-									if (!limited && !planning)
-										return {
-											...tool,
-											description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command"),
-										};
-									const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
-									delete properties.unsandboxed;
-									delete properties.justification;
-									return {
-										...tool,
-										description: powershell
-											? "Run a read-only Windows PowerShell command without network access."
-											: "Run a read-only Bash command without network access.",
-										parameters: { ...tool.parameters, properties },
-									};
-								});
-							return { ...message, toolsAdded };
-						}),
-					};
-				},
+				beforeRequest: prepareRequest,
 				afterRun: async (_run, api) => {
 					// Search appends definitions to the branch, even across compaction. Bound carry-over between turns.
 					const agent = await harness.snapshot(AgentDoc, api.conversationId, context);
@@ -1183,6 +1187,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	registry.install(codingTools);
 	registry.install(Approvals);
 	registry.install(modelSelection);
+	const remoteCompaction = codexCompact((): Harness => harness, prepareRequest);
+	registry.install(remoteCompaction);
 	// What a subagent is told about being one, and what the others are told they can start.
 	const childOf = (conversationId: unknown) => {
 		const key = String(conversationId);
@@ -1247,6 +1253,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					promptExtension,
 					codingTools,
 					modelSelection,
+					remoteCompaction,
 					Approvals,
 					subagentsExtension,
 					...(installed ? [codemode] : []),

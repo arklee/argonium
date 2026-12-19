@@ -172,6 +172,12 @@ description: Review the current git diff for missing tests and risky behavior.
 
 **运行中切换。** [engine.ts](../packages/gateway/src/engine.ts) 将下一轮的选择写入会话文档 `argonium.selection`。输入栏显示下次使用的模型，当前运行沿用 `pi.agent`。回复完成后在 `afterRun` 应用选择，中止、失败和重启恢复时通过空闲状态检查补上。[验证用例](../packages/gateway/src/model-selection.test.ts)覆盖运行中切换和中止。
 
+## 上下文压缩
+
+自动和手动压缩沿用 Pi Durable 选出的历史前缀，近期消息原样保留。[网关](../packages/gateway/src/codex-compact.ts)直接用 Pi AI 实现[两种远程压缩协议](../packages/gateway/src/responses-compact.ts)，不依赖外部扩展。Codex Responses 使用 `compaction_trigger`（Remote V2），复用会话缓存键，按原顺序保留提示词和工具变更。OpenAI 和 Azure Responses 使用原推理端点下的 `/responses/compact`。按 API 而不是模型名选择。其他 API、接管网络请求的 Magpie 插件和带自定义摘要要求的压缩使用文本摘要。
+
+加密检查点保存在本地会话数据库中，随历史分支恢复，不写进聊天正文。切换到不兼容的账号或接口时，网关只把原检查点交给签发方生成一次可复用的文本摘要，不向它发送新消息。首次远程压缩失败时回退到 Pi 摘要；已有检查点时先尝试带检查点生成文本摘要，无法恢复则保留原记录，不用占位符覆盖历史。
+
 ## 上下文统计
 
 只读请求 `sessions.getContextBreakdown` 读取当前分支实际送给模型的上下文。窗口占用优先采用最近一次有效的模型用量，追加内容按 Pi 的估算器计算。压缩后旧请求无法代表新上下文时，重新估算。分类按文本、图片和工具定义的估算权重分摊总量，返回名称和数字，省略正文与参数。
