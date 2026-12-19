@@ -250,3 +250,22 @@ test.skipIf(process.platform === "win32")("a UTF-8 character survives a foregrou
 		jobs.kill(job.id, "user");
 	}
 });
+
+test("ConPTY titles split across chunks stay in the raw log only", async () => {
+	const { jobs, home } = open();
+	const { id } = jobs.start({
+		sessionId: "s",
+		tty: true,
+		cwd: home,
+		policy: policyFor({ mode: "workspace-write", home, cwd: home }),
+		command: "printf '\\033]0;Windows '; sleep 0.1; printf 'PowerShell\\007pty-42\\033]2;another title\\033\\\\\\n'",
+	});
+	let output = "";
+	const stop = jobs.follow(id, (text) => {
+		output += text;
+	});
+	await jobs.wait(id, 3000);
+	stop();
+	expect(output).toBe("pty-42\n");
+	expect(Buffer.from(jobs.observe(id, "s")!.data, "base64").toString()).toContain("Windows PowerShell");
+});

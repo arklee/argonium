@@ -30,25 +30,23 @@ Web + shared ──┬── WebSocket 直连 ──┐
 
 ## 八个工作区
 
-| 工作区与入口                                                              | 职责及依赖方向                                                                                                                                                    |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                                  |
-| [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                                          |
-| [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Node 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、原生 PTY 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。                      |
-| [macOS 原生预览](desktop-mac.md) · [Windows 原生预览](desktop-windows.md) | AppKit 和 WebView2 的构建、运行与验证。                                                                                                                           |
-| [desktop-tauri](desktop-tauri.md)                                         | 默认桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。                                                                                                        |
-| [desktop](../packages/desktop/src/main.mjs)                               | Electron 主进程。加载构建后的 Web，管理本机网关、窗口、菜单和通知。经 [preload](../packages/desktop/src/preload.cjs) 暴露受限的原生操作。包之间靠产物和进程衔接。 |
-| [relay](../packages/relay/src/main.ts)                                    | 独立 Node + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                                                 |
-| [gui-sdk](../packages/gui-sdk/src/index.ts)                               | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                                             |
-| [gui-plugins](../packages/gui-plugins/src/catalog.ts)                     | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                                                |
+| 工作区与入口                                                              | 职责及依赖方向                                                                                                                                  |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                |
+| [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                        |
+| [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Bun 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、Bun.Terminal 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。 |
+| [macOS 原生实验](desktop-mac.md) · [Windows 原生实验](desktop-windows.md) | 暂停开发，仅保留源码与复现说明。                                                                                                                |
+| [desktop-tauri](desktop-tauri.md)                                         | 三端共用的桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。                                                                                |
+| [relay](../packages/relay/src/main.ts)                                    | 独立 Bun + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                                |
+| [gui-sdk](../packages/gui-sdk/src/index.ts)                               | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                           |
+| [gui-plugins](../packages/gui-plugins/src/catalog.ts)                     | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                              |
 
 ## 运行方式
 
 - **开发和浏览器**。[main.ts](../packages/gateway/src/main.ts) 用 [loadConfig](../packages/gateway/src/config.ts) 读取配置，调用 `startGateway`。它先打开引擎，装配设备、会话、登录流程、工作区和协议服务，再启动恢复、等待 `resumeAll()`、监听端口，最后按配置连接中转。开发时 Vite 单独服务页面。网关自身提供 `/healthz`、`/pair` 和可选的静态 Web。
-- **桌面**。默认使用 [Tauri](desktop-tauri.md)，通过 `npm run desktop` 启动完整版，或用 `npm run client` 打开纯客户端。
-- **Electron 备用入口**。`npm run desktop:electron` 启动。`ensureLocalGateway` 先请求本机 `/healthz`，无响应才启动自己的网关。开发态用 Node + tsx，打包后用 Electron 自带的 Node 运行网关包。窗口加载 `argonium://app/`。桌面支持远程模式、`--gateway` 无窗口模式及关窗后继续服务的设置。关窗、退出应用、关闭外部网关是三件不同的事。
-- **独立网关**。[cli.ts](../packages/gateway/src/cli.ts) 的 `serve` 走同一入口，`pair`、`invite`、`users`、`devices`、`revoke` 连接已经运行的本机服务。[package:gateway](../scripts/package-gateway.mjs) 打包 CLI、原生 PTY 和 Web，目标机需装 Node。[package:desktop](../packages/desktop-tauri/run.mjs) 还带 Tauri 壳和 Node。两者按构建机平台和架构组装。
-- **可选中转**。`npm run relay` 单独启动 Relay，默认监听 `0.0.0.0:7900`。只有配置 `ARGONIUM_RELAY_URL` 的网关才主动注册。配对、令牌、握手分别见[连接流程](sessions.md#连接和身份)。直连不需要中转。
+- **桌面**。macOS、Windows 和 Linux 统一使用 [Tauri](desktop-tauri.md)，通过 `bun run desktop` 启动完整版，或用 `bun run client` 打开纯客户端。
+- **独立网关**。[cli.ts](../packages/gateway/src/cli.ts) 的 `serve` 走同一入口，`pair`、`invite`、`users`、`devices`、`revoke` 连接已经运行的本机服务。[package:gateway](../scripts/package-gateway.mjs) 打包 CLI、Bun.Terminal 和 Web，轻量版需预装 Bun，离线版自带 Bun、rg 和 fd。[package:desktop](../packages/desktop-tauri/run.mjs) 还带 Tauri 壳和 Bun。两者按构建机平台和架构组装。
+- **可选中转**。`bun run relay` 单独启动 Relay，默认监听 `0.0.0.0:7900`。只有配置 `ARGONIUM_RELAY_URL` 的网关才主动注册。配对、令牌、握手分别见[连接流程](sessions.md#连接和身份)。直连不需要中转。
 
 ## 状态由谁持有
 

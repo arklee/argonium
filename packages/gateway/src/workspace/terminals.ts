@@ -51,7 +51,7 @@ export class TerminalManager {
 	}
 	requireAvailable(): void {
 		if (!this.available)
-			throw new RequestError("internal", "Terminal support unavailable: @lydell/node-pty could not be loaded");
+			throw new RequestError("internal", "Terminal support unavailable: could not load the PTY backend");
 		if (this.disposed) throw new RequestError("conflict", "Terminal manager is shutting down");
 	}
 	onGlobalEvent(listener: (event: GlobalEvent) => void): () => void {
@@ -159,8 +159,8 @@ export class TerminalManager {
 		const t: Terminal = { info, pty, buffer: "", seq: 0, pending: "", listeners: new Set(), ended: false };
 		this.terminals.set(info.terminalId, t);
 		pty.on?.("error", (error) => {
-			// node-pty's POSIX socket also reports normal EOF as EIO and transient reads as
-			// EAGAIN. Its own listener ignores these, but ours still receives them.
+			// POSIX PTYs can report normal EOF as EIO and transient reads as
+			// EAGAIN.
 			// Leave completion to onExit so the real exit code is preserved.
 			const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
 			if (this.platform !== "win32" && (code === "EIO" || code === "EAGAIN")) return;

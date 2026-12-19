@@ -3,15 +3,15 @@
 	"version": "0.1.0",
 	"private": true,
 	"type": "module",
-	"description": "Argonium gateway: hosts Pi Durable conversations and serves the Argonium protocol over WebSocket. Pure Node.",
+	"description": "Bun gateway for Pi Durable conversations and the Argonium protocol over WebSocket.",
 	"scripts": {
-		"dev": "node ../../scripts/dev.mjs gateway",
-		"start": "tsx src/main.ts",
-		"typecheck": "tsc -p tsconfig.json",
-		"test": "vitest run",
-		"verify": "tsx scripts/verify.ts",
-		"verify:collaboration": "tsx scripts/verify-collaboration.ts",
-		"cli": "tsx src/cli.ts"
+		"dev": "bun --no-env-file ../../scripts/dev.mjs gateway",
+		"start": "bun --no-env-file src/main.ts",
+		"typecheck": "bun --bun tsc -p tsconfig.json",
+		"test": "bun --no-env-file --bun vitest run",
+		"verify": "bun --no-env-file scripts/verify.ts",
+		"verify:collaboration": "bun --no-env-file scripts/verify-collaboration.ts",
+		"cli": "bun --no-env-file src/cli.ts"
 	},
 	"dependencies": {
 		"@agentclientprotocol/sdk": "2.15.0",
@@ -22,7 +22,6 @@
 		"@earendil-works/pi-durable": "1.10.0",
 		"@earendil-works/pi-schema": "1.10.0",
 		"@earendil-works/pi-tui": "1.10.0",
-		"@lydell/node-pty": "^1.2.0-beta.19",
 		"diff": "8.0.4",
 		"ws": "^8.18.0",
 		"zod": "4.6.7"
@@ -30,7 +29,6 @@
 	"devDependencies": {
 		"@types/node": "^24.0.0",
 		"@types/ws": "^8.18.0",
-		"tsx": "^4.20.0",
 		"vitest": "^4.1.0"
 	},
 	"bin": {

@@ -492,8 +492,7 @@ export const en = {
 			host_key_changed:
 				"The host key reported by {{alias}} differs from ~/.ssh/known_hosts. Someone could be intercepting your connection, or the server was reinstalled. Verify with the administrator and update ~/.ssh/known_hosts in a terminal before retrying.",
 			network: "{{alias}} cannot be reached right now. Argonium keeps retrying.",
-			runtime_missing:
-				"Argonium is not installed on {{alias}} yet. During development, deploy it with `npm run remote:dev-deploy -- {{alias}}`.",
+			runtime_missing: "Install Argonium Gateway on {{alias}} first. The offline archive includes Bun.",
 			unreachable:
 				"An Argonium service on {{alias}} holds its lock but does not answer. Argonium does not start a second one; check the service on the host.",
 			unreachableLocal:
@@ -2579,7 +2578,7 @@ export const en = {
 			uninstall: "Uninstall",
 			detach: "Remove",
 			requirements:
-				"Installs on the backend. npm packages use its npm, or Bun when npm is missing (Argonium downloads Bun on first use, from the source chosen under Community providers); Git sources also need git. Packages may run install scripts and extension code. All conversations must be idle.",
+				"Packages install on the connected gateway. Git sources also require git. Packages may run installation scripts and extension code. All conversations must be idle.",
 			toolReady: "{{name}} found",
 			toolMissing: "{{name}} not found",
 			install_running: "Installing",

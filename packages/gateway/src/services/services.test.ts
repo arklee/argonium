@@ -236,3 +236,23 @@ it("runs built-in tools over the gateway and scopes audio to its client", async 
 		await gateway.close();
 	}
 }, 20000);
+
+it.each(["service", "provider"])("discards a pending image request if its %s is disabled during auth", async (kind) => {
+	const home = temporary();
+	const models = await setupModels({}, home);
+	const id = await models.add("openai", { name: "A", apiKey: "test-key" });
+	const services = new AiServices({ home, providerEnv: {} }, models);
+	const image = { kind: "image", source: `provider:${id}`, enabled: true };
+	await services.save(image);
+	const auth = models.models.getAuth.bind(models.models);
+	vi.spyOn(models.models, "getAuth").mockImplementationOnce(async (...args) => {
+		const result = await auth(...args);
+		if (kind === "service") await services.save({ ...image, enabled: false });
+		else await models.setEnabled(id, false);
+		return result;
+	});
+	const fetch = vi.fn(async () => Response.json({ data: [{ b64_json: png }] }));
+	vi.stubGlobal("fetch", fetch);
+	await expect(generate(services, "test", false)).rejects.toThrow("settings changed");
+	expect(fetch).not.toHaveBeenCalled();
+});

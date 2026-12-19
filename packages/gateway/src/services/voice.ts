@@ -75,7 +75,12 @@ function upload(t: Target, signal: AbortSignal, language?: string): Recorder {
 	};
 }
 
-async function realtime(t: Target, signal: AbortSignal, language?: string): Promise<Recorder> {
+async function realtime(
+	Socket: typeof WebSocket,
+	t: Target,
+	signal: AbortSignal,
+	language?: string,
+): Promise<Recorder> {
 	const xai = t.provider?.type === "xai",
 		google = t.provider?.type === "google";
 	const url = new URL(
@@ -87,7 +92,7 @@ async function realtime(t: Target, signal: AbortSignal, language?: string): Prom
 	);
 	if (xai && language) url.searchParams.set("language", language);
 	if (google) url.searchParams.set("key", t.key);
-	const socket = new WebSocket(url, {
+	const socket = new Socket(url, {
 		headers: google ? {} : { ...t.headers, "x-session-id": randomUUID() },
 		maxPayload: 128 * 1024,
 		handshakeTimeout: 10000,
@@ -179,7 +184,7 @@ async function realtime(t: Target, signal: AbortSignal, language?: string): Prom
 	});
 	return {
 		append(pcm) {
-			if (done || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 1024 * 1024) throw error();
+			if (done || socket.readyState !== Socket.OPEN || socket.bufferedAmount > 1024 * 1024) throw error();
 			if (xai) socket.send(convert(pcm));
 			else if (google) {
 				if (!started) send({ realtimeInput: { activityStart: {} } });
@@ -207,7 +212,7 @@ interface Stream {
 	limit: number;
 	finishing: boolean;
 }
-export function audioHandlers(services: AiServices): Handlers {
+export function audioHandlers(services: AiServices, Socket = WebSocket): Handlers {
 	const clients = new WeakSet<ClientConnection>();
 	const active = new Map<ClientConnection, Stream>();
 	function stop(client: ClientConnection, id?: string) {
@@ -227,7 +232,7 @@ export function audioHandlers(services: AiServices): Handlers {
 			enabled: services.configFor("voice").enabled,
 			available: !!(await services.route("voice")),
 		}),
-		"audio.start": async ({ language }, client) => {
+		"audio.start": async ({ language, streamId }, client) => {
 			if (active.has(client) || active.size >= 16) throw error("A recording is already active or the gateway is busy.");
 			if (language !== undefined && (typeof language !== "string" || !/^[a-z]{2}$/i.test(language)))
 				throw error("Invalid language.");
@@ -235,7 +240,9 @@ export function audioHandlers(services: AiServices): Handlers {
 				clients.add(client);
 				client.onClose(() => stop(client));
 			}
-			const id = randomUUID();
+			const id = streamId ?? randomUUID();
+			if (typeof id !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))
+				throw error("Invalid recording ID.");
 			const controller = new AbortController();
 			const s: Stream = {
 				id,
@@ -252,11 +259,12 @@ export function audioHandlers(services: AiServices): Handlers {
 				if (t.id === "zhipu") s.limit = rate * 2 * 30;
 				s.recorder =
 					t.provider && (chatgpt(t.provider) || t.provider.type === "google" || t.provider.type === "xai")
-						? await realtime(t, controller.signal, language)
+						? await realtime(Socket, t, controller.signal, language)
 						: upload(t, controller.signal, language);
+				if (controller.signal.aborted) throw error();
 				return { streamId: id };
 			} catch (e) {
-				stop(client, id);
+				if (active.get(client) === s) stop(client, id);
 				throw e instanceof RequestError ? e : error();
 			}
 		},
@@ -287,7 +295,7 @@ export function audioHandlers(services: AiServices): Handlers {
 			} catch (e) {
 				throw e instanceof RequestError ? e : error();
 			} finally {
-				stop(client, streamId);
+				if (active.get(client) === s) stop(client, streamId);
 			}
 		},
 		"audio.cancel": ({ streamId }, client) => {

@@ -68,7 +68,8 @@ export async function startDictation(
 	// Ask the backend for a stream while the microphone opens: connecting to the provider takes about a second, and
 	// people start talking as soon as they click. Audio recorded meanwhile is buffered and sent once the stream exists.
 	const connection = client.connection;
-	const opening = client.request("audio.start", options.language ? { language: options.language } : {});
+	const requestedId = crypto.randomUUID();
+	const opening = client.request("audio.start", { streamId: requestedId, language: options.language });
 	let stream: MediaStream | undefined;
 	let context: AudioContext | undefined;
 	let source: MediaStreamAudioSourceNode | undefined;
@@ -109,7 +110,7 @@ export async function startDictation(
 		pending = [];
 		pendingBytes = 0;
 		stop();
-		if (streamId !== undefined) cancelStream(streamId);
+		cancelStream(streamId ?? requestedId);
 	};
 	signal?.addEventListener("abort", cancel);
 
@@ -137,6 +138,7 @@ export async function startDictation(
 	// Appends go out one at a time, coalescing any chunks buffered while the previous request was in flight.
 	const drain = () => {
 		if (inFlight || cancelled || hasFailed || streamId === undefined || pendingBytes === 0) return;
+		if (client.connection !== connection) return cancel();
 		const id = streamId;
 		const data = toBase64(takeBatch());
 		const current = client
@@ -162,7 +164,8 @@ export async function startDictation(
 	void opening.then(
 		(res) => {
 			if (cancelled) {
-				cancelStream(res.streamId);
+				// An older gateway can allocate its own ID instead.
+				if (res.streamId !== requestedId) cancelStream(res.streamId);
 				return;
 			}
 			streamId = res.streamId;
@@ -181,14 +184,19 @@ export async function startDictation(
 	);
 
 	try {
-		stream = await navigator.mediaDevices.getUserMedia({
+		const permission = navigator.mediaDevices.getUserMedia({
 			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 		});
-		// getUserMedia itself cannot be aborted. Discard a late grant without opening the audio context.
-		if (signal?.aborted) {
-			for (const track of stream.getTracks()) track.stop();
-			signal.throwIfAborted();
-		}
+		// A gateway error must not wait for a permission dialog. Discard a late grant.
+		const mic = permission.then((media) => {
+			if (cancelled) {
+				for (const track of media.getTracks()) track.stop();
+			} else stream = media;
+			return media;
+		});
+		const media = await Promise.race([mic, opening.then(() => mic)]);
+		signal?.throwIfAborted();
+		if (hasFailed) throw failed;
 		// The browser resamples the microphone to the context's rate.
 		context = new AudioContext({ sampleRate: SAMPLE_RATE });
 		const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
@@ -200,7 +208,7 @@ export async function startDictation(
 		signal?.throwIfAborted();
 		if (context.state === "suspended") await context.resume();
 		signal?.throwIfAborted();
-		source = context.createMediaStreamSource(stream);
+		source = context.createMediaStreamSource(media);
 		node = new AudioWorkletNode(context, "argon-pcm-capture");
 		source.connect(node);
 		if (hasFailed) throw failed;
@@ -234,13 +242,13 @@ export async function startDictation(
 				await opening.catch(() => undefined);
 				drain();
 				while (inFlight) await inFlight;
-				if (cancelled) return "";
-				if (hasFailed || streamId === undefined) {
-					cancel();
-					throw failed;
-				}
+				if (cancelled || client.connection !== connection) return "";
+				if (hasFailed || streamId === undefined) throw failed;
 				const result = await client.request("audio.finish", { streamId });
-				return cancelled ? "" : result.text;
+				return cancelled || client.connection !== connection ? "" : result.text;
+			} catch (error) {
+				cancel();
+				throw error;
 			} finally {
 				signal?.removeEventListener("abort", cancel);
 			}

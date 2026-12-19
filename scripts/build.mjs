@@ -7,12 +7,7 @@ export const staging = join(root, ".build.noindex");
 export const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 export const webDist = join(root, "packages/web/dist");
 
-// Windows cannot spawn npm.cmd directly. Use the same npm CLI as the parent script.
 export function buildWeb(skip = false) {
-	if (!skip) {
-		const npm = process.env.npm_execpath;
-		const args = ["run", "build", "-w", "@argonium/web"];
-		execFileSync(npm ? process.execPath : "npm", npm ? [npm, ...args] : args, { cwd: root, stdio: "inherit" });
-	}
-	if (!existsSync(join(webDist, "index.html"))) throw new Error("Missing Web build. Run npm run build first.");
+	if (!skip) execFileSync(process.execPath, ["--no-env-file", "run", "build:web"], { cwd: root, stdio: "inherit" });
+	if (!existsSync(join(webDist, "index.html"))) throw new Error("Missing Web build. Run bun run build first.");
 }

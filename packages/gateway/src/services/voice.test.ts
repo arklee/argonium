@@ -33,15 +33,9 @@ class FakeSocket extends EventEmitter {
 		this.close();
 	}
 }
-vi.mock("ws", async (original) => ({
-	...(await original<typeof import("ws")>()),
-	get default() {
-		return FakeSocket;
-	},
-}));
 function setup(type: string) {
 	const services = { target: async () => ({ provider: { type }, headers: {}, key: "test" }) } as unknown as AiServices;
-	const rpc = audioHandlers(services);
+	const rpc = audioHandlers(services, FakeSocket as unknown as typeof import("ws").default);
 	const client = { onClose: vi.fn() } as unknown as ClientConnection;
 	return { rpc, client };
 }
@@ -75,4 +69,17 @@ it("cancels a pending final transcript when the connection closes", async () => 
 	vi.mocked(client.onClose).mock.calls[0]![0]();
 	await expect(result).rejects.toThrow();
 	expect(FakeSocket.last.readyState).toBe(3);
+});
+
+it("releases a cancelled handshake immediately and ignores its late failure", async () => {
+	const { rpc, client } = setup("openai-codex");
+	const streamId = crypto.randomUUID();
+	const pending = rpc["audio.start"]!({ streamId }, client);
+	await rpc["audio.cancel"]!({ streamId }, client);
+	const retry = rpc["audio.start"]!({}, client);
+	await expect(pending).rejects.toThrow();
+	const stream = await retry;
+	await rpc["audio.cancel"]!({ streamId }, client);
+	expect(rpc["audio.append"]!({ ...stream, data: "AAA=" }, client)).toEqual({});
+	await rpc["audio.cancel"]!(stream, client);
 });

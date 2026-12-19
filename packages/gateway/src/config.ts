@@ -30,7 +30,7 @@ export interface GatewayConfig {
 	relay?: { url: string; gatewayId: string };
 }
 
-/** The web client built by `npm run build`, served from the gateway's own origin when it exists. */
+/** The web client built by `bun run build`, served from the gateway's own origin when it exists. */
 // Next to the source tree (packages/web/dist), or next to a packaged gateway's folder (scripts/package-gateway.mjs).
 const BUNDLED_WEB =
 	["../../web/dist", "../web/dist"]

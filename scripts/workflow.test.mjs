@@ -1,3 +1,4 @@
+import { afterEach, test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -5,18 +6,21 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, 
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { root } from "./build.mjs";
 import { devEnv } from "./dev-env.mjs";
 
-function fixture(t) {
+const cleanup = [];
+afterEach(() => {
+	for (const fn of cleanup.splice(0).reverse()) fn();
+});
+function fixture() {
 	const dir = mkdtempSync(join(tmpdir(), "argonium-workflow-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+	cleanup.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 	return dir;
 }
 
-test("dev profiles separate linked worktrees and respect explicit settings", (t) => {
-	const dir = fixture(t);
+test("dev profiles separate linked worktrees and respect explicit settings", () => {
+	const dir = fixture();
 	const normal = devEnv({}, dir);
 	assert.equal(normal.ARGONIUM_HOME, join(homedir(), ".argonium-dev"));
 	assert.equal(normal.ARGONIUM_PORT, "7980");
@@ -39,12 +43,12 @@ async function listen() {
 	return server;
 }
 
-test("busy dev ports fail before a gateway profile is created", async (t) => {
-	const profile = join(fixture(t), "profile");
+test("busy dev ports fail before a gateway profile is created", async () => {
+	const profile = join(fixture(), "profile");
 	const web = await listen();
 	const gateway = await listen();
-	t.after(() => web.close());
-	t.after(() => gateway.close());
+	cleanup.push(() => web.close());
+	cleanup.push(() => gateway.close());
 	const env = {
 		...process.env,
 		ARGONIUM_HOME: profile,
@@ -66,8 +70,8 @@ test("busy dev ports fail before a gateway profile is created", async (t) => {
 	}
 });
 
-test("cleanup is scoped, can be previewed, and refuses linked output folders", (t) => {
-	const dir = fixture(t);
+test("cleanup is scoped, can be previewed, and refuses linked output folders", () => {
+	const dir = fixture();
 	mkdirSync(join(dir, "scripts"));
 	for (const name of ["clean.mjs", "build.mjs"]) copyFileSync(join(root, "scripts", name), join(dir, "scripts", name));
 	writeFileSync(join(dir, "package.json"), "{}");

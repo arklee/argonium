@@ -13,9 +13,10 @@ const target = process.argv[2] ?? join(import.meta.dirname, "../packages/desktop
 const desktop = windows ? target : join(target, "Contents");
 const full = join(desktop, windows ? "Argonium.exe" : "MacOS/ArgoniumNative");
 const runtime = join(desktop, windows ? "runtime" : "Resources/runtime");
-const node = join(runtime, windows ? "node.exe" : "bin/node");
+const bun = join(runtime, windows ? "bun.exe" : "bin/bun");
+const flags = ["--no-env-file", "--no-install", `--config=${join(runtime, "bunfig.toml")}`];
 const cli = join(runtime, "gateway/gateway.mjs");
-assert(existsSync(node) && existsSync(full), "Build the native app for this machine first");
+assert(existsSync(bun) && existsSync(full), "Build the native app for this machine first");
 const socket = createServer().listen(0, "127.0.0.1");
 await once(socket, "listening");
 const port = socket.address().port;
@@ -79,12 +80,23 @@ let gateway;
 try {
 	check(true);
 	assert(!(await online()), "The desktop left its own gateway running");
-	gateway = spawn(node, [cli, "serve"], { env, stdio: "ignore" });
+	// Simulate the desktop disappearing without sending a shutdown signal.
+	gateway = spawn(bun, [...flags, cli, "serve"], {
+		env: { ...env, ARGONIUM_DESKTOP_STDIN: "1" },
+		stdio: ["pipe", "ignore", "ignore"],
+	});
+	for (let i = 0; i < 100 && !(await online()); i++) await wait(100);
+	assert(await online(), "Managed gateway never started");
+	const exited = once(gateway, "exit", { signal: AbortSignal.timeout(6000) });
+	gateway.stdin.end();
+	assert.deepEqual(await exited, [0, null], "Managed gateway did not shut down gracefully");
+	assert(!(await online()), "The desktop left its own gateway running");
+	gateway = spawn(bun, [...flags, cli, "serve"], { env, stdio: "ignore" });
 	for (let i = 0; i < 100 && !(await online()); i++) await wait(100);
 	assert(await online());
 	check(false);
 	assert(await online(), "Exiting the desktop stopped a separately launched gateway");
-	const pairing = execFileSync(node, [cli, "pair", "smoke"], { env, encoding: "utf8" });
+	const pairing = execFileSync(bun, [...flags, cli, "pair", "smoke"], { env, encoding: "utf8" });
 	const code = pairing.match(/Pairing code: (\S+)/)[1];
 	check(false, new URLSearchParams({ pair: code, backend: `ws://127.0.0.1:${port}` }).toString());
 	assert(await online());

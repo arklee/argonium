@@ -82,6 +82,7 @@ interface Job extends JobInfo {
 	cursor: number;
 	/** One model reader across foreground streaming, job_output and the end notice. */
 	decoder: TextDecoder;
+	pendingTitle?: string;
 	waiters: Set<() => void>;
 	/** A reader that takes output as it comes; the reading mark moves with it. */
 	follower?: (text: string) => void;
@@ -353,7 +354,11 @@ export class JobManager {
 		if (!job) return undefined;
 		const from = Math.max(job.cursor, job.dropped);
 		const skippedBytes = from - job.cursor;
-		if (skippedBytes) job.decoder.decode(); // Never join a partial character across missing output.
+		if (skippedBytes) {
+			// Never join a partial character or title across missing output.
+			job.decoder.decode();
+			job.pendingTitle = undefined;
+		}
 		const text = job.decoder.decode(job.ring.subarray(from - job.dropped), { stream: !job.end });
 		job.cursor = job.bytes;
 		return { text: modelOutput(job, text), skippedBytes };
@@ -503,8 +508,19 @@ export class JobManager {
 	}
 }
 
+// Bun's stripVTControlCharacters leaves the ConPTY window title in PowerShell output.
+// Strip OSC 0/1/2 (BEL or ST terminated) only from the model stream. Keep raw logs intact.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC uses ESC and BEL.
+const title = /\x1b\][012];[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: retain incomplete OSC until the next PTY chunk.
+const partialTitle = /\x1b(?:\](?:[012](?:;[^\x07\x1b]{0,4096}\x1b?)?)?)?$/;
+
 function modelOutput(job: Job, text: string) {
-	return job.tty ? stripVTControlCharacters(text).replaceAll("\r\n", "\n").replaceAll("\r", "\n") : text;
+	if (!job.tty) return text;
+	const input = (job.pendingTitle ?? "") + text;
+	job.pendingTitle = job.end ? undefined : partialTitle.exec(input)?.[0];
+	const complete = job.pendingTitle ? input.slice(0, -job.pendingTitle.length) : input;
+	return stripVTControlCharacters(complete.replace(title, "")).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
 const infoOf = (job: Job): JobInfo => ({

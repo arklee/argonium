@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildWeb } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
-import { installNode } from "../../scripts/desktop-node.mjs";
+import { installBun, installSearchTools } from "../../scripts/desktop-bun.mjs";
 import { devEnv } from "../../scripts/dev-env.mjs";
 import { installNativeUI } from "../../scripts/native-ui.mjs";
 
@@ -21,29 +20,13 @@ const web = join(runtime, "web/dist");
 const ui = join(out, "ui");
 const run = (file, argv, cwd = root) => execFileSync(file, argv, { cwd, stdio: "inherit" });
 
-// npm omits foreign optional dependencies on cross builds. Only unpack the exact locked PTY.
-function terminal() {
-	const name = `node_modules/@lydell/node-pty-win32-${arch}`;
-	if (existsSync(join(root, name))) return join(root, name);
-	const pkg = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).packages[name];
-	const archive = join(dist, `pty-${rid}-${pkg.version}.tgz`);
-	if (!existsSync(archive)) run("curl", ["-fsSL", "--retry", "3", "--remove-on-error", "-o", archive, pkg.resolved]);
-	if (`sha512-${createHash("sha512").update(readFileSync(archive)).digest("base64")}` !== pkg.integrity) {
-		rmSync(archive);
-		throw new Error("PTY archive checksum mismatch");
-	}
-	const folder = join(dist, `pty-${rid}`);
-	rmSync(folder, { recursive: true, force: true });
-	mkdirSync(folder);
-	run("tar", ["-xf", archive, "--strip-components", "1"], folder);
-	return folder;
-}
-
 buildWeb(args.includes("--skip-web"));
 rmSync(out, { recursive: true, force: true });
 mkdirSync(runtime, { recursive: true });
-installNode(runtime, join(root, "packages/desktop-tauri/dist"), "win32", arch);
-bundleGateway(root, runtime, { platform: "win32", arch, nativeDir: terminal() });
+const target = `win32-${arch}`;
+installBun(runtime, target);
+installSearchTools(runtime, target);
+bundleGateway(root, runtime, { platform: "win32", arch });
 cpSync(join(root, "packages/web/dist"), web, { recursive: true });
 cpSync(web, ui, { recursive: true });
 installNativeUI(web, ui, here);

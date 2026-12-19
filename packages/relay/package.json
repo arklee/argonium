@@ -5,15 +5,14 @@
 	"type": "module",
 	"description": "Argonium relay: a public meeting point for gateways and devices that cannot reach each other directly. It forwards end-to-end encrypted frames and can read none of them.",
 	"scripts": {
-		"dev": "tsx src/main.ts",
-		"start": "tsx src/main.ts",
-		"typecheck": "tsc -p tsconfig.json"
+		"dev": "bun --no-env-file src/main.ts",
+		"start": "bun --no-env-file src/main.ts",
+		"typecheck": "bun --bun tsc -p tsconfig.json"
 	},
 	"dependencies": {
 		"ws": "^8.18.0"
 	},
 	"devDependencies": {
-		"@types/ws": "^8.5.13",
-		"tsx": "^4.19.0"
+		"@types/ws": "^8.5.13"
 	}
 }

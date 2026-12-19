@@ -151,7 +151,7 @@ export function createGatewayServer(options: {
 		if (!config.webRoot) {
 			response
 				.writeHead(404)
-				.end("No web client is bundled with this gateway. Build it (npm run build), or set ARGONIUM_WEB_ROOT.");
+				.end("No web client is bundled with this gateway. Build it (bun run build), or set ARGONIUM_WEB_ROOT.");
 			return;
 		}
 		// Static files only, confined to webRoot; unknown paths fall back to the app shell.

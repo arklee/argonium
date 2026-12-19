@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync } from 
 import { join, resolve } from "node:path";
 import { staging as buildDir, buildWeb, version } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
-import { installNode } from "../../scripts/desktop-node.mjs";
+import { installBun, installSearchTools } from "../../scripts/desktop-bun.mjs";
 import { devEnv } from "../../scripts/dev-env.mjs";
 import { installNativeUI } from "../../scripts/native-ui.mjs";
 
@@ -48,7 +48,9 @@ if (dev) {
 }
 cpSync(join(root, "packages/desktop-tauri/src-tauri/icons/icon.icns"), join(res, "icon.icns"));
 // Reuse an already verified archive across both desktop targets; no Rust tooling required.
-installNode(runtime, join(root, "packages/desktop-tauri/dist"));
+const runtimeTarget = `darwin-${process.arch}`;
+installBun(runtime, runtimeTarget);
+installSearchTools(runtime, runtimeTarget);
 bundleGateway(root, runtime);
 cpSync(join(root, "packages/web/dist"), web, { recursive: true });
 // Only the app-scheme handler serves these three files. The gateway serves the unmodified Web build.

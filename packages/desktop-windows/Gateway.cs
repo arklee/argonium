@@ -45,7 +45,7 @@ sealed class Gateway : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             if (Owned) throw new IOException("Gateway is not responding.");
             var runtime = Path.Combine(AppContext.BaseDirectory, "runtime");
-            var info = new ProcessStartInfo(Path.Combine(runtime, "node.exe"))
+            var info = new ProcessStartInfo(Path.Combine(runtime, "bun.exe"))
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -53,10 +53,11 @@ sealed class Gateway : IDisposable
                 RedirectStandardError = true,
                 RedirectStandardOutput = true,
                 WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ArgumentList = { Path.Combine(runtime, "gateway", "gateway.mjs"), "serve" }
+                ArgumentList = { "--no-env-file", "--no-install", "--config=" + Path.Combine(runtime, "bunfig.toml"),
+                                 Path.Combine(runtime, "gateway", "gateway.mjs"), "serve" }
             };
             info.Environment.Remove("ARGONIUM_OPEN_FRAGMENT");
-            info.Environment.Remove("ELECTRON_RUN_AS_NODE");
+            info.Environment["ARGONIUM_BUNDLED_TOOLS"] = Path.Combine(runtime, "tools");
             info.Environment["ARGONIUM_DESKTOP_STDIN"] = "1";
             info.Environment["ARGONIUM_HOME"] = Home;
             info.Environment["ARGONIUM_PORT"] = port.ToString();

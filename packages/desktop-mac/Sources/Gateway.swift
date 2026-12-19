@@ -67,19 +67,21 @@ final class Gateway {
             guard !ownsProcess, !closing else { throw HostError("Gateway is unavailable") }
             let runtime = Bundle.main.resourceURL!.appendingPathComponent("runtime")
             let process = Process()
-            process.executableURL = runtime.appendingPathComponent("bin/node")
-            process.arguments = [runtime.appendingPathComponent("gateway/gateway.mjs").path, "serve"]
+            process.executableURL = runtime.appendingPathComponent("bin/bun")
+            process.arguments = ["--no-env-file", "--no-install", "--config=" + runtime.appendingPathComponent("bunfig.toml").path,
+                                 runtime.appendingPathComponent("gateway/gateway.mjs").path, "serve"]
             var environment = env
             environment["ARGONIUM_HOST"] =
                 shared && !CommandLine.arguments.contains("--smoke") ? "0.0.0.0" : "127.0.0.1"
+            environment["ARGONIUM_DESKTOP_STDIN"] = "1"
             environment["ARGONIUM_PORT"] = String(port)
             environment["ARGONIUM_HOME"] = home.path
             environment["ARGONIUM_WEB_ROOT"] = runtime.appendingPathComponent("web/dist").path
             environment["ARGONIUM_OPEN_FRAGMENT"] = nil
-            environment["ELECTRON_RUN_AS_NODE"] = nil
+            environment["ARGONIUM_BUNDLED_TOOLS"] = runtime.appendingPathComponent("tools").path
             process.environment = environment
             process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-            process.standardInput = FileHandle.nullDevice
+            process.standardInput = Pipe()
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()

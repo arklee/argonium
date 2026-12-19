@@ -3,6 +3,7 @@ use std::{
     env, fs, io,
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +21,6 @@ pub struct Gateway {
     pub port: u16,
     pub child: Option<Child>,
     pub settings: Settings,
-    pub local: bool,
     pub fragment: Option<String>,
 }
 
@@ -43,20 +43,26 @@ impl Gateway {
         format!("ws://127.0.0.1:{}", self.port)
     }
 
-    pub fn ensure(&mut self) -> Result<String, String> {
+    pub fn ensure(&mut self, closing: &AtomicBool) -> Result<String, String> {
+        if closing.load(Ordering::Acquire) {
+            return Err("Application is closing".into());
+        }
         let runtime = self.runtime.as_ref().ok_or("Client has no local runtime")?;
         if !healthy(self.port) {
+            if closing.load(Ordering::Acquire) {
+                return Err("Application is closing".into());
+            }
             if let Some(child) = &mut self.child {
                 if child.try_wait().map_err(err)?.is_none() {
                     return Err("The managed gateway is still running but did not answer".into());
                 }
             }
-            let node = if cfg!(windows) {
-                "node.exe"
-            } else {
-                "bin/node"
-            };
-            let mut cmd = Command::new(runtime.join(node));
+            let bun = runtime.join(if cfg!(windows) { "bun.exe" } else { "bin/bun" });
+            let mut cmd = Command::new(bun);
+            cmd.args(["--no-env-file", "--no-install"]).arg(format!(
+                "--config={}",
+                runtime.join("bunfig.toml").display()
+            ));
             cmd.arg(runtime.join("gateway/gateway.mjs"))
                 .arg("serve")
                 .env("ARGONIUM_HOME", &self.home)
@@ -69,10 +75,11 @@ impl Gateway {
                         "127.0.0.1"
                     },
                 )
+                .env("ARGONIUM_BUNDLED_TOOLS", runtime.join("tools"))
                 .env("ARGONIUM_WEB_ROOT", runtime.join("web/dist"))
                 .env_remove("ARGONIUM_OPEN_FRAGMENT")
-                .env_remove("ELECTRON_RUN_AS_NODE")
-                .stdin(Stdio::null())
+                .env("ARGONIUM_DESKTOP_STDIN", "1")
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             #[cfg(windows)]
@@ -89,7 +96,14 @@ impl Gateway {
                         self.port
                     ));
                 }
+                if closing.load(Ordering::Acquire) {
+                    stop(child);
+                    return Err("Application is closing".into());
+                }
                 if healthy(self.port) {
+                    if child.try_wait().map_err(err)?.is_some() {
+                        return Err("Gateway failed to bind to its port".into());
+                    }
                     break;
                 }
                 if Instant::now() >= deadline {
@@ -115,14 +129,23 @@ impl Gateway {
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
     }
 
-    pub fn set_share(&mut self, share: bool) -> Result<(), String> {
+    pub fn set_share(&mut self, share: bool, closing: &AtomicBool) -> Result<(), String> {
         if !self.owns_running() {
             return Err("Only a gateway started by this app can be restarted here.".into());
         }
         self.shutdown();
         self.settings.share = share;
-        if let Err(e) = self.ensure() {
-            self.settings.share = !share;
+        let started = self.ensure(closing).and_then(|_| {
+            if self.owns_running() {
+                Ok(())
+            } else {
+                Err("Gateway port is occupied.".into())
+            }
+        });
+        if let Err(e) = started {
+            self.shutdown();
+            self.settings.share = false;
+            let _ = self.ensure(closing);
             return Err(e);
         }
         Ok(())
@@ -142,18 +165,13 @@ fn stop(mut child: Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    #[cfg(unix)]
-    {
-        // Give the gateway time to finish its SIGTERM handler before escalating.
-        unsafe {
-            libc::kill(child.id() as i32, libc::SIGTERM);
+    // Closing the owner pipe allows a graceful shutdown on Windows as well as Unix.
+    drop(child.stdin.take());
+    for _ in 0..60 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
         }
-        for _ in 0..60 {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        thread::sleep(Duration::from_millis(50));
     }
     let _ = child.kill();
     let _ = child.wait();

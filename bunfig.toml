@@ -1,0 +1,6 @@
+# Do not implicitly pass project credentials to the gateway or its child processes.
+env = false
+
+[install]
+linker = "hoisted"
+auto = "disable"

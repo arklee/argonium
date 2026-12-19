@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 use std::{
     env,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{
@@ -18,6 +21,9 @@ use tauri_plugin_opener::OpenerExt;
 
 struct Host {
     gateway: Mutex<Gateway>,
+    closing: AtomicBool,
+    local: AtomicBool,
+    keep_during_transition: AtomicBool,
     settings: PathBuf,
     smoke: bool,
 }
@@ -27,7 +33,7 @@ async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Resu
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<Host>();
         let mut gateway = host.gateway.lock().unwrap();
-        gateway.local = false;
+        host.local.store(false, Ordering::Release);
         let local = gateway.url();
         let mut result = json!({"local":local,"smoke":host.smoke,"chrome":window_chrome()});
         if let Some(fragment) = gateway.fragment.take() {
@@ -36,9 +42,9 @@ async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Resu
             && !remote
             && active.as_deref().is_none_or(|url| url == local)
         {
-            match gateway.ensure() {
+            match gateway.ensure(&host.closing) {
                 Ok(token) => {
-                    gateway.local = true;
+                    host.local.store(true, Ordering::Release);
                     result["token"] = json!(token);
                 }
                 Err(e) => {
@@ -46,6 +52,10 @@ async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Resu
                 }
             }
         }
+        host.keep_during_transition.store(
+            gateway.settings.keep_running && gateway.owns_running(),
+            Ordering::Release,
+        );
         result
     })
     .await
@@ -67,7 +77,7 @@ async fn files(
     action: String,
     path: Option<String>,
 ) -> Result<Option<String>, String> {
-    if !app.state::<Host>().gateway.lock().unwrap().local {
+    if !app.state::<Host>().local.load(Ordering::Acquire) {
         return Err("Local gateway required".into());
     }
     if action == "pick" {
@@ -133,6 +143,7 @@ fn smoke_result(app: AppHandle, result: Value) {
         let ok = result["local"] == expected_local
             && result["denied"] == !expected_local
             && result["rendered"] == true
+            && result["nativeBackdrop"] == false
             && result["crypto"] == true
             && (!(expected_local || env::var_os("ARGONIUM_OPEN_FRAGMENT").is_some())
                 || result["connected"] == true);
@@ -261,17 +272,22 @@ fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
     let mut g = host.gateway.lock().unwrap();
     let result = if share {
         let enabled = !g.settings.share;
-        g.set_share(enabled)
+        g.set_share(enabled, &host.closing)
     } else {
         g.settings.keep_running = !g.settings.keep_running;
         Ok(())
     };
+    if host.closing.load(Ordering::Acquire) {
+        return result;
+    }
     let settings = g.settings;
+    host.keep_during_transition
+        .store(settings.keep_running && g.owns_running(), Ordering::Release);
+    let saved = gateway::save_settings(&host.settings, settings).map_err(err);
     drop(g);
     app.set_menu(menu(app, settings).map_err(err)?)
         .map_err(err)?;
-    result?;
-    gateway::save_settings(&host.settings, settings).map_err(err)
+    result.and(saved)
 }
 
 fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -303,13 +319,15 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         return Err("Invalid ARGONIUM_PORT".into());
     }
     app.manage(Host {
+        closing: AtomicBool::new(false),
+        local: AtomicBool::new(false),
+        keep_during_transition: AtomicBool::new(false),
         gateway: Mutex::new(Gateway {
             runtime,
             home,
             port,
             settings,
             child: None,
-            local: false,
             fragment: env::var("ARGONIUM_OPEN_FRAGMENT").ok(),
         }),
         smoke,
@@ -408,8 +426,11 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let host = window.state::<Host>();
-                let mut g = host.gateway.lock().unwrap();
-                if g.settings.keep_running && g.owns_running() {
+                let keep = host.gateway.try_lock().map_or_else(
+                    |_| host.keep_during_transition.load(Ordering::Acquire),
+                    |mut g| g.settings.keep_running && g.owns_running(),
+                );
+                if keep {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -420,7 +441,11 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => focus(app),
-        tauri::RunEvent::Exit => app.state::<Host>().gateway.lock().unwrap().shutdown(),
+        tauri::RunEvent::Exit => {
+            let host = app.state::<Host>();
+            host.closing.store(true, Ordering::Release);
+            host.gateway.lock().unwrap().shutdown();
+        }
         _ => {}
     });
 }

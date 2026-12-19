@@ -7,8 +7,8 @@
 		".": "./src/catalog.ts"
 	},
 	"scripts": {
-		"typecheck": "tsc -p tsconfig.json",
-		"test": "vitest run"
+		"typecheck": "bun --bun tsc -p tsconfig.json",
+		"test": "bun --no-env-file --bun vitest run"
 	},
 	"dependencies": {
 		"@argonium/gui-sdk": "*",

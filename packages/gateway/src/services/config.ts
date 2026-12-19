@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AiServiceChoice, AiServiceConfig, AiServiceInfo, AiServiceKind, ProviderInfo } from "@argonium/shared";
-import { z } from "zod";
+import * as z from "zod";
 import type { GatewayConfig } from "../config.ts";
 import type { ModelChoice, ModelSetup } from "../models.ts";
 import { RequestError } from "../server.ts";
@@ -253,12 +253,26 @@ export class AiServices {
 		if (!r?.ready || r.type === "current") return;
 		return { ...r, url: r.url ?? cfg.baseUrl, model: r.fixedModel ?? cfg.model };
 	}
-	async target(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Target> {
+ async liveRoutes() {
+  return this.routes("voice", await this.models.providers()).filter(({provider:p,ready})=>ready && p && (chatgpt(p) || (p.type==="openai" && (!p.config?.baseUrl || /^https:\/\/api\.openai\.com\/v1\/?$/.test(p.config.baseUrl)))));
+ }
+ async liveTarget(source:string) {
+  const revision=this.models.revision;
+  const route=(await this.liveRoutes()).find(r=>r.id===source);
+  if(!route || revision!==this.models.revision)return fail("Choose a connected OpenAI provider.");
+  return this.resolveTarget("voice",route,revision);
+ }
+ async target(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Target> {
 		const snapshot = this.data;
+		const revision = this.models.revision;
 		const r = await this.route(kind, current, check);
 		if (this.data !== snapshot) return fail("Service settings changed. Try again.");
 		if (!r) return fail("Service unavailable. Check the source and credentials in AI Services.");
-		const headers: Record<string, string> = {};
+  return this.resolveTarget(kind,r,revision);
+ }
+ private async resolveTarget(kind:AiServiceKind,r:Route,revision:number):Promise<Target>{
+  const snapshot=this.data;
+  const headers: Record<string, string> = {};
 		const p = r.provider;
 		if (!p) {
 			const service = standalone.find((s) => s.id === r.id);
@@ -267,6 +281,8 @@ export class AiServices {
 			return { ...r, headers, key };
 		}
 		const resolved = await this.models.models.getAuth(p.id).catch(() => undefined);
+		if (this.data !== snapshot || revision !== this.models.revision)
+			return fail("Service settings changed. Try again.");
 		if (!resolved) return fail("Sign in again or check the provider key.");
 		const { auth } = resolved;
 		const key = auth.apiKey ?? "";

@@ -6,7 +6,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { buildWeb, staging } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
-import { installNode } from "../../scripts/desktop-node.mjs";
+import { installBun, installSearchTools } from "../../scripts/desktop-bun.mjs";
 import { devEnv } from "../../scripts/dev-env.mjs";
 
 const here = import.meta.dirname;
@@ -28,7 +28,9 @@ cpSync(join(root, "packages/web/dist"), web, { recursive: true });
 if (full) {
 	rmSync(runtime, { recursive: true, force: true });
 	mkdirSync(runtime, { recursive: true });
-	installNode(runtime, dist);
+	const target = `${process.platform}-${process.arch}`;
+	installBun(runtime, target, process.env.ARGONIUM_DESKTOP_BUN);
+	installSearchTools(runtime, target);
 	bundleGateway(root, runtime);
 	cpSync(web, join(runtime, "web/dist"), { recursive: true });
 }

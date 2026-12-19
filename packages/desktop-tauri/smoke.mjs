@@ -16,9 +16,17 @@ const mac = process.env.CARGO_TARGET_DIR
 const desktop = join(mac, "Argonium.app/Contents");
 const client = join(mac, "Argonium Client.app/Contents");
 const runtime = join(desktop, "Resources/runtime");
-const node = join(runtime, "bin/node");
+const executable = join(runtime, "bin/bun");
+assert(existsSync(executable));
+assert(!existsSync(join(runtime, "bin/node")));
+assert(!existsSync(join(runtime, "gateway/node_modules/@lydell")));
+const flags = ["--no-env-file", "--no-install", `--config=${join(runtime, "bunfig.toml")}`];
+for (const tool of ["rg", "fd"]) {
+	const version = execFileSync(join(runtime, "tools", tool), ["--version"], { encoding: "utf8" });
+	assert(version.startsWith(tool === "rg" ? "ripgrep " : "fd "));
+}
 const cli = join(runtime, "gateway/gateway.mjs");
-assert(existsSync(node) && existsSync(join(client, "MacOS/argonium-client")), "Build both macOS app bundles first");
+assert(existsSync(join(client, "MacOS/argonium-client")), "Build both macOS app bundles first");
 assert(!existsSync(join(client, "Resources/runtime")));
 const socket = createServer().listen(0, "127.0.0.1");
 await once(socket, "listening");
@@ -50,6 +58,7 @@ function check(binary, fragment) {
 	const result = JSON.parse(output.match(/ARGONIUM_SMOKE (.+)/)[1]);
 	assert(result.rendered && result.crypto && result.connected);
 	assert.equal(result.chrome, "darwin");
+	assert.equal(result.nativeBackdrop, false, "Unexpected native shell material or backdrop filter");
 	assert.equal(result.local, !fragment);
 	console.log(binary.split("/").at(-1), result);
 }
@@ -58,13 +67,13 @@ try {
 	const full = join(desktop, "MacOS/argonium");
 	check(full);
 	assert(!(await online()), "The desktop left its own gateway running");
-	gateway = spawn(node, [cli, "serve"], { env, stdio: "ignore" });
+	gateway = spawn(executable, [...flags, cli, "serve"], { env, stdio: "ignore" });
 	for (let i = 0; i < 80 && !(await online()); i++) await wait(100);
 	assert(await online());
 	check(full);
 	assert(await online(), "Exiting the desktop stopped a separately launched gateway");
 	for (const binary of [full, join(client, "MacOS/argonium-client")]) {
-		const pairing = execFileSync(node, [cli, "pair", "smoke"], { env, encoding: "utf8" });
+		const pairing = execFileSync(executable, [...flags, cli, "pair", "smoke"], { env, encoding: "utf8" });
 		const code = pairing.match(/Pairing code: (\S+)/)[1];
 		check(binary, new URLSearchParams({ pair: code, backend: `ws://127.0.0.1:${port}` }).toString());
 		assert(await online());
