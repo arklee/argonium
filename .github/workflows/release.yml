@@ -54,7 +54,6 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
-      NO_STRIP: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,7 +64,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2t64 xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb dbus-x11
       - run: rustup default stable
       - run: bun install --frozen-lockfile
       - run: bun run doctor desktop
@@ -80,7 +79,11 @@ jobs:
           $env:ARGONIUM_HOME = Join-Path $env:RUNNER_TEMP "desktop-smoke"
           $env:ARGONIUM_PORT = '18785'
           $env:ARGONIUM_FAUX = '1'
-          $p = Start-Process -FilePath packages/desktop-tauri/src-tauri/target/release/argonium.exe -ArgumentList '--smoke' -PassThru -Wait
+          $dest = Join-Path $env:RUNNER_TEMP 'installed-argonium'
+          $installer = (Get-Item 'dist/release/argonium-desktop-*.exe').FullName
+          $install = Start-Process -FilePath $installer -ArgumentList '/S',"/D=$dest" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "NSIS install failed ($($install.ExitCode))" }
+          $p = Start-Process -FilePath (Join-Path $dest 'argonium.exe') -ArgumentList '--smoke' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Desktop smoke failed ($($p.ExitCode))" }
       - if: runner.os == 'Linux'
         env:
@@ -91,6 +94,7 @@ jobs:
         run: |
           dpkg-deb -x dist/release/argonium-desktop-*.deb "$RUNNER_TEMP/app"
           dbus-run-session -- xvfb-run -a "$RUNNER_TEMP/app/usr/bin/argonium" --smoke
+          dbus-run-session -- xvfb-run -a dist/release/argonium-desktop-*.AppImage --appimage-extract-and-run --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: argonium-${{ matrix.target }}

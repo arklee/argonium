@@ -16,6 +16,8 @@
 | Windows | x64、ARM64 | NSIS EXE          | 轻量和离线 tar.gz |
 | Linux   | x64、ARM64 | DEB、AppImage     | 轻量和离线 tar.gz |
 
+Linux 的 AppImage 使用同版本 DEB 的目录和资源，依赖系统 GTK 3 和 WebKitGTK 4.1。下载后需给 AppImage 加执行权限。没有 FUSE 时可加 `--appimage-extract-and-run` 启动。
+
 Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 轻量版需要 Bun，离线版自带 Bun、rg 和 fd。详细要求见[桌面和网关](desktop-tauri.md)。当前未配置 Apple Developer ID 签名、公证或 Windows 发行证书。下载前核对版本和来源。
 
 ## 版本准备

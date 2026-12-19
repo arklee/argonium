@@ -77,11 +77,23 @@ function build(target) {
 			rmSync(stage, { recursive: true, force: true });
 		}
 	}
-	const bundles = Object.keys(formats[platform]);
+	const bundles = Object.keys(formats[platform]).filter((name) => name !== "appimage");
 	if (platform === "darwin") bundles.unshift("app");
 	for (const variant of variants) {
 		bun("run", `package:${variant}`, "--skip-web", "--bundles", bundles.join(","));
 		for (const [subdir, ext] of Object.entries(formats[platform])) {
+			if (subdir === "appimage") {
+				execFileSync(
+					"bash",
+					[
+						join(root, "scripts/appimage.sh"),
+						join(out, desktop(variant, host, "deb")),
+						join(out, desktop(variant, host, ext)),
+					],
+					{ stdio: "inherit" },
+				);
+				continue;
+			}
 			const folder = join(bundle, subdir);
 			const files = readdirSync(folder).filter((f) => f.endsWith(`.${ext}`));
 			assert.equal(files.length, 1, `Expected one ${ext} installer in ${folder}`);
