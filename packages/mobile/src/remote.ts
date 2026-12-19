@@ -139,7 +139,11 @@ export class Remote {
 		if (c.status === "disconnected" || (c.status === "connecting" && c.attempt > 0))
 			return "连接已断开，正在自动重试。请检查网络或端口转发。";
 		if (c.status === "connecting") return "正在连接电脑…";
-		return this.member ? "当前账号只能查看共享内容，请使用网页版。" : "";
+		if (this.member) return "当前账号只能查看共享内容，请使用网页版。";
+		const id = this.active;
+		if (id && !this.mirror.isSyncing(id) && (this.mirror.isUnloaded(id) || !this.get(id)))
+			return "会话未恢复，请返回列表重试。";
+		return "";
 	}
 	private clear() {
 		this.modelRevision++;
@@ -163,8 +167,11 @@ export class Remote {
 	private reload() {
 		void this.refreshModels();
 		void this.refresh();
-		if (this.active && this.canCreate && this.mirror.isUnloaded(this.active)) {
-			void this.mirror.reopen(this.active);
+		const id = this.active;
+		if (id && this.canCreate && this.mirror.isUnloaded(id)) {
+			void this.mirror.reopen(id).catch(() => {
+				if (this.active === id) this.onChange();
+			});
 		}
 	}
 	async refreshModels() {

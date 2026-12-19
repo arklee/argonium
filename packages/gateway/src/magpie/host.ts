@@ -241,7 +241,8 @@ export class Magpie {
 				await this.run(async () => {
 					if (this.bridge !== bridge) throw new Error("Magpie host changed during sign-in");
 					// Magpie may have recognized a duplicate and renewed an existing account instead.
-					if (label && result.account === target) this.save(this.enabled, { ...this.labels, [providerId(target)]: label });
+					if (label && result.account === target)
+						this.save(this.enabled, { ...this.labels, [providerId(target)]: label });
 					await this.sync(bridge, { id: result.provider, login: true });
 				});
 			},

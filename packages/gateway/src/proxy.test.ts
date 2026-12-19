@@ -3,9 +3,10 @@ import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import type { ProxySetting } from "@argonium/shared";
+import { fauxProvider, normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { setupModels } from "./models.ts";
-import { gatewayFetch, installProxy, proxyStatus, validateProxy } from "./proxy.ts";
+import { gatewayFetch, installProxy, proxyProvider, proxyStatus, validateProxy } from "./proxy.ts";
 import { requestJson } from "./services/http.ts";
 
 const cleanup: (() => void)[] = [];
@@ -38,6 +39,23 @@ it("validates saved settings and never publishes proxy credentials", () => {
 		effectiveNoProxy: env.NO_PROXY,
 	});
 	expect(proxyStatus({ mode: "direct" }, env)).toEqual({ source: "none" });
+});
+
+it("reports routing failures through Codex and Bedrock streams without dispatching requests", async () => {
+	cleanup.push(installProxy(() => undefined, { HTTPS_PROXY: "socks://user:secret@host" }));
+	const fake = fauxProvider({});
+	const provider = proxyProvider(fake.provider);
+	const context = normalizeContext({ messages: [] });
+	for (const api of ["openai-codex-responses", "bedrock-converse-stream"]) {
+		const model = { ...fake.getModel(), api, baseUrl: "https://model.example.invalid" };
+		for (const stream of [provider.stream(model, context), provider.streamSimple(model, context)]) {
+			const result = await stream.result();
+			expect(result.stopReason).toBe("error");
+			expect(result.errorMessage).toContain("HTTP(S) proxy");
+			expect(result.errorMessage).not.toContain("secret");
+		}
+	}
+	expect(fake.state.callCount).toBe(0);
 });
 
 it("uses HTTPS_PROXY for CONNECT and does not retry direct or expose proxy errors", async () => {

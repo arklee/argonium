@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginManager } from "./manager.ts";
@@ -189,13 +189,47 @@ it("shares catalog requests, filters unsupported hits and fetches details on dem
 	expect(search).toHaveBeenCalledTimes(3);
 });
 
-it("recovers automatically from a stale plugins.lock left by a dead process", async () => {
-	const { mkdirSync, writeFileSync } = await import("node:fs");
-	const manager = new PluginManager(state, "test-bun", { fetcher, runner });
-	await manager.load();
-	const lockDir = join(state, "plugins.lock");
-	mkdirSync(lockDir, { mode: 0o700 });
-	writeFileSync(join(lockDir, "owner.json"), JSON.stringify({ pid: 99999999, at: Date.now() }));
-	await expect(manager.mutate("install", name)).resolves.toBeUndefined();
+it("keeps fresh incomplete locks and never expires a live process by age", async () => {
+	const lock = join(state, "plugins.lock");
+	const owner = join(lock, "owner.json");
+	const old = new Date(Date.now() - 300_000);
+	await mkdir(lock);
+	await writeFile(owner, '{"pid":');
+	await expect(manager.mutate("install", name)).rejects.toThrow(/running/);
+	await writeFile(owner, JSON.stringify({ pid: process.pid, at: old.getTime() }));
+	await utimes(lock, old, old);
+	await expect(manager.mutate("install", name)).rejects.toThrow(/running/);
+	expect(fetcher).not.toHaveBeenCalled();
+	await writeFile(owner, "");
+	await utimes(lock, old, old);
+	await manager.mutate("install", name);
+	expect(runner).toHaveBeenCalledTimes(1);
+});
+
+it("allows only one contender to recover a dead owner's lock and holds it during installation", async () => {
+	const lock = join(state, "plugins.lock");
+	await mkdir(lock);
+	await writeFile(join(lock, "owner-stale.json"), JSON.stringify({ pid: 99999999 }));
+	await writeFile(join(lock, "config-stale.json"), "partial");
+	let finish!: () => void;
+	const pending = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	const install = runner.getMockImplementation()!;
+	runner.mockImplementationOnce(async (...args) => {
+		await pending;
+		return install(...args);
+	});
+	const other = new PluginManager(state, "test-bun", { fetcher, runner });
+	const attempts = [manager, other].map((m) => m.mutate("install", name));
+	try {
+		await expect(Promise.race(attempts)).rejects.toThrow(/running/);
+		await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(1));
+		await expect(other.mutate("remove", name)).rejects.toThrow(/running/);
+	} finally {
+		finish();
+		await Promise.allSettled(attempts);
+	}
 	expect(await manager.list()).toEqual([{ spec: `${name}@1.1.0`, managed: true }]);
+	expect(await readdir(state)).not.toContain("plugins.lock");
 });

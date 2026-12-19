@@ -829,12 +829,14 @@ async function main() {
 	check("带连接符的命令不被规则放行，切到 full-access 后等待中的调用自动放行", f.lastAnswer().includes("waiting"));
 
 	await req("settings.update", {
-		argon: { permissions: { defaultMode: "read-only", rules: [] } },
+		argon: { permissions: { defaultMode: "workspace-write", rules: [{ tool: "bash", command: "echo example" }] } },
+		defaultPermissionMode: "read-only",
 		pi: { followUpMode: "all" },
 	});
 	const other = new Mirror("H");
 	await other.create(home);
 	const stored = await req("settings.get", {});
+	check("同时提交默认权限和规则时保留新规则", stored.argon.permissions.rules[0]?.command === "echo example");
 	check(
 		"设置持久化，新会话跟随默认权限模式",
 		other.state.permissionMode === "read-only" &&

@@ -1,5 +1,5 @@
 import type { ProxySetting, ProxyStatus } from "@argonium/shared";
-import type { Provider } from "@earendil-works/pi-ai";
+import { type Api, lazyStream, type Model, type Provider } from "@earendil-works/pi-ai";
 
 type Env = Record<string, string | undefined>;
 type Policy = { read: () => ProxySetting | undefined; env: Env };
@@ -147,11 +147,18 @@ export function proxyProvider(provider: Provider): Provider {
 				)
 			)
 				return method;
-			return (model: { api: string; baseUrl: string }, context: unknown, options?: { fetch?: typeof fetch }) => {
+			return (model: Model<Api>, context: unknown, options?: { fetch?: typeof fetch; signal?: AbortSignal }) => {
 				if (!policies.size) return method.call(target, model, context, options);
 				const codex = model.api === "openai-codex-responses";
 				const bedrock = model.api === "bedrock-converse-stream";
-				const proxied = (codex || bedrock) && route(new URL(model.baseUrl));
+				let proxied: string | false;
+				try {
+					proxied = (codex || bedrock) && route(new URL(model.baseUrl));
+				} catch (error) {
+					// Transport selection runs before fetch. Keep failures on the provider's normal async path.
+					if (key !== "stream" && key !== "streamSimple" && key !== "fetchDeferred") return Promise.reject(error);
+					return lazyStream(model, () => Promise.reject(error), undefined, options?.signal);
+				}
 				// Bedrock rejects custom fetch; let it report that rather than bypass a configured proxy.
 				if (bedrock && !proxied) return method.call(target, model, context, options);
 				return method.call(target, model, context, {

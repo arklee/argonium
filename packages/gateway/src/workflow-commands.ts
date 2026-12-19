@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type Conversation, InboxDoc, LiveDoc, UsageDoc } from "@earendil-works/pi-durable";
+import { type Conversation, type EntryDraft, InboxDoc, LiveDoc, UsageDoc } from "@earendil-works/pi-durable";
 import { USER_ENTRY } from "./project.ts";
 import { RequestError } from "./server.ts";
 import { clearTodo } from "./todo.ts";
@@ -65,6 +65,7 @@ export interface WorkflowCommand {
 	author?: string;
 	text?: string;
 	revision?: string;
+	briefing?: EntryDraft;
 }
 
 /** The user's command, its deduplication key and the new goal are committed as a unit. No optimistic loop state. */
@@ -108,6 +109,8 @@ export function applyCommand(chat: Conversation, command: WorkflowCommand, plann
 						data: { goalCommand: command.text ?? "/goal resume", ...(author ? { author } : {}) },
 					},
 				});
+				// admit must be the first table write. The run sees both entries only once the commit succeeds.
+				if (command.briefing) await tx.appendEntry(id, command.briefing);
 				state.goal = {
 					...goal,
 					...(limit !== undefined ? { budget: limit } : {}),

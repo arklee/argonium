@@ -1,5 +1,17 @@
 import { execFile } from "node:child_process";
-import { link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+	link,
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	rmdir,
+	writeFile,
+} from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { PluginInfo } from "@argonium/shared";
@@ -109,65 +121,80 @@ export class PluginManager {
 		}
 	}
 
-	private async isStaleLock(): Promise<boolean> {
-		const ownerPath = join(this.lock, "owner.json");
+	private async isStaleLock(owner: string, modified: number): Promise<boolean> {
 		try {
-			const { pid, at } = JSON.parse(await readFile(ownerPath, "utf8")) as { pid?: unknown; at?: unknown };
-			if (typeof at === "number" && Date.now() - at > 180_000) return true;
+			const pid = JSON.parse(await readFile(owner, "utf8"))?.pid;
 			if (typeof pid === "number" && Number.isInteger(pid) && pid > 0) {
 				try {
 					process.kill(pid, 0);
 					return false;
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+					return (error as NodeJS.ErrnoException).code === "ESRCH";
 				}
 			}
-			return false;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
-			try {
-				const stat = await lstat(this.lock);
-				return Date.now() - stat.mtimeMs > 180_000;
-			} catch {
-				return false;
-			}
+			if (!missing(error) && !(error instanceof SyntaxError)) return false;
+		}
+		// Only an orphan with no usable PID expires by age. A slow install can still have a live owner.
+		return Date.now() - modified > 180_000;
+	}
+
+	// Never recursively remove plugins.lock: another contender may already have published its own generation.
+	private async releaseLock(owner: string) {
+		await rm(join(this.lock, owner.replace("owner", "config")), { force: true });
+		await rm(join(this.lock, owner), { force: true });
+		await rmdir(this.lock).catch((error: NodeJS.ErrnoException) => {
+			if (!missing(error) && error.code !== "ENOTEMPTY") throw error;
+		});
+	}
+
+	private async clearStaleLock(): Promise<boolean> {
+		try {
+			const stat = await lstat(this.lock);
+			if (!stat.isDirectory()) return false;
+			const files = await readdir(this.lock);
+			const owner = files.find((name) => /^owner-[a-zA-Z0-9]+\.json$/.test(name)) ?? "owner.json";
+			if (!(await this.isStaleLock(join(this.lock, owner), stat.mtimeMs))) return false;
+			await this.releaseLock(owner);
+			return true;
+		} catch (error) {
+			if (missing(error)) return true;
+			throw error;
 		}
 	}
 
-	private async acquireLock(cleanup: boolean): Promise<boolean> {
-		for (let attempt = 0; attempt < 2; attempt++) {
-			try {
-				await mkdir(this.lock, { mode: 0o700 });
-				await writeFile(
-					join(this.lock, "owner.json"),
-					JSON.stringify({ pid: process.pid, at: Date.now() }),
-					privateFile,
-				);
-				return true;
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-				if (attempt === 0 && (await this.isStaleLock())) {
-					await rm(this.lock, { recursive: true, force: true });
-					continue;
-				}
-				if (cleanup) return false;
-				throw new Error("Another Magpie operation is running; check plugins.lock");
-			}
+	private async acquireLock(cleanup: boolean) {
+		const busy = () => {
+			if (cleanup) return;
+			throw new Error("Another Magpie operation is running; check plugins.lock");
+		};
+		if (!(await this.clearStaleLock())) return busy();
+		// Publish a nonempty directory atomically; two contenders cannot rename over each other's owner file.
+		const candidate = await mkdtemp(join(this.state, "owner-"));
+		const owner = `${basename(candidate)}.json`;
+		try {
+			await writeFile(join(candidate, owner), JSON.stringify({ pid: process.pid }), privateFile);
+			await rename(candidate, this.lock);
+			return owner;
+		} catch (error) {
+			await rm(candidate, { recursive: true, force: true });
+			if (["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) return busy();
+			throw error;
 		}
-		return false;
 	}
 
 	private async edit(change: (config: Config, tx: { stage?: string }) => Promise<boolean>, cleanup = false) {
 		const initial = await this.load();
 		if (cleanup && !initial.pendingPluginDeletes?.length) return;
-		if (!(await this.acquireLock(cleanup))) return;
+		const owner = await this.acquireLock(cleanup);
+		if (!owner) return;
 		const tx: { stage?: string } = {};
 		try {
 			if (!(await lstat(this.file)).isFile()) throw new Error("Unsafe Magpie config file");
 			const before = await readFile(this.file, "utf8");
 			const config = decode(before);
 			if (!(await change(config, tx))) return;
-			const tmp = join(this.lock, "config.json");
+			const tmp = join(this.lock, owner.replace("owner", "config"));
 			await writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, privateFile);
 			if ((await readFile(this.file, "utf8")) !== before) throw new Error("Magpie configuration changed; retry");
 			await rename(tmp, this.file);
@@ -175,7 +202,7 @@ export class PluginManager {
 			if (tx.stage) await rm(tx.stage, { recursive: true, force: true });
 			throw error;
 		} finally {
-			await rm(this.lock, { recursive: true, force: true });
+			await this.releaseLock(owner);
 		}
 	}
 

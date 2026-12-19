@@ -118,6 +118,49 @@ function check(name: string, test: (s: Awaited<ReturnType<typeof fixture>>, root
 	}, 15000);
 }
 
+check("only briefs background jobs when a goal is admitted", async ({ engine, chat, prompt, fake, idle }) => {
+	const job = {
+		id: "job-1",
+		sessionId: chat.id,
+		command: "check example",
+		cwd: "/",
+		startedAt: Date.now(),
+		background: true,
+		logPath: "",
+		bytes: 0,
+		sandboxed: true,
+	};
+	vi.spyOn(engine.jobs, "list").mockImplementation(() => [job]);
+	const briefings = async () =>
+		(await chat.conversation.context(context)).entries.filter((entry) => entry.kind === "argonium.job-briefing");
+	await engine.setPlanMode(chat.id, true);
+	await expect(prompt("/goal test", "start")).rejects.toThrow(/Plan Mode/);
+	await engine.setPlanMode(chat.id, false);
+	await expect(prompt("/goal resume")).rejects.toThrow(/No paused/);
+	expect(await briefings()).toHaveLength(0);
+
+	let request = "";
+	fake.appendResponses([
+		({ messages }) => {
+			request = JSON.stringify(messages);
+			return answer("ok");
+		},
+	]);
+	expect(await prompt("/goal --tokens 1 test", "start")).toBe("started");
+	await idle();
+	expect(request).toContain(job.command);
+	expect(await briefings()).toHaveLength(1);
+	expect(chat.userMessages().count).toBe(1);
+	job.id = "job-2";
+	expect(await prompt("/goal --tokens 1 test", "start")).toBe("handled");
+	await expect(prompt("/goal resume")).rejects.toThrow(/budget/);
+	expect(await briefings()).toHaveLength(1);
+	fake.appendResponses([complete(), answer("done")]);
+	await prompt("/goal resume --tokens 100k");
+	await idle();
+	expect(await briefings()).toHaveLength(2);
+});
+
 check(
 	"runs goal and todo on one durable run without manufacturing user turns or resetting the client",
 	async ({ fake, events, registry, chat, goal, todo, prompt, idle, action }) => {

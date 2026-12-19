@@ -684,7 +684,8 @@ export function createHandler(options: {
 			if (argon?.folderlessRoot != null && argon.folderlessRoot !== "")
 				chatRoot(config.home, argon.folderlessRoot, engine.sessions());
 			if (defaultPermissionMode !== undefined) {
-				argon = { ...argon, permissions: { ...engine.settings.argon.permissions, defaultMode: defaultPermissionMode } };
+				const permissions = argon?.permissions === undefined ? engine.settings.argon.permissions : argon.permissions;
+				argon = { ...argon, permissions: { defaultMode: defaultPermissionMode, rules: permissions?.rules ?? [] } };
 			}
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
 			if (argon?.permissions !== undefined || defaultPermissionMode) syncResources();

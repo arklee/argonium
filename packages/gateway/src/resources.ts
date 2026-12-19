@@ -127,9 +127,7 @@ export class Resources {
 		return (
 			stat?.isFile() &&
 			stat.nlink === 1 &&
-			this.catalogs
-				.get(id)
-				?.skills.some((s) => s.enabled && within(path, dirname(s.path)) && within(s.path, root))
+			this.catalogs.get(id)?.skills.some((s) => s.enabled && within(path, dirname(s.path)) && within(s.path, root))
 		);
 	}
 
