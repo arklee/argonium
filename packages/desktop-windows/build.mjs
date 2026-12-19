@@ -2,8 +2,10 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { buildWeb } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
 import { installNode } from "../../scripts/desktop-node.mjs";
+import { devEnv } from "../../scripts/dev-env.mjs";
 import { installNativeUI } from "../../scripts/native-ui.mjs";
 
 const here = import.meta.dirname;
@@ -37,7 +39,7 @@ function terminal() {
 	return folder;
 }
 
-if (!args.includes("--skip-web")) run(process.execPath, [process.env.npm_execpath, "run", "build"]);
+buildWeb(args.includes("--skip-web"));
 rmSync(out, { recursive: true, force: true });
 mkdirSync(runtime, { recursive: true });
 installNode(runtime, join(root, "packages/desktop-tauri/dist"), "win32", arch);
@@ -64,4 +66,7 @@ if (args.includes("--zip")) {
 	else run("zip", ["-qr", zip, rid], dist);
 	console.log(zip);
 }
-if (args.includes("--open")) run(join(out, "Argonium.exe"), []);
+if (args.includes("--open")) {
+	Object.assign(process.env, devEnv(), { ARGONIUM_NATIVE_DEV: "1" });
+	run(join(out, "Argonium.exe"), []);
+}

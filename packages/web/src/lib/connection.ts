@@ -13,8 +13,10 @@
 
 import { isRelayUrl, pairThroughRelay, relayUrlOf } from "@argonium/shared";
 
-const TOKEN_KEY = "argon.token";
-const URL_KEY = "argon.backendUrl";
+// Older dev servers used the installed gateway. Never reconnect with those credentials on a bare Vite URL.
+const namespace = import.meta.env.DEV ? "argon.dev" : "argon";
+const TOKEN_KEY = `${namespace}.token`;
+const URL_KEY = `${namespace}.backendUrl`;
 
 function sameOriginBackend(): string | undefined {
 	if (import.meta.env.DEV || !/^https?:$/.test(window.location.protocol)) return undefined;
@@ -23,7 +25,9 @@ function sameOriginBackend(): string | undefined {
 
 /** The dev server and the desktop app talk to a gateway on this machine; a page the gateway serves talks to it. */
 export const DEFAULT_BACKEND_URL =
-	(import.meta.env.VITE_ARGON_BACKEND_URL as string | undefined) ?? sameOriginBackend() ?? "ws://127.0.0.1:7979";
+	(import.meta.env.VITE_ARGON_BACKEND_URL as string | undefined) ??
+	sameOriginBackend() ??
+	(import.meta.env.DEV ? "ws://127.0.0.1:7980" : "ws://127.0.0.1:7979");
 
 export interface ConnectionConfig {
 	url: string;
@@ -71,7 +75,7 @@ export function takePendingPairing(): PendingPairing | undefined {
  * Every gateway this device has connected to, so switching between them needs no new pairing. A gateway is something
  * the user started on a machine; this client installs nothing there and only remembers how to reach it.
  */
-const GATEWAYS_KEY = "argon.gateways";
+const GATEWAYS_KEY = `${namespace}.gateways`;
 
 export interface SavedGateway extends ConnectionConfig {
 	/** What the gateway called itself the last time it was connected. */

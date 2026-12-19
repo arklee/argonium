@@ -1,20 +1,20 @@
 # Argonium Native 本地预览
 
-这个 macOS 应用采用 Swift、AppKit 和 WKWebView。它与 [Tauri 版](desktop-tauri.md) 并存，使用独立的应用标识、窗口状态和 WebKit 存储。默认复用本机网关和会话数据。
+这个 macOS 应用采用 Swift、AppKit 和 WKWebView。它与 [Tauri 版](desktop-tauri.md) 并存，使用独立的应用标识、窗口状态和 WebKit 存储。安装版默认连接正式网关，开发入口使用独立的开发网关和应用标识。
 
 在 Apple 芯片 Mac 上用 macOS 26 或更高版本 SDK 构建。先安装 Xcode 命令行工具和项目 npm 依赖。首次构建会校验并缓存 Node 24 的官方归档，不需要 Rust。
 
-| 根目录命令 | 用途 |
-| --- | --- |
-| `npm run desktop:mac` | 构建并启动。重新构建前请退出之前运行的 Native 版 |
-| `npm run package:mac` | 在 `packages/desktop-mac/dist/` 生成 Argonium Native.app 和同名 DMG |
-| `npm run smoke:mac` | 用临时目录、独立端口和非持久化 WebView 验证打包产物。覆盖本机自启、复用外部网关、配对远端、权限与退出 |
-| `npm run desktop` | 保留原来的 Tauri 入口 |
+| 根目录命令            | 用途                                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `npm run desktop:mac` | 构建并启动。重新构建前请退出之前运行的 Native 版                                                      |
+| `npm run package:mac` | 在 `packages/desktop-mac/dist/` 生成 DMG，裸应用位于 `.build.noindex/Argonium Native.app`             |
+| `npm run smoke:mac`   | 用临时目录、独立端口和非持久化 WebView 验证打包产物。覆盖本机自启、复用外部网关、配对远端、权限与退出 |
+| `npm run desktop`     | 保留原来的 Tauri 入口                                                                                 |
 
 - ⌘⇧G 切换透明和实色侧栏，⌘⇧K 打开原生快速操作面板。菜单里的“网关”可切换本机和远端。默认只回收应用自己启动的子进程，选择关窗常驻后用 ⌘Q 退出。
 - 应用从包内加载 `argonium://app/`，复用浏览器版的 React、插件、会话和编辑器。与 [Windows 原生版](desktop-windows.md) 共用 [host.js](../scripts/native-host.js)，各平台单独提供 native.css。侧栏内容和尺寸仍由 Web 控制。透明区域透出 AppKit 材质，macOS 26 起使用 NSGlassEffectView，较早系统使用 NSVisualEffectView，开启降低透明度时显示实色。
-- 文件桥限本机模式及受信主框架。远端仅使用 WebSocket 传输数据。应用内含 Node、Gateway 和 PTY。默认探测 127.0.0.1:7979，可用 ARGONIUM_PORT、ARGONIUM_HOME 指定本机端口和目录。
-- 初次演示可执行 `open "packages/desktop-mac/dist/Argonium Native.app" --args --preview-zh`，仅在本客户端未选语言时预设简体中文、One Dark 深色方案并略过本地外观向导。后端初始化流程照常。
+- 文件桥限本机模式及受信主框架。远端仅使用 WebSocket 传输数据。应用内含 Node、Gateway 和 PTY。安装版默认探测 127.0.0.1:7979，开发入口默认使用 7980，可用 ARGONIUM_PORT、ARGONIUM_HOME 指定本机端口和目录。
+- 初次演示可执行 `open ".build.noindex/Argonium Native.app" --args --preview-zh`，仅在本客户端未选语言时预设简体中文、One Dark 深色方案并略过本地外观向导。后端初始化流程照常。
 
 ## 本机设置和验证
 

@@ -6,6 +6,7 @@
  *   npm run verify
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -20,46 +21,66 @@ import {
 } from "@argonium/shared";
 import WebSocket from "ws";
 import { canonical } from "../src/diff.ts";
+import { outsideWorkspace, shellPath } from "./sandbox-fixture.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "argonium-verify-"));
 const approvalDir = mkdtempSync(join(tmpdir(), "argonium-verify-approval-"));
-const PORT = Number(process.env.ARGONIUM_VERIFY_PORT ?? 7993);
-const TOKEN = "verify-token";
+let port = Number(process.env.ARGONIUM_VERIFY_PORT ?? 0);
+const TOKEN = randomUUID();
 
 let gateway: ChildProcess | undefined;
 async function startGateway(extraEnv: Record<string, string> = {}) {
-	gateway = spawn(process.execPath, ["--import", "tsx", join(here, "../src/main.ts")], {
+	const child = spawn(process.execPath, ["--import", "tsx", join(here, "../src/main.ts")], {
 		cwd: join(here, ".."),
 		env: {
-			...process.env,
+			// Keep real providers, relay settings and user-level gateway configuration out of the test.
+			PATH: process.env.PATH,
+			HOME: process.env.HOME,
+			TMPDIR: process.env.TMPDIR,
+			TEMP: process.env.TEMP,
+			TMP: process.env.TMP,
+			SystemRoot: process.env.SystemRoot,
+			USERPROFILE: process.env.USERPROFILE,
+			COMSPEC: process.env.COMSPEC,
 			ARGONIUM_HOME: home,
-			ARGONIUM_PORT: String(PORT),
+			ARGONIUM_PORT: String(port),
+			ARGONIUM_HOST: "127.0.0.1",
 			ARGONIUM_TOKEN: TOKEN,
 			ARGONIUM_CWD: home,
-			ARGONIUM_ENV_FILE: "/dev/null",
 			// The checks below are about asking; the sandbox has its own at the end.
 			ARGONIUM_SANDBOX: "off",
 			ARGONIUM_EXTERNAL_AGENTS: "off",
-			OPENAI_API_KEY: "",
 			...extraEnv,
 		},
-		stdio: ["ignore", "ignore", "pipe"],
+		stdio: ["ignore", "ignore", "pipe", "ipc"],
 	});
+	gateway = child;
 	await new Promise<void>((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error("gateway did not start")), 30_000);
-		gateway!.stderr!.on("data", (chunk) => {
-			const text = String(chunk);
-			if (process.env.VERBOSE) process.stderr.write(text);
-			if (text.includes("gateway listening")) {
-				clearTimeout(timer);
-				resolve();
-			}
+		child.once("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.once("exit", (code, signal) => {
+			clearTimeout(timer);
+			reject(new Error(`Gateway exited before ready (${signal ?? code}). Run with VERBOSE=1 for details.`));
+		});
+		child.stderr!.on("data", (chunk) => {
+			if (process.env.VERBOSE) process.stderr.write(chunk);
+		});
+		child.on("message", (message: { type?: string; port?: number }) => {
+			if (message.type !== "gateway-ready" || !message.port) return;
+			clearTimeout(timer);
+			// Clients reconnect to the same address across the forced restarts.
+			port = message.port;
+			resolve();
 		});
 	});
 }
 async function killGateway(signal: NodeJS.Signals = "SIGKILL") {
 	const child = gateway!;
+	if (child.exitCode !== null || child.signalCode !== null) return;
 	const exited = new Promise((resolve) => child.once("exit", resolve));
 	child.kill(signal);
 	await exited;
@@ -75,10 +96,10 @@ class Mirror {
 	private waiters: (() => void)[] = [];
 	constructor(
 		readonly name: string,
-		token = TOKEN,
+		token: string = TOKEN,
 	) {
 		this.client = new WebSocketAgentClient({
-			url: `ws://127.0.0.1:${PORT}`,
+			url: `ws://127.0.0.1:${port}`,
 			token,
 			clientName: name,
 			requestTimeoutMs: 8000,
@@ -571,7 +592,7 @@ async function main() {
 	check("模型输出到一半杀进程，重启后自动重发并答完", a.count("user") === 6, `中断时已输出 ${partial} 字`);
 
 	// ---- 设备配对 ----
-	const http = `http://127.0.0.1:${PORT}`;
+	const http = `http://127.0.0.1:${port}`;
 	const pair = (code: string) =>
 		fetch(`${http}/pair`, { method: "POST", body: JSON.stringify({ code, name: "verify-phone" }) });
 	const { code } = await a.client.request("devices.createPairing", {});
@@ -1941,24 +1962,25 @@ async function main() {
 	if (!environment.sandbox.supported) {
 		console.log(`SKIP  沙箱检查：${environment.sandbox.reason}`);
 	} else {
-		// Temporary folders are writable under every policy: "outside" is next to this package.
-		const outside = join(here, `../.verify-outside-${process.pid}`);
 		const project = mkdtempSync(join(tmpdir(), "argonium-verify-project-"));
-		mkdirSync(outside);
+		const outside = outsideWorkspace(project, home);
 		try {
-			const escape = new Mirror("shared-scope-escape");
-			await escape.create(project);
-			const escapeId = escape.state.sessionId;
-			const saved = (await escape.client.request("settings.get", {})).argon.permissions;
-			await escape.client.request("settings.update", {
+			const scopeClient = new Mirror("shared-scope-escape");
+			await scopeClient.create(project);
+			const escapeId = scopeClient.state.sessionId;
+			const saved = (await scopeClient.client.request("settings.get", {})).argon.permissions;
+			await scopeClient.client.request("settings.update", {
 				argon: { permissions: { ...saved, rules: [...saved.rules, { tool: "bash", command: "echo shared" }] } },
 			});
-			await escape.prompt(call("bash", { command: "echo shared host", unsandboxed: true }), "shared-host");
-			await escape.until("shared rules do not bypass sandbox", () => escape.state.pendingInteractions.length === 1);
-			const rejected = await escape.client
+			await scopeClient.prompt(call("bash", { command: "echo shared host", unsandboxed: true }), "shared-host");
+			await scopeClient.until(
+				"shared rules do not bypass sandbox",
+				() => scopeClient.state.pendingInteractions.length === 1,
+			);
+			const rejected = await scopeClient.client
 				.request("interactions.respond", {
 					sessionId: escapeId,
-					interactionId: escape.state.pendingInteractions[0]!.id,
+					interactionId: scopeClient.state.pendingInteractions[0]!.id,
 					response: { decision: "allow_project" },
 				})
 				.then(
@@ -1967,17 +1989,17 @@ async function main() {
 				);
 			check(
 				"网关规则不能授权出沙箱，出沙箱请求不能保存为项目规则",
-				rejected && escape.state.pendingInteractions.length === 1,
+				rejected && scopeClient.state.pendingInteractions.length === 1,
 			);
-			await escape.respond("deny");
-			await settled(escape, 2);
-			await escape.client.request("settings.update", { argon: { permissions: saved } });
-			escape.client.close();
+			await scopeClient.respond("deny");
+			await settled(scopeClient, 2);
+			await scopeClient.client.request("settings.update", { argon: { permissions: saved } });
+			scopeClient.client.close();
 			await s.create(project);
 			const outputs = () => Object.values(s.state.tools).map((tool) => tool.output ?? "");
 			await s.prompt(call("bash", { command: "echo in > in.txt && cat in.txt" }), "s-1");
 			await settled(s, 2);
-			await s.prompt(call("bash", { command: `echo out > ${join(outside, "escaped.txt")}` }), "s-2");
+			await s.prompt(call("bash", { command: `echo out > ${shellPath(join(outside, "escaped.txt"))}` }), "s-2");
 			await settled(s, 4);
 			check(
 				"沙箱：项目内的命令不询问直接执行，写项目外被系统拦下并提示模型",
@@ -1990,7 +2012,7 @@ async function main() {
 
 			await s.prompt(
 				call("bash", {
-					command: `echo out > ${join(outside, "allowed.txt")}`,
+					command: `echo out > ${shellPath(join(outside, "allowed.txt"))}`,
 					unsandboxed: true,
 					justification: "The file belongs outside the project.",
 				}),

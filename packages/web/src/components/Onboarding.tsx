@@ -147,11 +147,6 @@ function OnboardingFlow({
 	}, [step]);
 	const [busy, setBusy] = useState(false);
 	const profileCommit = useRef<(() => Promise<boolean>) | undefined>(undefined);
-	const goToStep = (id: StepId) => {
-		if (busy) return;
-		const next = steps.indexOf(id);
-		if (next >= 0) setIndex(next);
-	};
 
 	const advance = async (skip = false) => {
 		const commit = profileCommit.current;
@@ -268,7 +263,7 @@ function OnboardingFlow({
 								{step === "presets" && <PresetsStep commitRef={profileCommit} />}
 								{step === "permissions" && <PermissionsStep />}
 								{step === "extensions" && <ExtensionsStep />}
-								{step === "models" && <ModelsStep onPlugins={() => goToStep("extensions")} />}
+								{step === "models" && <ModelsStep />}
 								{step === "project" && <ProjectStep />}
 								{step === "done" && <DoneStep includeBackend={includeBackend} />}
 							</div>
@@ -434,7 +429,7 @@ function AppearancePreview() {
 	);
 }
 
-function ModelsStep({ onPlugins }: { onPlugins: () => void }) {
+function ModelsStep() {
 	const { t } = useTranslation();
 	const providers = useSettings((s) => s.providers);
 	const signedIn = providers?.filter((p) => p.auth.configured) ?? [];

@@ -8,3 +8,6 @@ data
 /packages/desktop-tauri/src-tauri/target/
 /packages/desktop-tauri/src-tauri/gen/
 /packages/desktop-tauri/src-tauri/runtime/
+
+/.build.noindex/
+.DS_Store

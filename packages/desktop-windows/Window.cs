@@ -23,7 +23,7 @@ sealed partial class MainWindow
 
     static void ActivateExisting()
     {
-        var hwnd = FindWindow(null, "Argonium Native");
+        var hwnd = FindWindow(null, WindowTitle);
         if (hwnd == 0) return;
         ShowWindow(hwnd, 9);
         SetForegroundWindow(hwnd);

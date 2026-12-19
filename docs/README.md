@@ -30,17 +30,17 @@ Web + shared ──┬── WebSocket 直连 ──┐
 
 ## 八个工作区
 
-| 工作区与入口                                          | 职责及依赖方向                                                                                                                                                    |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [web](../packages/web/src/main.tsx)                   | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                                  |
-| [shared](../packages/shared/src/index.ts)             | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                                          |
-| [gateway](../packages/gateway/src/gateway.ts)         | 常驻 Node 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、原生 PTY 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。                      |
-| [macOS 原生预览](desktop-mac.md) · [Windows 原生预览](desktop-windows.md) | AppKit 和 WebView2 的构建、运行与验证。 |
-| [desktop-tauri](desktop-tauri.md) | 默认桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。 |
-| [desktop](../packages/desktop/src/main.mjs)           | Electron 主进程。加载构建后的 Web，管理本机网关、窗口、菜单和通知。经 [preload](../packages/desktop/src/preload.cjs) 暴露受限的原生操作。包之间靠产物和进程衔接。 |
-| [relay](../packages/relay/src/main.ts)                | 独立 Node + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                                                 |
-| [gui-sdk](../packages/gui-sdk/src/index.ts)           | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                                             |
-| [gui-plugins](../packages/gui-plugins/src/catalog.ts) | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                                                |
+| 工作区与入口                                                              | 职责及依赖方向                                                                                                                                                    |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                                  |
+| [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                                          |
+| [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Node 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、原生 PTY 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。                      |
+| [macOS 原生预览](desktop-mac.md) · [Windows 原生预览](desktop-windows.md) | AppKit 和 WebView2 的构建、运行与验证。                                                                                                                           |
+| [desktop-tauri](desktop-tauri.md)                                         | 默认桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。                                                                                                        |
+| [desktop](../packages/desktop/src/main.mjs)                               | Electron 主进程。加载构建后的 Web，管理本机网关、窗口、菜单和通知。经 [preload](../packages/desktop/src/preload.cjs) 暴露受限的原生操作。包之间靠产物和进程衔接。 |
+| [relay](../packages/relay/src/main.ts)                                    | 独立 Node + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                                                 |
+| [gui-sdk](../packages/gui-sdk/src/index.ts)                               | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                                             |
+| [gui-plugins](../packages/gui-plugins/src/catalog.ts)                     | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                                                |
 
 ## 运行方式
 

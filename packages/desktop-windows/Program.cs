@@ -7,6 +7,8 @@ namespace Argonium;
 
 sealed partial class MainWindow : Form
 {
+    static readonly bool Development = Environment.GetEnvironmentVariable("ARGONIUM_NATIVE_DEV") == "1";
+    static readonly string WindowTitle = Development ? "Argonium Native Dev" : "Argonium Native";
     const string Host = "argonium.localhost";
     const string Entry = "http://" + Host + "/index.html";
     readonly WebView2 page = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Transparent };
@@ -25,7 +27,7 @@ sealed partial class MainWindow : Form
     {
         bool smoke = args.Contains("--smoke");
         if (smoke && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ARGONIUM_HOME"))) return 2;
-        using var mutex = new Mutex(true, smoke ? null : @"Local\ArgoniumNative", out var first);
+        using var mutex = new Mutex(true, smoke ? null : Development ? @"Local\ArgoniumNativeDev" : @"Local\ArgoniumNative", out var first);
         if (!first) { ActivateExisting(); return 0; }
         ApplicationConfiguration.Initialize();
         using var form = new MainWindow(smoke);
@@ -37,8 +39,9 @@ sealed partial class MainWindow : Form
     {
         this.smoke = smoke;
         profile = smoke ? Path.Combine(gateway.Home, Guid.NewGuid().ToString("N")) :
+            Development ? Path.Combine(gateway.Home, "webview2") :
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Argonium", "Native");
-        Text = "Argonium Native";
+        Text = WindowTitle;
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = LogicalToDeviceUnits(new Size(500, 480));

@@ -3,9 +3,12 @@ import { startGateway } from "./gateway.ts";
 
 const gateway = await startGateway(loadConfig());
 const { config } = gateway;
-log(`argonium gateway listening on ws://${config.host}:${config.port}  model=${gateway.model}  home=${config.home}`);
+const address = gateway.server.http.address();
+const port = address && typeof address !== "string" ? address.port : config.port;
+process.send?.({ type: "gateway-ready", port });
+log(`argonium gateway listening on ws://${config.host}:${port}  model=${gateway.model}  home=${config.home}`);
 if (config.webRoot)
-	log(`open http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}/#token=${config.token}`);
+	log(`open http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${port}/#token=${config.token}`);
 
 let closing = false;
 async function shutdown() {

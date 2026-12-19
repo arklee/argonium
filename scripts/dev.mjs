@@ -1,30 +1,75 @@
-// Runs the gateway and the web dev server together and prints the link that carries the dev token.
-import { spawn } from "node:child_process";
+import { fork } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+import { devEnv } from "./dev-env.mjs";
 
-const home = process.env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
-const port = process.env.ARGONIUM_PORT ?? "7979";
-const children = [
-	spawn("npm", ["run", "dev", "-w", "@argonium/gateway"], { stdio: ["ignore", "inherit", "pipe"] }),
-	spawn("npm", ["run", "dev", "-w", "@argonium/web"], { stdio: "inherit" }),
-];
-let announced = false;
-children[0].stderr.on("data", (chunk) => {
-	process.stderr.write(chunk);
-	if (announced || !String(chunk).includes("gateway listening")) return;
-	announced = true;
-	const token = process.env.ARGONIUM_TOKEN ?? readFileSync(join(home, "token"), "utf8").trim();
-	console.log(`\n  Argonium: http://localhost:5173/#token=${token}&backend=ws://127.0.0.1:${port}\n`);
-});
-const stop = () => {
-	for (const child of children) child.kill("SIGTERM");
-};
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
-for (const child of children)
-	child.on("exit", () => {
-		stop();
-		process.exitCode ||= 0;
+const root = resolve(import.meta.dirname, "..");
+const mode = process.argv[2] ?? "both";
+if (!["both", "web", "gateway"].includes(mode)) throw new Error("Expected web or gateway");
+const env = devEnv();
+const gatewayPort = Number(env.ARGONIUM_PORT);
+const webPort = Number(env.ARGONIUM_WEB_PORT);
+
+// Watch mode stays alive after a failed application start. Detect collisions before it opens the profile.
+async function checkPort() {
+	await new Promise((resolve, reject) => {
+		const probe = createServer();
+		probe.once("error", reject);
+		probe.listen(gatewayPort, process.env.ARGONIUM_HOST ?? "127.0.0.1", () => probe.close(resolve));
 	});
+}
+
+let web;
+let gateway;
+let timeout;
+let stopping = false;
+async function stop(code) {
+	if (stopping) return;
+	stopping = true;
+	process.exitCode = code;
+	clearTimeout(timeout);
+	gateway?.kill("SIGTERM");
+	await web?.close();
+}
+
+try {
+	if (mode !== "web") await checkPort();
+	if (mode !== "gateway") {
+		process.env.VITE_ARGON_BACKEND_URL ??= `ws://127.0.0.1:${gatewayPort}`;
+		const { createServer } = await import("vite");
+		web = await createServer({ root: join(root, "packages/web"), server: { port: webPort, strictPort: true } });
+		await web.listen();
+		web.printUrls();
+	}
+	if (mode !== "web") {
+		gateway = fork("src/main.ts", {
+			cwd: join(root, "packages/gateway"),
+			env: { ...process.env, ...env },
+			execArgv: ["--watch", "--watch-preserve-output", "--import", "tsx"],
+		});
+		gateway.once("error", (error) => {
+			console.error(error);
+			void stop(1);
+		});
+		gateway.once("exit", (code) => void stop(code || 1));
+		timeout = setTimeout(() => {
+			console.error("Gateway did not start within 30 seconds");
+			void stop(1);
+		}, 30_000);
+		gateway.on("message", (msg) => {
+			if (msg?.type !== "gateway-ready" || msg.port !== gatewayPort) return;
+			clearTimeout(timeout);
+			if (!web) return;
+			const token = process.env.ARGONIUM_TOKEN ?? readFileSync(join(env.ARGONIUM_HOME, "token"), "utf8").trim();
+			console.log(
+				`\n  Argonium: http://127.0.0.1:${webPort}/#token=${encodeURIComponent(token)}&backend=ws://127.0.0.1:${gatewayPort}\n`,
+			);
+		});
+	}
+	process.on("SIGINT", () => void stop(0));
+	process.on("SIGTERM", () => void stop(0));
+} catch (error) {
+	console.error(error.message);
+	await stop(1);
+}

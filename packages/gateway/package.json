@@ -5,11 +5,12 @@
 	"type": "module",
 	"description": "Argonium gateway: hosts Pi Durable conversations and serves the Argonium protocol over WebSocket. Pure Node.",
 	"scripts": {
-		"dev": "tsx watch --clear-screen=false src/main.ts",
+		"dev": "node ../../scripts/dev.mjs gateway",
 		"start": "tsx src/main.ts",
 		"typecheck": "tsc -p tsconfig.json",
-		"test": "vitest run --passWithNoTests",
+		"test": "vitest run",
 		"verify": "tsx scripts/verify.ts",
+		"verify:collaboration": "tsx scripts/verify-collaboration.ts",
 		"cli": "tsx src/cli.ts"
 	},
 	"dependencies": {
@@ -33,6 +34,6 @@
 		"vitest": "^4.1.0"
 	},
 	"bin": {
-		"argonium": "./src/cli.ts"
+		"argonium": "./bin/argonium.mjs"
 	}
 }

@@ -18,7 +18,7 @@ test("project approvals survive reopening, match a single root, and revoke indep
 		const reopened = openSettings(config);
 		expect(reopened.projectRules(root)).toEqual([rule]);
 		expect(reopened.projectRules(join(root, "nested"))).toEqual([]);
-		expect(reopened.projectRules(root + "-other")).toEqual([]);
+		expect(reopened.projectRules(`${root}-other`)).toEqual([]);
 		reopened.changeRule(rule, false, root);
 		expect(openSettings(config).projectRules(root)).toEqual([]);
 		expect(openSettings(config).argon.permissions.rules).toEqual([rule]);

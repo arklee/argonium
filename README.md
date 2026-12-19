@@ -22,19 +22,39 @@ Argonium 从 Argon 演变而来。现在，常驻的 Node.js 网关通过 Pi Dur
 
 ```sh
 npm ci
+npm run doctor
 npm run dev
 ```
 
-[开发脚本](scripts/dev.mjs)同时启动网关和 Vite。默认网关在 `127.0.0.1:7979`，Web 在 `5173`。用终端打印的完整链接进入。链接包含网关所有者令牌，请勿公开。给另一台设备连接时使用配对流程。
+[开发脚本](scripts/dev.mjs)同时启动网关和 Vite。打开终端打印的完整链接。链接包含网关所有者令牌，请勿公开。给另一台设备连接时使用配对流程。
 
-网关默认在 `~/.argonium` 保存数据，可用 `ARGONIUM_HOME` 分开不同环境。启动时会检查提供方配置和环境变量。模型列表为空时会补上脚本模型 `faux`，可用来观察流式回复。它也能触发真实工具调用。
+| 模式                                    | 数据目录                   | 网关端口     | Web                  |
+| --------------------------------------- | -------------------------- | ------------ | -------------------- |
+| 日常开发 `npm run dev`                  | `~/.argonium-dev`          | 7980         | Vite 5173            |
+| Git 附加工作树                          | 按工作树路径分配的独立目录 | 根据路径选取 | 相邻端口             |
+| 已安装应用、`npm run argonium -- serve` | `~/.argonium`              | 7979         | 网关托管已构建的 Web |
+| 集成测试                                | 独立临时目录               | 动态分配     | 不启动 Vite          |
 
-| 在根目录运行                    | 作用                                                                                         |
-| ------------------------------- | -------------------------------------------------------------------------------------------- |
-| `npm run build`                 | 类型检查并构建 Web 到 `packages/web/dist`。网关启动时可发现并托管它。                        |
-| `npm run argonium -- serve`     | 单独启动网关。另开终端执行 `npm run argonium -- pair` 可给所有者的设备配对。默认只监听本机。 |
-| `npm run desktop`               | 启动 Tauri 完整版，探测本机网关，必要时启动随包网关。纯客户端用 `npm run client`。                               |
-| `npm run typecheck`、`npm test` | 运行各工作区已定义的类型检查、单元和组件测试。                                               |
-| `npm run verify`                | 用临时数据目录和脚本模型验证网关。占用本机端口 `7993`，会启动、强制停止并重启测试用网关。    |
+开发模式不会迁移正式版的会话和设置。可用 `ARGONIUM_HOME`、`ARGONIUM_PORT`、`ARGONIUM_WEB_PORT` 覆盖开发默认值。工作树端口冲突时请显式指定空闲端口。没有可用模型时，网关提供脚本模型 `faux`，可用来观察流式回复，也能触发真实工具调用。
+
+| 在根目录运行                             | 作用                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `npm run dev:web`、`npm run dev:gateway` | 单独启动开发页面或带文件监听的网关                                                                      |
+| `npm run dev:cli -- pair`                | 给当前开发网关配对。正式网关使用 `npm run argonium -- pair`                                             |
+| `npm run doctor -- desktop`              | 检查 Tauri 工具链。也可选择 `mac`、`windows`、`electron`                                                |
+| `npm run dev:desktop`、`npm run client`  | 启动 Tauri 开发版或纯客户端。保留 `npm run desktop` 等旧入口                                            |
+| `npm run check`                          | 运行 Biome 检查、工作区类型检查和 `npm test`，任一步失败立即停止                                        |
+| `npm run test:integration`               | 顺序执行网关协议及重启验证和多人协作验证。可单独运行 `npm run verify` 和 `npm run verify:collaboration` |
+| `npm run build`                          | 类型检查并构建 Web 到 `packages/web/dist`                                                               |
+| `npm run package`                        | 打包当前平台的 Tauri 完整版，等同于 `npm run package:desktop`                                           |
+| `npm run icons`                          | 从 `packages/web/public/favicon.svg` 重建各平台图标                                                     |
+
+### 清理本地构建产物
+
+先退出正在开发的应用并停止构建。用 `npm run clean:all -- --dry-run` 查看将要删除的路径。每个清理命令都支持 `--dry-run`。
+
+- `npm run clean` 清理网页构建、临时应用、打包用运行时和原生中间文件。再次运行桌面冒烟测试前需要重建应用。
+- `npm run clean:dist` 删除已知发行物，`npm run clean:cache` 清理本项目的运行时下载和编译缓存。
+- `npm run clean:all` 合并上述三组。清理范围仅限仓库内[列明的路径](scripts/clean.mjs)，不清空整个 dist 或系统缓存。
 
 原生预览见 [macOS](docs/desktop-mac.md) 和 [Windows](docs/desktop-windows.md)。默认的 Tauri 桌面端另需 Rust 和系统依赖。三种发行包、Electron 回退和验收步骤见[桌面端](docs/desktop-tauri.md)。可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。

@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { buildSync } from "esbuild";
+import { buildWeb, staging } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
 import { installNode } from "../../scripts/desktop-node.mjs";
+import { devEnv } from "../../scripts/dev-env.mjs";
 
 const here = import.meta.dirname;
 const root = resolve(here, "../..");
@@ -19,11 +21,7 @@ const cargoBin = join(process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "bin"
 process.env.PATH = [process.env.PATH, cargoBin].join(delimiter);
 const run = (bin, args, cwd = here) => execFileSync(bin, args, { cwd, stdio: "inherit" });
 
-if (!args.includes("--skip-web")) {
-	if (process.env.npm_execpath)
-		run(process.execPath, [process.env.npm_execpath, "run", "build", "-w", "@argonium/web"], root);
-	else run("npm", ["run", "build", "-w", "@argonium/web"], root);
-}
+buildWeb(args.includes("--skip-web"));
 const web = join(dist, "web");
 rmSync(web, { recursive: true, force: true });
 cpSync(join(root, "packages/web/dist"), web, { recursive: true });
@@ -55,8 +53,26 @@ if (args.includes("--package")) {
 		...features,
 		...args.filter((a) => !["--package", "--skip-web"].includes(a)),
 	]);
+	// Keep the raw bundles available for smoke tests, out of Spotlight's application list.
+	if (process.platform === "darwin" && !args.includes("--no-bundle") && !process.env.CARGO_TARGET_DIR) {
+		const profile = args.includes("--debug") ? "debug" : "release";
+		const name = full ? "Argonium.app" : "Argonium Client.app";
+		const source = join(here, "src-tauri/target", profile, "bundle/macos", name);
+		const dest = join(staging, "tauri", profile, name);
+		if (existsSync(source)) {
+			mkdirSync(dirname(dest), { recursive: true });
+			rmSync(dest, { recursive: true, force: true });
+			renameSync(source, dest);
+			console.log(`Staged ${dest}`);
+		}
+	}
 } else {
-	process.env.TAURI_CONFIG = readFileSync(join(here, config), "utf8");
+	Object.assign(process.env, devEnv());
+	const base = JSON.parse(readFileSync(join(here, "src-tauri/tauri.conf.json"), "utf8"));
+	const dev = JSON.parse(readFileSync(join(here, config), "utf8"));
+	dev.identifier = `${dev.identifier ?? base.identifier}.dev`;
+	dev.productName = `${dev.productName ?? base.productName} Dev`;
+	process.env.TAURI_CONFIG = JSON.stringify(dev);
 	run(
 		"cargo",
 		["run", "--locked", ...features, "--", ...args.filter((a) => a !== "--skip-web")],

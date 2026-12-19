@@ -7,17 +7,13 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildWeb, root, version } from "./build.mjs";
 import { bundleGateway } from "./bundle-gateway.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const run = (command, args, options = {}) => execFileSync(command, args, { stdio: "inherit", cwd: root, ...options });
-const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-
-if (process.env.npm_execpath) run(process.execPath, [process.env.npm_execpath, "run", "build", "-w", "@argonium/web"]);
-else run("npm", ["run", "build", "-w", "@argonium/web"]);
+buildWeb(process.argv.includes("--skip-web"));
 
 const name = `argonium-gateway-${version}-${process.platform}-${process.arch}`;
 const out = join(root, "dist", name);

@@ -8,7 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-const mac = join(import.meta.dirname, "src-tauri/target/release/bundle/macos");
+import { staging } from "../../scripts/build.mjs";
+
+const mac = process.env.CARGO_TARGET_DIR
+	? join(process.env.CARGO_TARGET_DIR, "release/bundle/macos")
+	: join(staging, "tauri/release");
 const desktop = join(mac, "Argonium.app/Contents");
 const client = join(mac, "Argonium Client.app/Contents");
 const runtime = join(desktop, "Resources/runtime");

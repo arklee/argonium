@@ -1,23 +1,21 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
+import { outsideWorkspace, shellPath } from "../../scripts/sandbox-fixture.ts";
 import { needsApproval } from "../permissions.ts";
 import { JobManager } from "./jobs.ts";
 import { canRead, policyFor } from "./policy.ts";
 import { bwrapArgs, openSandbox, sandboxVerdict, seatbeltProfile } from "./sandbox.ts";
 
 const sandbox = openSandbox();
-// Temporary folders are writable under every policy, so "outside" has to be somewhere else: next to this package.
-const outside = join(dirname(fileURLToPath(import.meta.url)), "../..", `.sandbox-test-${process.pid}`);
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "argonium-sandbox-")));
 const home = join(scratch, "gateway-home");
 const userHome = join(scratch, "user");
 const project = join(scratch, "project");
-for (const dir of [outside, home, join(userHome, ".ssh"), join(project, ".git", "hooks")])
-	mkdirSync(dir, { recursive: true });
+const outside = outsideWorkspace(project, home);
+for (const dir of [home, join(userHome, ".ssh"), join(project, ".git", "hooks")]) mkdirSync(dir, { recursive: true });
 writeFileSync(join(home, "auth.json"), "gateway-secret");
 writeFileSync(join(userHome, ".ssh", "id_ed25519"), "ssh-secret");
 const jobs = new JobManager(home, sandbox);
@@ -58,12 +56,12 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 		expect(
 			(
 				await run(
-					`echo a > inside.txt && echo b > ${tmpdir()}/argonium-sandbox-probe && rm ${tmpdir()}/argonium-sandbox-probe`,
+					`echo a > inside.txt && echo b > ${shellPath(join(scratch, "probe"))} && rm ${shellPath(join(scratch, "probe"))}`,
 				)
 			).code,
 		).toBe(0);
 		expect(readFileSync(join(project, "inside.txt"), "utf8")).toBe("a\n");
-		const denied = await run(`echo x > ${join(outside, "escaped.txt")}`);
+		const denied = await run(`echo x > ${shellPath(join(outside, "escaped.txt"))}`);
 		expect(denied.code).not.toBe(0);
 		expect(denied.now.sandboxed).toBe(true);
 		expect(existsSync(join(outside, "escaped.txt"))).toBe(false);
@@ -72,7 +70,7 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 
 	test("what a command starts is held to it too, also in the background", async () => {
 		const result = await run(
-			`(bash -c 'echo x > ${join(outside, "child.txt")}' &) ; sleep 0.3; node -e 'require("fs").writeFileSync(${JSON.stringify(join(outside, "node.txt"))}, "x")'`,
+			`(bash -c 'echo x > "$1"' _ ${shellPath(join(outside, "child.txt"))} &) ; sleep 0.3; node -e 'require("fs").writeFileSync(process.argv[1], "x")' ${shellPath(join(outside, "node.txt"))}`,
 		);
 		expect(result.code).not.toBe(0);
 		expect(existsSync(join(outside, "child.txt"))).toBe(false);
@@ -95,7 +93,7 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 		expect((await run("echo x > readonly.txt", "read-only")).code).not.toBe(0);
 		expect(existsSync(join(project, "readonly.txt"))).toBe(false);
 		expect((await run("cat inside.txt", "read-only")).output).toBe("a\n");
-		const free = await run(`echo x > ${join(outside, "free.txt")}`, "full-access");
+		const free = await run(`echo x > ${shellPath(join(outside, "free.txt"))}`, "full-access");
 		expect(free.code).toBe(0);
 		expect(free.now.sandboxed).toBe(false);
 	});
@@ -103,7 +101,7 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 	test("PTY input cannot bypass the command sandbox", async () => {
 		const job = jobs.start({
 			sessionId: "s",
-			command: `read line; echo "$line" > allowed; echo "$line" > ${join(outside, "pty-escaped")}`,
+			command: `read line; echo "$line" > allowed; echo "$line" > ${shellPath(join(outside, "pty-escaped"))}`,
 			tty: true,
 			cwd: project,
 			policy: policy("workspace-write"),
@@ -119,7 +117,7 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 	test("a policy holds for the life of the process it was started under", async () => {
 		const job = jobs.start({
 			sessionId: "s",
-			command: `sleep 0.5; echo late > ${join(outside, "late.txt")}`,
+			command: `sleep 0.5; echo late > ${shellPath(join(outside, "late.txt"))}`,
 			cwd: project,
 			policy: policy("workspace-write"),
 		});

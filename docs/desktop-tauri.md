@@ -2,15 +2,15 @@
 
 三个发行物复用同一套 React 和 WebSocket 协议。在仓库根目录运行命令。
 
-| 发行物 | 开发 | 构建 | 内容 |
-| --- | --- | --- | --- |
-| Desktop | `npm run desktop` | `npm run package:desktop` | Tauri 2、Web、本机 Node 24、Gateway、当前平台的 PTY |
-| Client | `npm run client` | `npm run package:client` | Tauri 2 和 Web。需连接正在运行的网关，可用一次性配对码 |
-| Gateway | `npm run argonium -- serve` | `npm run package:gateway` | 无窗口的 CLI、Web 和 PTY。目标机需要 Node 22.19+ |
+| 发行物  | 开发                        | 构建                      | 内容                                                   |
+| ------- | --------------------------- | ------------------------- | ------------------------------------------------------ |
+| Desktop | `npm run desktop`           | `npm run package:desktop` | Tauri 2、Web、本机 Node 24、Gateway、当前平台的 PTY    |
+| Client  | `npm run client`            | `npm run package:client`  | Tauri 2 和 Web。需连接正在运行的网关，可用一次性配对码 |
+| Gateway | `npm run argonium -- serve` | `npm run package:gateway` | 无窗口的 CLI、Web 和 PTY。目标机需要 Node 22.19+       |
 
-先执行 `npm ci`，桌面开发机另需 Rust stable 和 [Tauri 的平台依赖](https://v2.tauri.app/start/prerequisites/)。按当前操作系统和 CPU 架构构建。完整版首次组装用 curl 和 tar 获取并解压官方 Node 24.24.0，按 [run.mjs](../packages/desktop-tauri/run.mjs) 固定的 SHA-256 校验，归档缓存在该包的 dist/。重复构建可加 `-- --skip-web` 复用已有 Web 产物。
+先执行 `npm ci`，桌面开发机另需 Rust stable 和 [Tauri 的平台依赖](https://v2.tauri.app/start/prerequisites/)。按当前操作系统和 CPU 架构构建。完整版首次组装用 curl 和 tar 获取并解压官方 Node 24.24.0，按 [desktop-node.mjs](../scripts/desktop-node.mjs) 固定的 SHA-256 校验，归档缓存在该包的 dist/。重复构建可加 `-- --skip-web` 复用已有 Web 产物。
 
-桌面产物在 `packages/desktop-tauri/src-tauri/target/release/bundle/`，独立网关在仓库根目录的 `dist/`。Electron 保留为 `npm run desktop:electron`、`npm run package:electron`。不同壳使用不同的浏览器存储，已有远端连接需要重新配对。网关数据仍在 `~/.argonium` 或 `ARGONIUM_HOME`。
+默认安装包在 `packages/desktop-tauri/src-tauri/target/release/bundle/`。macOS 下构建完成会把裸应用移到 `.build.noindex/tauri/release/`，供冒烟测试使用，减少 Spotlight 里的重复入口。显式设置 `CARGO_TARGET_DIR` 时保留自定义输出路径。独立网关在仓库根目录的 `dist/`。Electron 保留为 `npm run desktop:electron`、`npm run package:electron`。不同壳使用不同的浏览器存储，已有远端连接需要重新配对。网关数据仍在 `~/.argonium` 或 `ARGONIUM_HOME`。
 
 ## 宿主边界
 

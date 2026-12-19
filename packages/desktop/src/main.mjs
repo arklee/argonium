@@ -26,6 +26,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 // A packaged app carries the web client and a bundled gateway next to this file (scripts/package.mjs).
 const BUNDLED_GATEWAY = join(here, "../gateway/gateway.mjs");
 const PACKAGED = existsSync(BUNDLED_GATEWAY);
+if (!PACKAGED) {
+	const { devEnv } = await import("../../../scripts/dev-env.mjs");
+	Object.assign(process.env, devEnv());
+	const data = join(process.env.ARGONIUM_HOME, "electron");
+	mkdirSync(data, { recursive: true, mode: 0o700 });
+	app.setPath("userData", data);
+}
 const WEB_ROOT = process.env.ARGONIUM_WEB_ROOT ?? join(here, PACKAGED ? "../web" : "../../web/dist");
 const GATEWAY_CLI = join(here, "../../gateway/src/cli.ts");
 const GATEWAY_HOME = process.env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
@@ -394,11 +401,17 @@ async function openWindow() {
 		},
 	});
 	window.webContents.session.setPermissionRequestHandler((contents, permission, respond, details) => {
-		const ownPage = contents === window?.webContents && details.isMainFrame &&
-			details.requestingUrl.startsWith("argonium://app/");
+		const ownPage =
+			contents === window?.webContents && details.isMainFrame && details.requestingUrl.startsWith("argonium://app/");
 		const audio = permission === "media" && details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio";
-		const clientPermissions = ["notifications", "clipboard-read", "clipboard-sanitized-write",
-			"local-network", "local-network-access", "loopback-network"];
+		const clientPermissions = [
+			"notifications",
+			"clipboard-read",
+			"clipboard-sanitized-write",
+			"local-network",
+			"local-network-access",
+			"loopback-network",
+		];
 		respond(ownPage && (audio || clientPermissions.includes(permission)));
 	});
 	// Links to the outside open in the browser, never in the app's window.
