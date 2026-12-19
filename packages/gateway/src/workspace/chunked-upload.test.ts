@@ -25,7 +25,7 @@ it("stores exact bytes with shared naming and private permissions", async () => 
 	for (let offset = 0; offset < bytes.length; offset += chunkSize)
 		await uploads.chunk(uploadId, offset, bytes.subarray(offset, offset + chunkSize).toString("base64"));
 	const { path } = await uploads.commit(uploadId, createHash("sha256").update(bytes).digest("hex").toUpperCase());
-	expect(await readFile(path)).toEqual(bytes);
+	expect((await readFile(path)).equals(bytes)).toBe(true);
 	expect(path).toMatch(/uploads[/\\]\d{4}-\d{2}-\d{2}[/\\][a-f0-9]{8}[/\\]input.bin$/);
 	expect((await stat(path)).mode & 0o777).toBe(0o600);
 });
