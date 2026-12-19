@@ -1,4 +1,10 @@
-import type { SessionSummary, SharedConversation, SharedMessage, SharedTranscript } from "@argonium/shared";
+import {
+	AgentClientError,
+	type SessionSummary,
+	type SharedConversation,
+	type SharedMessage,
+	type SharedTranscript,
+} from "@argonium/shared";
 import {
 	ArrowUp,
 	ChevronLeft,
@@ -54,16 +60,16 @@ export function ShareButton({ session }: { session: SessionSummary }) {
 	const enabled = useApp((s) => s.hasCapability("collaboration.roles"));
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
-	const [messages, setMessages] = useState<SharedMessage[]>();
+	const [preview, setPreview] = useState<{ messages: SharedMessage[]; branch?: string }>();
 	const shared = session.shared === true;
 	useEffect(() => {
 		if (!open || shared) return;
 		let active = true;
-		setMessages(undefined);
+		setPreview(undefined);
 		getClient()
 			.request("sessions.sharePreview", { sessionId: session.sessionId })
 			.then((result) => {
-				if (active) setMessages(result.messages);
+				if (active) setPreview(result);
 			})
 			.catch((error) => {
 				if (active) {
@@ -79,12 +85,20 @@ export function ShareButton({ session }: { session: SessionSummary }) {
 	async function change() {
 		setBusy(true);
 		try {
-			await getClient().request("sessions.setShared", { sessionId: session.sessionId, shared: !shared });
+			await getClient().request("sessions.setShared", {
+				sessionId: session.sessionId,
+				shared: !shared,
+				branch: preview?.branch,
+			});
 			await useApp.getState().refreshSessions();
 			setOpen(false);
 			toast.success(t(shared ? "collab.stopped" : "collab.shared"));
 		} catch (error) {
-			toast.error(String(error));
+			if (error instanceof AgentClientError && error.code === "conflict") {
+				setOpen(false);
+				setPreview(undefined);
+				toast.error(t("collab.previewChanged"));
+			} else toast.error(String(error));
 		} finally {
 			setBusy(false);
 		}
@@ -114,7 +128,7 @@ export function ShareButton({ session }: { session: SessionSummary }) {
 							<div className="mb-3 break-words text-sm font-semibold">
 								{session.name || session.firstMessage.slice(0, 90)}
 							</div>
-							{messages ? <Messages messages={messages} /> : <Loader2 className="size-4 animate-spin" />}
+							{preview ? <Messages messages={preview.messages} /> : <Loader2 className="size-4 animate-spin" />}
 						</div>
 					)}
 					<DialogFooter>
@@ -122,7 +136,7 @@ export function ShareButton({ session }: { session: SessionSummary }) {
 							{t("common.cancel")}
 						</Button>
 						<Button
-							disabled={busy || (!shared && !messages?.length)}
+							disabled={busy || (!shared && !preview?.messages.length)}
 							variant={shared ? "destructive" : "default"}
 							onClick={change}
 						>

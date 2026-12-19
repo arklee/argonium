@@ -43,7 +43,13 @@ const RUNNER_NOTE = "[sandbox: the sandbox could not start this command; it did 
 export interface ShellHost {
 	jobs: JobManager;
 	/** The session a conversation belongs to, where it works and under what policy. */
-	session(conversationId: unknown): { sessionId: string; cwd: string; planning?: boolean; policy: ExecPolicy };
+	session(conversationId: unknown): {
+		sessionId: string;
+		branch?: string | number;
+		cwd: string;
+		planning?: boolean;
+		policy: ExecPolicy;
+	};
 	/** Commands are held to their policy by the operating system, so the model is told how to ask its way out. */
 	sandboxed(): boolean;
 	shellPath(): string | undefined;
@@ -162,6 +168,7 @@ export function createShellTools(host: ShellHost) {
 				shellPath: host.shellPath(),
 				callId: api.callId,
 				owner: String(api.conversationId),
+				branch: session.branch,
 				displayCommand: args.command,
 				tty: args.tty,
 			});

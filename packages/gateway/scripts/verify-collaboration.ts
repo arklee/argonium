@@ -69,6 +69,33 @@ try {
 	await forbidden(admin.request("users.update", { userId: me.id, admin: true }));
 	await forbidden(admin.request("devices.createPairing", { userId: "owner" }));
 	await forbidden(admin.request("settings.update", { defaultPermissionMode: "full-access" }));
+	// Tightening the default must also settle calls already waiting in sessions that inherit it.
+	const pendingId = (await admin.request("sessions.create", { cwd: root })).state.sessionId;
+	const pending = await gateway.registry.open(pendingId);
+	await admin.request("sessions.prompt", { sessionId: pendingId, text: "!echo pending", clientMessageId: "approval" });
+	await wait(() => pending.state.pendingInteractions.length === 1);
+	const interactionId = pending.state.pendingInteractions[0]!.id;
+	await owner.request("settings.update", { defaultPermissionMode: "read-only" });
+	assert.equal(pending.state.permissionMode, "read-only");
+	const stale = await admin.request("interactions.respond", {
+		sessionId: pendingId,
+		interactionId,
+		response: { decision: "allow_project" },
+	});
+	assert.equal(stale.accepted, false);
+	await wait(() => !pending.state.pendingInteractions.length && !pending.running);
+	assert.deepEqual((await admin.request("sessions.permissionRules", { sessionId: pendingId })).project, []);
+	await owner.request("settings.update", { defaultPermissionMode: "workspace-write" });
+	await admin.request("sessions.prompt", {
+		sessionId: pendingId,
+		text: "!echo planning",
+		clientMessageId: "plan-approval",
+	});
+	await wait(() => pending.state.pendingInteractions.length === 1);
+	await admin.request("sessions.setPlanMode", { sessionId: pendingId, active: true });
+	await wait(() => !pending.state.pendingInteractions.length && !pending.running);
+	assert.deepEqual((await admin.request("sessions.permissionRules", { sessionId: pendingId })).project, []);
+	console.log("PASS  inherited read-only and planning cancel pending approvals and prevent stale project grants");
 	const events: string[] = [];
 	const privateEvents: string[] = [];
 	other.onGlobalEvent((e) => privateEvents.push(e.type));
@@ -82,6 +109,7 @@ try {
 	);
 	assert.deepEqual((await member.request("collaboration.list", {})).sessions, []);
 	await forbidden(member.request("collaboration.read", { sessionId }));
+	await admin.request("sessions.sharePreview", { sessionId });
 	await admin.request("sessions.setShared", { sessionId, shared: true });
 	const transcript = await member.request("collaboration.read", { sessionId });
 	assert.equal(transcript.canAsk, true);
@@ -111,8 +139,44 @@ try {
 	await admin.request("sessions.setShared", { sessionId, shared: false });
 	await inFlight;
 	await forbidden(member.request("collaboration.read", { sessionId }));
+	await admin.request("sessions.sharePreview", { sessionId });
 	await admin.request("sessions.setShared", { sessionId, shared: true });
 	assert.equal((await member.request("collaboration.read", { sessionId })).answers.length, 0);
+	// An edited prompt creates a different conversation under the same session id.
+	const loaded = await gateway.registry.open(sessionId);
+	const original = loaded.state.items.find((i) => i.kind === "user")!;
+	const preview = await admin.request("sessions.sharePreview", { sessionId });
+	await member.request("collaboration.ask", { sessionId, question: "Remember this branch only" });
+	const notices = events.length;
+	await admin.request("sessions.editMessage", {
+		sessionId,
+		itemId: original.id,
+		text: "Private revision",
+		clientMessageId: "q2",
+	});
+	await forbidden(member.request("collaboration.read", { sessionId }));
+	await wait(
+		() =>
+			events.length > notices &&
+			!loaded.running &&
+			loaded.state.items.some((i) => i.kind === "assistant" && !i.streaming),
+	);
+	assert.deepEqual((await member.request("collaboration.list", {})).sessions, []);
+	await assert.rejects(admin.request("sessions.setShared", { sessionId, shared: true, branch: preview.branch }), {
+		code: "conflict",
+	});
+	await assert.rejects(admin.request("sessions.setShared", { sessionId, shared: true }), { code: "conflict" });
+	const updated = await admin.request("sessions.sharePreview", { sessionId });
+	await admin.request("sessions.setShared", { sessionId, shared: true, branch: updated.branch });
+	const revision = await member.request("collaboration.read", { sessionId });
+	assert.equal(revision.messages[0]?.text, "Private revision");
+	assert.deepEqual(revision.answers, []);
+	const edited = loaded.state.items.find((i) => i.kind === "user")!;
+	await admin.request("sessions.switchBranch", { sessionId, itemId: edited.id, direction: -1 });
+	await forbidden(member.request("collaboration.read", { sessionId }));
+	await admin.request("sessions.sharePreview", { sessionId });
+	await admin.request("sessions.setShared", { sessionId, shared: true });
+	console.log("PASS  editing, stale previews, branch switches and private history");
 	await owner.request("users.update", { userId: manager.id, admin: false, projects: [root] });
 	await wait(() => admin.hasCapability("collaboration.member"));
 	await forbidden(admin.request("sessions.attach", { sessionId, sinceSeq: 0 }));

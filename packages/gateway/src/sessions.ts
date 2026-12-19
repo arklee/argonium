@@ -70,14 +70,16 @@ export class LoadedSession {
 		settled: (session: LoadedSession) => void,
 	) {
 		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, settled);
-		session.stop = await engine.watch(conversation, (view) => session.onView(view));
+		session.stop = await engine.watch(conversation, (view) => session.onView(conversation, view));
 		return session;
 	}
 
 	/** Keep job reminders in the model history, separate from user text and from completion notices. */
 	private lastJobs = "";
 	async briefJobs(requestId: string) {
-		const live = this.engine.jobs.list(this.id).filter((job) => job.background && !job.end);
+		const live = this.engine.jobs
+			.list(this.id)
+			.filter((job) => job.background && !job.end && (job.branch === undefined || job.branch === this.conversation.id));
 		const fingerprint = live.map((job) => job.id).join(",");
 		if (fingerprint === this.lastJobs) return;
 		this.lastJobs = fingerprint;
@@ -103,7 +105,11 @@ export class LoadedSession {
 		);
 	}
 
-	private onView(view: DurableView) {
+	// During rebind the old view remains visible until the new watcher publishes.
+	viewBranch?: string;
+	private onView(source: Conversation, view: DurableView) {
+		if (source !== this.conversation) return;
+		this.viewBranch = String(source.id);
 		this.view = view;
 		this.refresh();
 	}
@@ -114,7 +120,7 @@ export class LoadedSession {
 		this.lastJobs = "";
 		this.conversation = conversation;
 		this.record = record;
-		this.stop = await this.engine.watch(conversation, (view) => this.onView(view));
+		this.stop = await this.engine.watch(conversation, (view) => this.onView(conversation, view));
 	}
 
 	setRecord(record: SessionRecord) {
@@ -526,6 +532,7 @@ export class SessionRegistry {
 		const settings = this.engine.settings;
 		await this.engine.setModel(id, model, level ?? settings.levelFor(user, ref), sessionOnly ? "temporary" : "normal");
 		if (!sessionOnly) {
+			if (level !== undefined) settings.rememberLevel(user, ref, level);
 			settings.saveDefaults(user, { defaultModel: ref });
 			await this.syncDrafts(user, id);
 		}

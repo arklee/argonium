@@ -71,3 +71,15 @@ it("rejects malformed patches, ambiguous duplicate paths and overwrites", () => 
 	for (const body of ["", "invalid", "*** Add File: file\n+bad", "*** Add File: new\n+1\n*** Add File: ./new\n+2"])
 		expect(() => planPatch(patch(body), cwd)).toThrow();
 });
+
+it.each([
+	"*** Add File: a\n+one\n*** Add File: a/b\n+two",
+	"*** Add File: a/b\n+two\n*** Add File: a\n+one",
+	"*** Update File: source\n*** Move to: a/b\n*** Add File: a\n+one",
+])("rejects file/directory conflicts before applying earlier hunks (%s)", (body) => {
+	writeFileSync(join(cwd, "source"), "original");
+	expect(() => applyPlan(planPatch(patch(`*** Add File: earlier\n+ok\n${body}`), cwd))).toThrow();
+	expect(existsSync(join(cwd, "earlier"))).toBe(false);
+	expect(existsSync(join(cwd, "a"))).toBe(false);
+	expect(readFileSync(join(cwd, "source"), "utf8")).toBe("original");
+});

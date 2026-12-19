@@ -244,6 +244,7 @@ export interface Engine {
 	): Promise<{ result: ApprovalAnswer; fresh?: { plan: string; planPath: string; title?: string } }>;
 	/** Approvals the gate is waiting on for one session. */
 	approvals(sessionId: string): PendingApproval[];
+	onSharingChanged(listener: (sessionId: string, shared: boolean) => void): void;
 	onApprovalsChanged(listener: (sessionId: string) => void): void;
 	/** `rule`: what "allow for this session" / "always allow" should cover, when the client chose it. */
 	answerApproval(taskId: string, decision: ApprovalDecision, rule?: PermissionRule): Promise<ApprovalAnswer>;
@@ -255,7 +256,7 @@ export interface Engine {
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
 	agentTypes(cwd: string | undefined, all?: boolean): AgentDefinition[];
 	customAgents(): boolean;
-	recheckExternalApprovals(): void;
+	recheckApprovals(): Promise<void>;
 	/** The user's `@name text`: say it to the session's subagent of that name, or start one of that type with it. */
 	mentionSubagent(
 		sessionId: string,
@@ -536,7 +537,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			return typeof wanted === "number" && wanted >= 1 ? Math.floor(wanted) : MAX_RUNNING;
 		},
 		tell: (sessionId, text, wake, requestId, subagentId) =>
-			tellSession(sessionId, text, wake, requestId, { subagent: subagentId, event: "results", held: !wake }),
+			tellSession(sessionId, text, wake, { requestId, data: { subagent: subagentId, event: "results", held: !wake } }),
 		quiet: (sessionId) => index[sessionId]?.jobsQuiet === true,
 		dropApprovals: (sessionId, conversationId) => {
 			let dropped = false;
@@ -1113,6 +1114,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const planning = !!index[sessionId]?.planMode;
 					return {
 						sessionId,
+						branch: index[sessionId]?.conversationId,
 						cwd,
 						planning,
 						policy: policyFor({
@@ -1213,11 +1215,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 	// A simultaneous title, permission or branch update must not restore a stale subagent list.
 	const serializeRecord = perParent();
+	const sharingListeners = new Set<(sessionId: string, shared: boolean) => void>();
 	const writeRecord = async (id: string, record: SessionRecord) => {
+		const previous = index[id];
+		// Sharing follows one reviewed conversation. Branch changes must revoke it in the same commit.
+		if (record.archived || record.deleted || (previous && previous.conversationId !== record.conversationId))
+			delete record.shared;
 		await harness.commit(async (tx) => {
 			(await tx.doc(SessionIndex)).sessions[id] = record as unknown as JsonObject;
 		}, context);
 		index = { ...index, [id]: record };
+		if (!!previous?.shared !== !!record.shared) for (const listener of sharingListeners) listener(id, !!record.shared);
 	};
 	const changeSessionRule = (id: string, rule: PermissionRule, add: boolean) =>
 		serializeRecord(id, async () => {
@@ -1239,13 +1247,24 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	 * message. With `wake` it is input the model answers; without, it is only written down, for the model to read when
 	 * the user next speaks.
 	 */
-	const tellSession = async (sessionId: string, text: string, wake: boolean, requestId?: string, data?: JsonObject) => {
+	const tellSession = async (
+		sessionId: string,
+		text: string,
+		wake: boolean,
+		{ requestId, data, branch }: { requestId?: string; data?: JsonObject; branch?: string | number } = {},
+	) => {
 		const record = index[sessionId];
 		if (!record || record.deleted) return;
 		try {
-			const conversation = await harness.conversation(record.conversationId as never, context);
+			const target = branch ?? record.conversationId;
+			if (
+				target !== record.conversationId &&
+				!conversationsOf(record.branches ?? [], record.conversationId).includes(target)
+			)
+				return;
+			const conversation = await harness.conversation(target as never, context);
 			const once = requestId ? { requestId } : {};
-			if (wake)
+			if (wake && index[sessionId]?.conversationId === target)
 				await conversation?.submit(
 					{ type: "input", content: text, entry: { kind: JOB_ENTRY, ...(data ? { data } : {}) }, ...once },
 					context,
@@ -1273,7 +1292,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		if (!job.background || jobs.hasOutputWaiter(job.id)) return;
 		const byUser = job.end?.kind === "killed" && job.end.by === "user";
 		if (job.end?.kind === "killed" && !byUser) return;
-		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet);
+		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet, {
+			branch: job.branch,
+		});
 	});
 	const defaultFor = (user: string) => {
 		const ref = settings.piFor(user).defaultModel;
@@ -1325,6 +1346,22 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			{ allow, ...(response === undefined ? {} : { response }) },
 			context,
 		);
+	// An approval can outlive the mode it was requested in, including a change to the inherited default.
+	const stillAllowed = (item: PendingApproval & { sessionId: string }) => {
+		const record = index[item.sessionId];
+		if (!record || record.deleted || modeOf(item.sessionId) === "read-only") return false;
+		if (!record.planMode) return true;
+		const cwd = item.subagent ? cwdOf(item.subagent) : record.cwd;
+		return item.name !== "codex_imagegen" && planModeVerdict(item, cwd, planPathOf(item.sessionId)) === undefined;
+	};
+	const recheckApprovals = async (id?: string) => {
+		recheckExternalApprovals();
+		for (const item of [...pending.values()]) {
+			if (id !== undefined && item.sessionId !== id) continue;
+			if (!externalAnswers.has(item.taskId) && !item.ask && !item.plan && !stillAllowed(item))
+				await signal(item, false);
+		}
+	};
 	/** Let through the waiting calls of a session that no longer need an answer. */
 	const releaseAllowed = async (sessionId: string) => {
 		for (const item of [...pending.values()]) {
@@ -1353,7 +1390,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
 		agentTypes,
 		customAgents,
-		recheckExternalApprovals,
+		recheckApprovals,
 		async mentionSubagent(sessionId, target, text, key) {
 			// Type names start a new task. Older, colliding handles remain addressable by id.
 			if (!findAgent(agentTypes(index[sessionId]!.cwd), target) && subagents.find(sessionId, target))
@@ -1377,8 +1414,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					sessionId,
 					`[the user started subagent ${record.handle} (id ${record.id}, ${record.agent}) themselves, with this task]\n${text}`,
 					false,
-					`subagent:${record.id}:mention`,
-					{ subagent: record.id, event: "started" },
+					{ requestId: `subagent:${record.id}:mention`, data: { subagent: record.id, event: "started" } },
 				);
 			return { disposition: "started" as const, subagentId: record.id };
 		},
@@ -1400,6 +1436,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					lost.sessionId,
 					`[background job ${lost.id} was stopped: the gateway restarted]\n$ ${lost.command.split("\n").at(-1)}`,
 					false,
+					{ branch: lost.branch },
 				);
 		},
 		sessions: () => index,
@@ -1657,6 +1694,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			[...pending.values()]
 				.filter((item) => item.sessionId === sessionId)
 				.map(({ rawTaskId: _raw, sessionId: _session, ...item }) => item),
+		onSharingChanged: (listener) => void sharingListeners.add(listener),
 		onApprovalsChanged: (listener) => void approvalListeners.add(listener),
 		async sessionModelUsage(id) {
 			const record = index[id];
@@ -1697,6 +1735,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			if (!current || (current.planMode === true) === active) return;
 			if (active) mkdirSync(join(config.home, "plans"), { recursive: true });
 			await patchRecord(id, { planMode: active });
+			if (active) await recheckApprovals(id);
 		},
 		async answerQuestion(taskId, response) {
 			const item = pending.get(taskId);
@@ -1729,6 +1768,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				answer(decision === "allow" && allowsExternal(item.sessionId));
 				return "delivered";
 			}
+			if (decision !== "deny" && !stillAllowed(item)) {
+				await signal(item, false);
+				return "closed";
+			}
 			const granted = item.suggestedRule;
 			const shared = decision === "allow_project" || decision === "allow_always";
 			const saving = decision === "allow_session" || shared;
@@ -1745,7 +1788,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const result = await signal(item, decision !== "deny");
 			if (result !== "delivered" || !saving || !granted) return result;
 			const current = index[item.sessionId];
-			if (!current) return result;
+			if (!current || !stillAllowed(item)) return result;
 			if (shared) settings.changeRule(granted, true, decision === "allow_project" ? current.cwd : undefined);
 			else await changeSessionRule(item.sessionId, granted, true);
 			await releaseAllowed(item.sessionId);

@@ -18,8 +18,9 @@ export const en = {
 		stop: "Stop sharing",
 		stopped: "Sharing stopped",
 		shareTitle: "Share with project members?",
+		previewChanged: "The conversation changed. Open Share again to review the current branch.",
 		shareDetail:
-			"Members with project access will see the title, the text below and future messages. Tool records and attachments are excluded. Review the text for sensitive content and code.",
+			"Members with project access will see the title, the text below and future messages. Editing a past message or switching branches stops sharing. Tool records and attachments are excluded. Review the text for sensitive content and code.",
 		stopTitle: "Stop sharing this conversation?",
 		stopDetail:
 			"Members will lose access to the conversation and their temporary questions will be cleared. Previously delivered text cannot be recalled.",

@@ -228,3 +228,25 @@ test("a PTY can be stopped while blocked on input", async () => {
 	await jobs.wait(id, 3000);
 	expect(jobs.get(id)?.end).toEqual({ kind: "killed", by: "user" });
 });
+
+test.skipIf(process.platform === "win32")("a UTF-8 character survives a foreground to background handoff", async () => {
+	const { jobs, start, home } = open();
+	const job = start(String.raw`printf 'a\344'; while [ ! -f resume ]; do sleep .02; done; printf '\275\240b'`);
+	let output = "";
+	const detach = jobs.follow(job.id, (text) => {
+		output += text;
+	});
+	try {
+		await expect.poll(() => jobs.get(job.id)?.bytes).toBe(2);
+		detach();
+		jobs.markBackground(job.id);
+		writeFileSync(join(home, "resume"), "");
+		await jobs.wait(job.id, 5000);
+		expect(output + jobs.read(job.id)?.text).toBe("a你b");
+		expect(jobs.read(job.id)?.text).toBe("");
+		expect(readFileSync(job.logPath, "utf8")).toBe("a你b");
+	} finally {
+		detach();
+		jobs.kill(job.id, "user");
+	}
+});

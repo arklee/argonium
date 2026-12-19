@@ -79,6 +79,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		}
 	};
 
+	engine.onSharingChanged(sessionsChanged);
 	const sessionListeners = new Set<Parameters<Gateway["registry"]["onEvent"]>[0]>();
 	const registry = new SessionRegistry(
 		engine,

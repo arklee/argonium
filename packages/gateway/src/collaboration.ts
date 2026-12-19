@@ -36,6 +36,8 @@ export function collaboration(
 	users: UserStore,
 	connections: () => ClientConnection[],
 ) {
+	// Older clients preview before sharing but do not echo the branch id.
+	const previews = new WeakMap<ClientConnection, { sessionId: string; branch: string }>();
 	const threads = new Map<string, Thread>();
 	const key = (userId: string, id: string) => JSON.stringify([userId, id]);
 	function describe(userId: string, id: string, record: SessionRecord | undefined): SharedConversation | undefined {
@@ -73,23 +75,33 @@ export function collaboration(
 				client.send({ kind: "global_event", event: { type: "shared_changed" } });
 		}
 	}
+	engine.onSharingChanged((id, shared) => changed(id, !shared));
 	registry.onEvent(({ sessionId, event }) => {
 		if (engine.sessions()[sessionId]?.shared && (event.type === "run_settled" || event.type === "reset"))
 			changed(sessionId);
 	});
 	const handlers: Handlers = {
-		"sessions.sharePreview": async ({ sessionId }) => ({
-			messages: sharedMessages((await registry.open(sessionId)).state),
-		}),
-		"sessions.setShared": async ({ sessionId, shared }) => {
+		"sessions.sharePreview": async ({ sessionId }, client) => {
+			const session = await registry.open(sessionId);
+			const branch = session.viewBranch;
+			if (!branch || branch !== String(engine.sessions()[sessionId]?.conversationId))
+				throw new RequestError("conflict", "The conversation is changing. Preview it again.");
+			previews.set(client, { sessionId, branch });
+			return { messages: sharedMessages(session.state), branch };
+		},
+		"sessions.setShared": async ({ sessionId, shared, branch }, client) => {
+			const preview = previews.get(client);
+			const expected = branch ?? (preview?.sessionId === sessionId ? preview.branch : undefined);
 			const record = engine.sessions()[sessionId];
 			if (typeof shared !== "boolean" || !record || record.parent || record.deleted || record.archived) throw denied();
 			await registry.update(sessionId, (stored) => {
 				if (stored.deleted || stored.parent || stored.archived) throw denied();
+				if (shared && expected !== String(stored.conversationId))
+					throw new RequestError("conflict", "Conversation changed. Preview it again before sharing.");
 				if (shared) stored.shared = true;
 				else delete stored.shared;
 			});
-			changed(sessionId, !shared);
+			previews.delete(client);
 			return {};
 		},
 		"collaboration.list": (_, client) => ({
@@ -102,6 +114,7 @@ export function collaboration(
 			requireAccess(userId, sessionId);
 			const session = await registry.open(sessionId);
 			const info = requireAccess(userId, sessionId);
+			if (session.viewBranch !== String(engine.sessions()[sessionId]?.conversationId)) throw denied();
 			return {
 				...info,
 				messages: sharedMessages(session.state),
@@ -119,6 +132,7 @@ export function collaboration(
 			requireAccess(userId, sessionId, true);
 			const session = await registry.open(sessionId);
 			requireAccess(userId, sessionId, true);
+			if (session.viewBranch !== String(engine.sessions()[sessionId]?.conversationId)) throw denied();
 			const k = key(userId, sessionId);
 			const thread: Thread = threads.get(k) ?? {
 				userId,
@@ -160,5 +174,5 @@ export function collaboration(
 			}
 		},
 	};
-	return { handlers, changed };
+	return handlers;
 }

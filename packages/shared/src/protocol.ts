@@ -3524,8 +3524,11 @@ export interface Methods {
 	"collaboration.read": { params: { sessionId: string }; result: SharedTranscript };
 	"collaboration.ask": { params: { sessionId: string; question: string }; result: { answers: SharedMessage[] } };
 	"collaboration.clear": { params: { sessionId: string }; result: Record<string, never> };
-	"sessions.sharePreview": { params: { sessionId: string }; result: { messages: SharedMessage[] } };
-	"sessions.setShared": { params: { sessionId: string; shared: boolean }; result: Record<string, never> };
+	"sessions.sharePreview": { params: { sessionId: string }; result: { messages: SharedMessage[]; branch?: string } };
+	"sessions.setShared": {
+		params: { sessionId: string; shared: boolean; branch?: string };
+		result: Record<string, never>;
+	};
 	"users.list": { params: Record<string, never>; result: { users: UserInfo[] } };
 	/** Creator, or anyone for themselves. */
 	"users.rename": { params: { userId: string; name: string }; result: Record<string, never> };

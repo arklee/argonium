@@ -49,7 +49,11 @@ it("isolates model and effort by person and provider, pins drafts and finishes a
 			chat = await create();
 		const faux = { provider: "faux", modelId: "faux-1" };
 		await registry.setModel(pinned.id, faux, "owner", true);
-		await registry.setModel(chat.id, b, "owner");
+		await registry.setModel(chat.id, b, "owner", false, "low");
+		expect((await create()).state.thinkingLevel).toBe("low");
+		await vi.waitFor(() => expect(draft.state.thinkingLevel).toBe("low"));
+		await registry.setModel(chat.id, b, "owner", true, "high");
+		expect((await create()).state.thinkingLevel).toBe("low");
 		await registry.setThinkingLevel(chat.id, "high", "owner");
 		await vi.waitFor(() => expect(draft.state.model?.provider).toBe(b.provider));
 		expect(other.state.model?.provider).toBe(a.provider);

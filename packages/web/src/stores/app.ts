@@ -492,14 +492,15 @@ export const useApp = create<AppState>((set, get) => ({
 			if (flushHandle) return;
 			flushHandle = { raf: requestAnimationFrame(flushPendingStates), timer: setTimeout(flushPendingStates, 100) };
 		};
-		disposers.push(() => {
+		const discardPendingStates = () => {
 			pendingStates.clear();
 			if (flushHandle) {
 				cancelAnimationFrame(flushHandle.raf);
 				clearTimeout(flushHandle.timer);
 				flushHandle = undefined;
 			}
-		});
+		};
+		disposers.push(discardPendingStates);
 
 		disposers.push(
 			useGlobalExtensionUi.subscribe((s, prev) => {
@@ -579,6 +580,9 @@ export const useApp = create<AppState>((set, get) => ({
 				const member = connection.status === "connected" && connection.capabilities.includes("collaboration.member");
 				if (member) {
 					navigationEpoch++;
+					discardPendingStates();
+					cache.listed([]);
+					useUsers.getState().clear();
 					listRefresh?.dispose();
 					listRefresh = undefined;
 					useSidePanel.getState().forgetViews();
@@ -587,6 +591,15 @@ export const useApp = create<AppState>((set, get) => ({
 					set({
 						connection,
 						memberView: true,
+						openingSession: false,
+						addProjectOpen: false,
+						sendingPrompt: undefined,
+						unloadedSessions: {},
+						syncingSessions: {},
+						unseenSessions: {},
+						modelScopes: {},
+						models: [],
+						onboarding: undefined,
 						environment: connection.environment,
 						gatewayUrl: config.url,
 						activeSessionId: undefined,

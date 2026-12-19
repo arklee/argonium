@@ -15,7 +15,7 @@ const sessions = Array.from({ length: 13 }, (_, i) => ({
 	messageCount: 1,
 	firstMessage: "hello",
 }));
-const connection = { status: "connected", capabilities: [], environment: { id: "test" } };
+const connection = { status: "connected", capabilities: [] as string[], environment: { id: "test" } };
 const connect = new Set<(state: typeof connection) => void>();
 const globalEvents = new Set<(event: GlobalEvent) => void>();
 const events = new Set<(event: SessionEventEnvelope) => void>();
@@ -154,4 +154,17 @@ it("a slower attach cannot replace the workspace the user selected last", async 
 	} finally {
 		stop();
 	}
+});
+
+it("drops developer snapshots and scheduled frames before reconnecting as a member", async () => {
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	for (const listener of events) listener({ sessionId: "0", seq: 1, event: { type: "run_started" } });
+	calls.mockClear();
+	for (const listener of connect) listener({ ...connection, capabilities: ["collaboration.member"] });
+	await vi.advanceTimersByTimeAsync(200);
+	expect(app().memberView).toBe(true);
+	expect(app().sessionStates).toEqual({});
+	expect(app().activeSessionId).toBeUndefined();
+	expect(calls.mock.calls.map(([name]) => name)).not.toContain("sessions.attach");
 });

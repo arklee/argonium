@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
+import { stripVTControlCharacters, TextDecoder } from "node:util";
 import type { ExecPolicy } from "./policy.ts";
 import { processIdentity, recoverGroup, signalGroup } from "./process-group.ts";
 import { loadTerminalSpawn, type TerminalSpawn } from "./pty.ts";
@@ -63,6 +63,8 @@ export interface JobInfo {
 	callId?: string;
 	tty?: boolean;
 	owner?: string;
+	/** Parent session branch at launch. A child process can have a different PTY owner. */
+	branch?: string | number;
 	displayCommand?: string;
 }
 
@@ -78,6 +80,8 @@ interface Job extends JobInfo {
 	dropped: number;
 	/** Where the model's reading stands, in bytes of the whole output. */
 	cursor: number;
+	/** One model reader across foreground streaming, job_output and the end notice. */
+	decoder: TextDecoder;
 	waiters: Set<() => void>;
 	/** A reader that takes output as it comes; the reading mark moves with it. */
 	follower?: (text: string) => void;
@@ -95,6 +99,7 @@ interface Persisted {
 	external?: boolean;
 	id: string;
 	sessionId: string;
+	branch?: string | number;
 	pid: number;
 	command: string;
 	startedAt: number;
@@ -147,6 +152,7 @@ export class JobManager {
 		callId?: string;
 		tty?: boolean;
 		owner?: string;
+		branch?: string | number;
 		displayCommand?: string;
 	}): JobInfo {
 		const running = this.list(options.sessionId).filter((job) => !job.end).length;
@@ -163,6 +169,7 @@ export class JobManager {
 			command: options.command,
 			tty: options.tty === true,
 			owner: options.owner,
+			branch: options.branch,
 			displayCommand: options.displayCommand,
 			cwd: options.cwd,
 			startedAt: Date.now(),
@@ -175,6 +182,7 @@ export class JobManager {
 			ring: Buffer.alloc(0),
 			dropped: 0,
 			cursor: 0,
+			decoder: new TextDecoder("utf-8", { ignoreBOM: true }),
 			waiters: new Set(),
 		};
 		writeFileSync(job.logPath, "");
@@ -273,7 +281,8 @@ export class JobManager {
 		}
 		if (job.follower) {
 			job.cursor = job.bytes;
-			job.follower(modelOutput(job, chunk.toString("utf8")));
+			const text = job.decoder.decode(chunk, { stream: true });
+			if (text) job.follower(modelOutput(job, text));
 		}
 		this.wake(job);
 	}
@@ -281,6 +290,10 @@ export class JobManager {
 	private finish(job: Job, end: JobEnd) {
 		if (job.end) return;
 		job.end = end;
+		if (job.follower) {
+			const tail = job.decoder.decode();
+			if (tail) job.follower(modelOutput(job, tail));
+		}
 		job.endedAt = Date.now();
 		clearTimeout(job.reveal);
 		job.pid = undefined;
@@ -339,8 +352,9 @@ export class JobManager {
 		const job = this.jobs.get(id);
 		if (!job) return undefined;
 		const from = Math.max(job.cursor, job.dropped);
-		const text = job.ring.subarray(from - job.dropped).toString("utf8");
 		const skippedBytes = from - job.cursor;
+		if (skippedBytes) job.decoder.decode(); // Never join a partial character across missing output.
+		const text = job.decoder.decode(job.ring.subarray(from - job.dropped), { stream: !job.end });
 		job.cursor = job.bytes;
 		return { text: modelOutput(job, text), skippedBytes };
 	}
@@ -474,6 +488,7 @@ export class JobManager {
 				id: job.id,
 				sessionId: job.sessionId,
 				pid: job.pid,
+				branch: job.branch,
 				identity: job.identity,
 				command: job.command,
 				startedAt: job.startedAt,
@@ -496,6 +511,7 @@ const infoOf = (job: Job): JobInfo => ({
 	id: job.id,
 	tty: job.tty,
 	owner: job.owner,
+	branch: job.branch,
 	displayCommand: job.displayCommand,
 	sessionId: job.sessionId,
 	command: job.command,

@@ -74,6 +74,14 @@ export class SessionMirror {
 					return;
 				}
 				if (state.status !== "connected") return;
+				if (state.capabilities.includes("collaboration.member")) {
+					// A role change can reconnect to the same instance. Never replay developer sessions as a member.
+					this.opening.clear();
+					this.detaching.clear();
+					for (const id of this.tracked.keys()) this.forget(id);
+					this.wasConnected = false;
+					return;
+				}
 				if (this.wasConnected) {
 					const restarted =
 						this.instanceId !== undefined && state.instanceId !== undefined && this.instanceId !== state.instanceId;

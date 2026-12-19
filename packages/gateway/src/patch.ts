@@ -39,12 +39,20 @@ export function patchOperation(args: unknown, cwd: string) {
 export function planPatch(args: unknown, cwd: string) {
 	let remaining = 4 * 1024 * 1024;
 	const targets = new Set<string>();
+	const directories = new Set<string>();
 	return parsePatch(args).map((hunk) => {
 		const path = resolve(cwd, hunk.path);
 		const dest = hunk.type === "update" && hunk.movePath ? resolve(cwd, hunk.movePath) : undefined;
 		for (const name of dest ? [path, dest] : [path]) {
-			const key = canonical(name);
+			const resolved = canonical(name);
+			const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
 			if (targets.has(key)) throw new Error(`Use one file header per path: ${name}`);
+			// A missing path can't be both a new file and a parent directory, in either hunk order.
+			if (directories.has(key)) throw new Error(`Patch needs a directory here: ${name}`);
+			for (let parent = dirname(key); !directories.has(parent); parent = dirname(parent)) {
+				if (targets.has(parent)) throw new Error(`Patch needs a directory here: ${parent}`);
+				directories.add(parent);
+			}
 			targets.add(key);
 		}
 		const stat = lstatSync(path, { throwIfNoEntry: false });

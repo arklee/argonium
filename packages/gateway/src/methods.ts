@@ -166,7 +166,7 @@ export function createHandler(options: {
 	});
 	const sharing = collaboration(engine, registry, devices.users, options.connections);
 	const handlers: Handlers = {
-		...sharing.handlers,
+		...sharing,
 		...audioHandlers(engine.services),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {
@@ -325,16 +325,9 @@ export function createHandler(options: {
 			return empty;
 		},
 		"sessions.setArchived": async ({ sessionPath, archived }) => {
-			const id = sessionIdOfPath(sessionPath);
-			let removed = false;
-			await registry.update(id, (record) => {
+			await registry.update(sessionIdOfPath(sessionPath), (record) => {
 				record.archived = archived;
-				if (archived && record.shared) {
-					delete record.shared;
-					removed = true;
-				}
 			});
-			if (removed) sharing.changed(id, true);
 			return empty;
 		},
 		"sessions.setPinned": async ({ sessionPath, pinned }) => {
@@ -345,10 +338,7 @@ export function createHandler(options: {
 			return empty;
 		},
 		"sessions.delete": async ({ sessionPath }) => {
-			const id = sessionIdOfPath(sessionPath);
-			const shared = engine.sessions()[id]?.shared;
-			await registry.remove(id);
-			if (shared) sharing.changed(id, true);
+			await registry.remove(sessionIdOfPath(sessionPath));
 			return empty;
 		},
 		// The client runs /compact, /name and /new itself; there are no other commands until extensions exist.
@@ -505,7 +495,7 @@ export function createHandler(options: {
 				argon = { ...argon, permissions: { ...engine.settings.argon.permissions, defaultMode: defaultPermissionMode } };
 			}
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
-			engine.recheckExternalApprovals();
+			await engine.recheckApprovals();
 			// A new default permission mode shows in every session that follows it.
 			await registry.refreshAll();
 			if (pi && ("defaultModel" in pi || "defaultThinkingLevel" in pi)) await registry.syncDrafts();
