@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { Button } from "@/components/ui/button";
+import { hasShortcutOverlay } from "@/lib/shortcuts";
 import type { MainPaneProps, SlotEntry } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
@@ -79,8 +80,7 @@ function MainPane({
 					event.target.closest("input,textarea,select,aside,[role=dialog],[role=alertdialog],[role=menu]"))
 			)
 				return;
-			if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-slot="select-content"]'))
-				return;
+			if (hasShortcutOverlay()) return;
 			event.preventDefault();
 			back();
 		};

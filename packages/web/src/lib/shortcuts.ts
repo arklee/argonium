@@ -21,6 +21,10 @@ export const shortcutLabels = {
 	attach: mac ? "⌘U" : "Ctrl+U",
 };
 
+export function hasShortcutOverlay() {
+	return !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-slot="select-content"]');
+}
+
 export function useGlobalShortcuts() {
 	const [helpOpen, setHelpOpen] = useState(false);
 	useEffect(() => {
@@ -28,9 +32,7 @@ export function useGlobalShortcuts() {
 			if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
 			const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 			const state = useApp.getState();
-			const modal = document.querySelector(
-				'[role="dialog"], [role="alertdialog"], [role="menu"], [data-slot="select-content"]',
-			);
+			const modal = hasShortcutOverlay();
 			if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "p" && state.activeSessionId) {
 				// Within a session this chord belongs to Quick Open even if unavailable or already open.
 				event.preventDefault();

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useVoiceMeter, VoiceMeter } from "@/components/VoiceMeter";
 import { captureComposer } from "@/lib/composer-insert";
 import { dictationHint, startDictation } from "@/lib/dictation";
+import { hasShortcutOverlay } from "@/lib/shortcuts";
 import { getClient, useApp } from "@/stores/app";
 import { openSettings } from "@/stores/settings";
 
@@ -81,7 +82,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 	useEffect(() => {
 		if (!capturing) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
+			if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !hasShortcutOverlay()) {
 				e.preventDefault();
 				active.current?.abort();
 			}
