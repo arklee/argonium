@@ -378,17 +378,20 @@ export function Composer({ session }: { session: SessionState }) {
 						if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
 					}}
 					onDrop={(e) => {
+						setDragging(false);
 						const dragged = readDraggedPath(e.dataTransfer);
 						if (dragged) {
 							e.preventDefault();
-							setDragging(false);
 							editorRef.current?.focus();
 							void attachments.addBackendPath(dragged);
 							return;
 						}
-						if (e.dataTransfer.files.length === 0) return;
+						if (!e.dataTransfer.files.length && !e.dataTransfer.types.includes("Files")) return;
 						e.preventDefault();
-						setDragging(false);
+						if (!e.dataTransfer.files.length) {
+							toast.error(t("attachments.dropFailed"));
+							return;
+						}
 						void attachments.addFiles([...e.dataTransfer.files]);
 					}}
 				>

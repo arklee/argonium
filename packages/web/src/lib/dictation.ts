@@ -4,6 +4,15 @@
  */
 
 import type { AgentClient } from "@argonium/shared";
+import { toBase64 } from "./base64";
+import { checkMicrophoneSupport, microphoneHint, openMicrophone, requestMicrophone } from "./microphone";
+
+export function dictationHint(error: unknown) {
+	// Older Gateways returned the generic service error on this path.
+	if (error instanceof Error && /^(?:Transcription )?service returned HTTP 404\./i.test(error.message))
+		return "dictation.endpointMissing";
+	return microphoneHint(error);
+}
 
 const SAMPLE_RATE = 24_000;
 /** Audio is sent in chunks of about this many milliseconds. */
@@ -33,12 +42,6 @@ class ArgonPcmCapture extends AudioWorkletProcessor {
 registerProcessor("argon-pcm-capture", ArgonPcmCapture);
 `;
 
-export function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
-}
-
 export interface Dictation {
 	/** Stop recording and wait for the transcript. */
 	finish(): Promise<string>;
@@ -61,10 +64,12 @@ export async function startDictation(
 ): Promise<Dictation> {
 	const { signal } = options;
 	signal?.throwIfAborted();
-	if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined")
-		throw new Error(
-			"Microphone unavailable. Open Argonium on localhost or HTTPS in a browser with audio capture support.",
-		);
+	checkMicrophoneSupport();
+	const consent = requestMicrophone();
+	if (consent) {
+		await consent;
+		signal?.throwIfAborted();
+	}
 	// Ask the backend for a stream while the microphone opens: connecting to the provider takes about a second, and
 	// people start talking as soon as they click. Audio recorded meanwhile is buffered and sent once the stream exists.
 	const connection = client.connection;
@@ -184,16 +189,21 @@ export async function startDictation(
 	);
 
 	try {
-		const permission = navigator.mediaDevices.getUserMedia({
-			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-		});
-		// A gateway error must not wait for a permission dialog. Discard a late grant.
-		const mic = permission.then((media) => {
-			if (cancelled) {
-				for (const track of media.getTracks()) track.stop();
-			} else stream = media;
-			return media;
-		});
+		const mic = openMicrophone(
+			{
+				channelCount: 1,
+				echoCancellation: true,
+				noiseSuppression: true,
+				autoGainControl: true,
+			},
+			(media) => {
+				if (cancelled) {
+					for (const track of media.getTracks()) track.stop();
+				} else stream = media;
+				return media;
+			},
+			signal,
+		);
 		const media = await Promise.race([mic, opening.then(() => mic)]);
 		signal?.throwIfAborted();
 		if (hasFailed) throw failed;

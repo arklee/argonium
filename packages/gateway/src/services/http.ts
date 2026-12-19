@@ -1,5 +1,11 @@
 import { RequestError } from "../server.ts";
 
+export class ServiceHttpError extends RequestError {
+	constructor(readonly status: number) {
+		super("bad_request", `Service returned HTTP ${status}. Check the selected endpoint, key and quota.`);
+	}
+}
+
 export function deadline(ms: number, signal?: AbortSignal) {
 	const timeout = AbortSignal.timeout(ms);
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -24,10 +30,7 @@ export async function requestJson(
 		});
 		if (!res.ok || !res.body) {
 			await res.body?.cancel();
-			throw new RequestError(
-				"bad_request",
-				`Service returned HTTP ${res.status}. Check the selected endpoint, key and quota.`,
-			);
+			throw new ServiceHttpError(res.status);
 		}
 		const reader = res.body.getReader();
 		const chunks: Uint8Array[] = [];

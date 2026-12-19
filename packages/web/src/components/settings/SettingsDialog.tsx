@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { ModelCombobox } from "@/components/ModelCombobox";
 import { resetAppearanceOnboarding } from "@/components/Onboarding";
 import { AgentEnvironmentRows } from "@/components/settings/AgentEnvironmentRows";
@@ -641,6 +642,7 @@ function LinuxWindowGroup() {
 	const { t } = useTranslation();
 	const state = useDesktopWindow();
 	const bridge = desktopWindowBridge();
+	const [saving, setSaving] = useState(false);
 	if (!bridge || !state) return null;
 	const keep = state.keepInBackgroundExplicit ? (state.keepInBackground ? "on" : "off") : "auto";
 	return (
@@ -649,32 +651,44 @@ function LinuxWindowGroup() {
 				<Switch
 					aria-label={t("settings.general.systemTitleBar")}
 					checked={state.systemTitleBar}
-					onCheckedChange={(checked) => void bridge.setPreferences({ systemTitleBar: checked })}
+					disabled={saving}
+					onCheckedChange={async (checked) => {
+						setSaving(true);
+						try {
+							await bridge.setPreferences({ systemTitleBar: checked });
+						} catch (error) {
+							toast.error(String(error));
+						} finally {
+							setSaving(false);
+						}
+					}}
 				/>
 			</Row>
-			<Row
-				label={t("settings.general.keepInBackground")}
-				description={
-					state.keepInBackground && !state.trayAvailable
-						? t("settings.general.keepInBackgroundNoTray")
-						: state.trayAvailable
-							? t("settings.general.keepInBackgroundTray")
-							: undefined
-				}
-			>
-				<Choice<"auto" | "on" | "off">
-					ariaLabel={t("settings.general.keepInBackground")}
-					value={keep}
-					options={[
-						{ value: "auto", label: t("settings.general.keepInBackgroundFollow") },
-						{ value: "on", label: t("settings.general.keepInBackgroundOn") },
-						{ value: "off", label: t("settings.general.keepInBackgroundOff") },
-					]}
-					onChange={(value) =>
-						void bridge.setPreferences({ keepInBackground: value === "auto" ? null : value === "on" })
+			{state.keepInBackground !== undefined && (
+				<Row
+					label={t("settings.general.keepInBackground")}
+					description={
+						state.keepInBackground && !state.trayAvailable
+							? t("settings.general.keepInBackgroundNoTray")
+							: state.trayAvailable
+								? t("settings.general.keepInBackgroundTray")
+								: undefined
 					}
-				/>
-			</Row>
+				>
+					<Choice<"auto" | "on" | "off">
+						ariaLabel={t("settings.general.keepInBackground")}
+						value={keep}
+						options={[
+							{ value: "auto", label: t("settings.general.keepInBackgroundFollow") },
+							{ value: "on", label: t("settings.general.keepInBackgroundOn") },
+							{ value: "off", label: t("settings.general.keepInBackgroundOff") },
+						]}
+						onChange={(value) =>
+							void bridge.setPreferences({ keepInBackground: value === "auto" ? null : value === "on" })
+						}
+					/>
+				</Row>
+			)}
 		</Group>
 	);
 }

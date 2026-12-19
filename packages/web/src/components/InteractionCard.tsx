@@ -1,9 +1,10 @@
 import type { AssistantBlock, Interaction, InteractionResponse } from "@argonium/shared";
-import { ChevronDown, ExternalLink, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ChevronDown, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DiffStat } from "@/components/DiffView";
 import { lazyFeature } from "@/components/lazyFeature";
+import { SignInLink } from "@/components/SignInLink";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -225,12 +226,7 @@ export function InteractionCard({
 					<Button variant="outline" size="sm" disabled={!text.trim()} onClick={() => onRespond({ value: text.trim() })}>
 						{t("approval.submitUrl")}
 					</Button>
-					<Button size="sm" asChild>
-						<a href={interaction.url} target="_blank" rel="noopener noreferrer">
-							<ExternalLink />
-							{t("common.openSignIn")}
-						</a>
-					</Button>
+					<SignInLink url={interaction.url} />
 				</>,
 			);
 		case "input":

@@ -41,8 +41,9 @@ import { Input } from "@/components/ui/input";
 import { type FileNavigation, useFileNavigation } from "@/gui/adapters/file-navigation";
 import { gitHistory, openTerminal } from "@/gui/adapters/panel-commands";
 import { moveWorkspacePath, removeWorkspacePath } from "@/gui/adapters/workspaces";
+import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
-import { hasDraggedPath, readDraggedPath, setDraggedPath } from "@/lib/file-drag";
+import { claimTreeRowDrop, hasDraggedPath, readDraggedPath, setDraggedPath } from "@/lib/file-drag";
 import { scheduleFileTree } from "@/lib/file-tree-refresh";
 import { basename } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -274,10 +275,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	};
 
 	const copyText = (text: string) => {
-		navigator.clipboard.writeText(text).then(
-			() => toast(t("files.pathCopied")),
-			() => toast.error(t("chat.copyFailed")),
-		);
+		void copyClipboardText(text, () => toast(t("files.pathCopied")));
 	};
 
 	/** `name` in `dir`, or "name copy.ext", "name copy 2.ext"… when the loaded listing already has it. */
@@ -339,6 +337,10 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	const handleDownload = async (path: string) => {
 		try {
 			const res = await getClient().request("fs.downloadFile", { path });
+			if (window.argonDesktop?.saveFile) {
+				if (await window.argonDesktop.saveFile(res.name, res.data)) toast(t("files.downloaded"));
+				return;
+			}
 			const bytes = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
 			const blob = new Blob([bytes], { type: res.mimeType });
 			const url = URL.createObjectURL(blob);
@@ -348,7 +350,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 			a.click();
 			// Revoking right away can cancel the download in some browsers.
 			setTimeout(() => URL.revokeObjectURL(url), 60_000);
-			toast(t("files.downloaded"));
+			toast(t("files.downloadStarted"));
 		} catch (error) {
 			toast.error(error instanceof Error ? error.message : String(error));
 		}
@@ -688,23 +690,16 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 										focused={row.entry.path === focusedPath}
 										dropTarget={dropTargetDir === row.entry.path}
 										onDragOverDir={(e) => {
-											if (!row.entry.isDir) return;
-											if (!hasDraggedPath(e.dataTransfer)) return;
-											e.preventDefault();
-											e.stopPropagation();
-											e.dataTransfer.dropEffect = "move";
-											setDropTargetDir(row.entry.path);
+											setDropTargetDir(claimTreeRowDrop(e, row.entry.isDir) ? row.entry.path : undefined);
 										}}
 										onDragLeaveDir={() => {
 											if (dropTargetDir === row.entry.path) setDropTargetDir(undefined);
 										}}
 										onDropDir={(e) => {
-											if (!row.entry.isDir) return;
-											const dragged = readDraggedPath(e.dataTransfer);
 											setDropTargetDir(undefined);
+											if (!claimTreeRowDrop(e, row.entry.isDir)) return;
+											const dragged = readDraggedPath(e.dataTransfer);
 											if (!dragged || dragged.path === row.entry.path || under(row.entry.path, dragged.path)) return;
-											e.preventDefault();
-											e.stopPropagation();
 											if (selectedPaths.size > 1 && selectedPaths.has(dragged.path)) {
 												const targets = actionTargets();
 												void (async () => {
@@ -936,7 +931,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 							placeholder={t("files.namePlaceholder")}
 							aria-invalid={!!nameError}
 							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+								if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
 									e.preventDefault();
 									void submitModal();
 								}

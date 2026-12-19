@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod downloads;
 mod gateway;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use gateway::{err, Gateway};
 use serde_json::{json, Value};
@@ -22,6 +25,7 @@ use tauri_plugin_opener::OpenerExt;
 struct Host {
     gateway: Mutex<Gateway>,
     closing: AtomicBool,
+    hiding: AtomicBool,
     local: AtomicBool,
     keep_during_transition: AtomicBool,
     settings: PathBuf,
@@ -36,6 +40,10 @@ async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Resu
         host.local.store(false, Ordering::Release);
         let local = gateway.url();
         let mut result = json!({"local":local,"smoke":host.smoke,"chrome":window_chrome()});
+        #[cfg(target_os = "linux")]
+        {
+            result["systemTitleBar"] = json!(gateway.settings.system_title_bar);
+        }
         if let Some(fragment) = gateway.fragment.take() {
             result["fragment"] = json!(fragment);
         } else if gateway.runtime.is_some()
@@ -99,6 +107,11 @@ async fn files(
     Ok(None)
 }
 
+fn notification_clicked(response: &notify_rust::NotificationResponse) -> bool {
+    use notify_rust::NotificationResponse::{Action, Default};
+    matches!(response, Default | Action(_))
+}
+
 #[tauri::command]
 async fn notify(
     window: WebviewWindow,
@@ -112,9 +125,12 @@ async fn notify(
         .appname("Argonium")
         .summary(&title)
         .body(body.as_deref().unwrap_or(""));
+    // The Windows installer registers this identifier for the Start menu shortcut.
+    #[cfg(all(windows, not(debug_assertions)))]
+    notice.app_id(&window.app_handle().config().identifier);
     #[cfg(target_os = "linux")]
     if silent {
-        notice.hint(notify_rust::Hint::SoundName(String::new()));
+        notice.hint(notify_rust::Hint::SuppressSound(true));
     }
     #[cfg(not(target_os = "linux"))]
     if !silent {
@@ -123,13 +139,15 @@ async fn notify(
     notice.action("default", "Open");
     let handle = notice.show().map_err(err)?;
     std::thread::spawn(move || {
-        handle.wait_for_action(|action| {
-            let clicked = action != "__closed";
-            let detail = json!({"id":id,"clicked":clicked});
-            let _ = window.eval(format!(
-                "window.dispatchEvent(new CustomEvent('argon-notification',{{detail:{detail}}}))"
-            ));
-        })
+        // The legacy string callback conflates Windows body clicks and dismissals.
+        let mut clicked = false;
+        let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+            clicked = notification_clicked(response);
+        });
+        let detail = json!({"id":id,"clicked":clicked});
+        let _ = window.eval(format!(
+            "window.dispatchEvent(new CustomEvent('argon-notification',{{detail:{detail}}}))"
+        ));
     });
     Ok(())
 }
@@ -145,6 +163,9 @@ fn smoke_result(app: AppHandle, result: Value) {
             && result["rendered"] == true
             && result["nativeBackdrop"] == false
             && result["crypto"] == true
+            && result["chrome"] == json!(window_chrome())
+            && result["controls"] == true
+            && result["saveDialog"] == true
             && (!(expected_local || env::var_os("ARGONIUM_OPEN_FRAGMENT").is_some())
                 || result["connected"] == true);
         app.exit(if ok { 0 } else { 1 });
@@ -156,18 +177,25 @@ fn focus_main(app: AppHandle) {
     focus(&app);
 }
 
-// Use the same layout hints as the Web header. Keep the system frame on Linux.
+// Use the same layout hints as the Web header.
 fn window_chrome() -> Option<&'static str> {
     match env::consts::OS {
         "macos" => Some("darwin"),
         "windows" => Some("win32"),
+        "linux" => Some("linux"),
         _ => None,
     }
 }
 
 #[tauri::command]
-fn show_window_menu(window: WebviewWindow) -> Result<(), String> {
+fn show_window_menu(window: WebviewWindow, anchor: Option<(f64, f64)>) -> Result<(), String> {
     let menu = window.menu().ok_or("No window menu")?;
+    // A Wayland popup needs a parent surface and window-relative coordinates.
+    if let Some((x, y)) = anchor {
+        return window
+            .popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))
+            .map_err(err);
+    }
     window.popup_menu(&menu).map_err(err)
 }
 
@@ -211,6 +239,9 @@ fn menu(app: &AppHandle, settings: gateway::Settings) -> tauri::Result<Menu<taur
     }
     sub.append(&item("remote", "Connect to Another Gateway…")?)?;
     sub.append(&item("update", "Check for Updates…")?)?;
+    // The default Linux menu omits File → Quit. Keep an explicit exit when close hides.
+    #[cfg(target_os = "linux")]
+    sub.append(&item("quit", "Quit Argonium")?)?;
     menu.insert(&sub, 1)?;
     Ok(menu)
 }
@@ -287,6 +318,9 @@ fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
     drop(g);
     app.set_menu(menu(app, settings).map_err(err)?)
         .map_err(err)?;
+    // Replacing the application menu also installs a new visible menu bar.
+    #[cfg(any(windows, target_os = "linux"))]
+    app.hide_menu().map_err(err)?;
     result.and(saved)
 }
 
@@ -325,6 +359,7 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
     }
     app.manage(Host {
         closing: AtomicBool::new(false),
+        hiding: AtomicBool::new(false),
         local: AtomicBool::new(false),
         keep_during_transition: AtomicBool::new(false),
         gateway: Mutex::new(Gateway {
@@ -350,7 +385,9 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .on_navigation(trusted)
         .on_new_window(move |url, _| {
             if matches!(url.scheme(), "https" | "http") && !trusted(&url) {
-                let _ = handle.opener().open_url(url.as_str(), None::<String>);
+                if let Err(error) = handle.opener().open_url(url.as_str(), None::<String>) {
+                    handle.dialog().message(error.to_string()).show(|_| {});
+                }
             }
             tauri::webview::NewWindowResponse::Deny
         });
@@ -362,9 +399,18 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .traffic_light_position(tauri::LogicalPosition::new(12., 26.));
     #[cfg(windows)]
     let builder = builder.decorations(false);
+    #[cfg(target_os = "linux")]
+    let builder = {
+        app.manage(linux::Microphone::default());
+        builder.on_permission_request(linux::permission)
+    };
     let _window = builder.build()?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     _window.hide_menu()?;
+    #[cfg(target_os = "linux")]
+    // Let GTK create the native header before hiding it. Building an undecorated
+    // window on Wayland would leave an empty title widget when switching back.
+    _window.set_decorations(settings.system_title_bar)?;
     let handle = app.handle().clone();
     if smoke {
         std::thread::spawn(move || {
@@ -383,6 +429,8 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
 fn on_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref().to_owned();
     match action.as_str() {
+        #[cfg(target_os = "linux")]
+        "quit" => app.exit(0),
         "local" | "remote" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval(format!(
@@ -408,6 +456,41 @@ fn on_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
+// Never wait on the UI thread. A queued eval alone need not run once a
+// hidden WebView is suspended. Silence capture before hiding and require
+// confirmation of cleanup, restoring the window on failure.
+fn dispatch_hide_event(view: &WebviewWindow, event: &str) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    view.eval_with_callback(
+        format!("window.dispatchEvent(new Event('{event}'))"),
+        move |result| {
+            let _ = tx.send(result);
+        },
+    )
+    .map_err(err)?;
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(result) if result == "true" => Ok(()),
+        _ => Err("Could not confirm audio cleanup. Please stop recording and try again.".into()),
+    }
+}
+
+fn hide_resident(view: WebviewWindow) {
+    if view.state::<Host>().hiding.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = dispatch_hide_event(&view, "argon-window-prepare-hide")
+            .and_then(|()| view.hide().map_err(err))
+            .and_then(|()| dispatch_hide_event(&view, "argon-window-hide"));
+        if let Err(message) = result {
+            focus(view.app_handle());
+            let _ = view.eval("window.dispatchEvent(new Event('argon-window-hide-cancelled'))");
+            view.dialog().message(message).show(|_| {});
+        }
+        view.state::<Host>().hiding.store(false, Ordering::Release);
+    });
+}
+
 fn main() {
     let smoke = env::args().any(|arg| arg == "--smoke");
     let mut builder = tauri::Builder::default();
@@ -421,9 +504,16 @@ fn main() {
             bootstrap,
             theme,
             files,
+            downloads::save_file,
             notify,
             focus_main,
             show_window_menu,
+            #[cfg(target_os = "linux")]
+            linux::set_system_title_bar,
+            #[cfg(target_os = "linux")]
+            linux::request_microphone,
+            #[cfg(target_os = "linux")]
+            linux::notifications_supported,
             smoke_result
         ])
         .setup(move |app| setup(app, smoke))
@@ -437,7 +527,9 @@ fn main() {
                 );
                 if keep {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if let Some(view) = window.get_webview_window("main") {
+                        hide_resident(view);
+                    }
                 }
             }
         })
@@ -458,6 +550,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activates_notifications_only_on_clicks() {
+        use notify_rust::{CloseReason, NotificationResponse::*};
+        assert!(notification_clicked(&Default));
+        assert!(notification_clicked(&Action("default".into())));
+        assert!(!notification_clicked(&Closed(CloseReason::Dismissed)));
+        assert!(!notification_clicked(&Closed(CloseReason::Expired)));
+    }
+
     #[test]
     fn navigation_stays_inside_the_embedded_app() {
         for url in ["tauri://localhost/index.html", "http://tauri.localhost/"] {

@@ -25,7 +25,7 @@ export function useGlobalShortcuts() {
 	const [helpOpen, setHelpOpen] = useState(false);
 	useEffect(() => {
 		function onKey(event: KeyboardEvent) {
-			if (event.defaultPrevented || event.isComposing) return;
+			if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
 			const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 			const state = useApp.getState();
 			const modal = document.querySelector(

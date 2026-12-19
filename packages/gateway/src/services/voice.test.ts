@@ -83,3 +83,30 @@ it("releases a cancelled handshake immediately and ignores its late failure", as
 	expect(rpc["audio.append"]!({ ...stream, data: "AAA=" }, client)).toEqual({});
 	await rpc["audio.cancel"]!(stream, client);
 });
+
+it("reports a missing transcription endpoint without exposing provider errors or retrying elsewhere", async () => {
+	const services = {
+		target: async () => ({ provider: { type: "openai" }, url: "https://example.test/v1", headers: {} }),
+	} as unknown as AiServices;
+	const rpc = audioHandlers(services);
+	const client = { onClose: vi.fn() } as unknown as ClientConnection;
+	const fetch = vi.fn(async () => new Response("private provider response", { status: 404 }));
+	vi.stubGlobal("fetch", fetch);
+	try {
+		const stream = await rpc["audio.start"]!({}, client);
+		await rpc["audio.append"]!({ ...stream, data: Buffer.alloc(4800).toString("base64") }, client);
+		await expect(rpc["audio.finish"]!(stream, client)).rejects.toMatchObject({
+			code: "not_found",
+			message: expect.stringMatching(
+				/^Transcription service returned HTTP 404\..*\/audio\/transcriptions.*model.*source\.$/,
+			),
+		});
+		expect(fetch).toHaveBeenCalledWith(
+			"https://example.test/v1/audio/transcriptions",
+			expect.objectContaining({ method: "POST" }),
+		);
+		expect(fetch).toHaveBeenCalledOnce();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

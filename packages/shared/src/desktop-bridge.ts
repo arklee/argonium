@@ -347,17 +347,18 @@ export interface DesktopWindowState {
 	/** Native frame and title bar; when false the window is frameless and the renderer draws the window buttons. */
 	systemTitleBar: boolean;
 	/** Effective setting: closing the window hides it instead of quitting. */
-	keepInBackground: boolean;
+	keepInBackground?: boolean;
 	/** True when the user set keepInBackground explicitly; false when it follows tray detection. */
-	keepInBackgroundExplicit: boolean;
+	keepInBackgroundExplicit?: boolean;
 	/** A StatusNotifierItem host was detected at startup, so a tray icon is shown. */
-	trayAvailable: boolean;
+	trayAvailable?: boolean;
 	maximized: boolean;
 }
 
 export interface DesktopWindowBridge {
 	get(): Promise<DesktopWindowState>;
-	/** `keepInBackground: null` goes back to following tray detection. Changing systemTitleBar recreates the window. */
+	showMenu?(): void;
+	/** `keepInBackground: null` goes back to following tray detection. */
 	setPreferences(patch: { systemTitleBar?: boolean; keepInBackground?: boolean | null }): Promise<DesktopWindowState>;
 	minimize(): void;
 	toggleMaximize(): void;
@@ -461,6 +462,12 @@ export interface ArgonDesktopBridge {
 	updates?: DesktopUpdatesBridge;
 	/** Linux only. */
 	window?: DesktopWindowBridge;
+	/** Native consent before opening a microphone stream on WebKitGTK. */
+	requestMicrophone?(): Promise<void>;
+	/** Open a web link in the system browser. */
+	openExternal?(url: string): Promise<void>;
+	/** Prompt for a local destination. Resolves false on cancellation, true after writing. */
+	saveFile?(filename: string, data: string): Promise<boolean>;
 	/** Window buttons for shells that draw their own Windows title bar. */
 	caption?: Pick<DesktopWindowBridge, "minimize" | "toggleMaximize" | "close"> & {
 		isMaximized(): Promise<boolean>;

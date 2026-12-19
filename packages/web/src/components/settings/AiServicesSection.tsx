@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { VoiceSettings } from "@/components/VoicePreferences";
-import { type Dictation, startDictation } from "@/lib/dictation";
+import { type Dictation, dictationHint, startDictation } from "@/lib/dictation";
+import { stopOnWindowHide } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
@@ -465,25 +466,36 @@ function VoiceTest() {
 	async function click() {
 		wait(true);
 		result("");
-		const fail = (e: unknown) => {
-			control.current?.abort();
+		const c = control.current ?? new AbortController();
+		control.current = c;
+		const reset = () => {
+			if (control.current !== c) return;
+			control.current = undefined;
+			c.abort();
 			set(undefined);
 			wait(false);
-			result(message(e));
+		};
+		const fail = (e: unknown) => {
+			if (c.signal.aborted) return;
+			reset();
+			const hint = dictationHint(e);
+			result(hint ? t(hint) : message(e));
 		};
 		try {
 			if (rec) {
-				result((await rec.finish()) || t("dictation.empty"));
-				set(undefined);
+				const text = await rec.finish();
+				if (!c.signal.aborted) result(text || t("dictation.empty"));
+				reset();
 			} else {
-				const c = new AbortController();
-				control.current = c;
-				set(await startDictation(getClient(), { signal: c.signal, onError: fail }));
+				stopOnWindowHide(c.signal, reset);
+				const started = await startDictation(getClient(), { signal: c.signal, onError: fail });
+				if (!c.signal.aborted) {
+					set(started);
+					wait(false);
+				}
 			}
 		} catch (e) {
 			fail(e);
-		} finally {
-			wait(false);
 		}
 	}
 	return (

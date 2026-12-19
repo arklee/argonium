@@ -36,15 +36,15 @@ function isInsideContextMenu(target: EventTarget | null): boolean {
 
 function useImageActions(src: string, filename: string | undefined) {
 	const { t } = useTranslation();
-	const copy = useCallback(() => {
-		void copyImageToClipboard(src).then(
-			() => toast(t("images.copied")),
-			() => toast.error(t("images.copyFailed")),
-		);
-	}, [src, t]);
 	const save = useCallback(() => {
 		void saveImage(src, filename).catch(() => toast.error(t("images.saveFailed")));
 	}, [src, filename, t]);
+	const copy = useCallback(() => {
+		void copyImageToClipboard(src).then(
+			() => toast(t("images.copied")),
+			() => toast.error(t("images.copyFailed"), { action: { label: t("images.save"), onClick: save } }),
+		);
+	}, [src, save, t]);
 	return { copy, save };
 }
 

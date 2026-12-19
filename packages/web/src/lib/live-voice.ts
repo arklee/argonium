@@ -1,13 +1,15 @@
 import type { AgentClient, MethodResult, SessionEvent } from "@argonium/shared";
-import { toBase64 } from "./dictation";
+import { toBase64 } from "./base64";
 import { LIVE_BUFFER } from "./live-buffer";
 import { preferGateway, rememberRoute, tryDirect, type VoiceRoute } from "./live-route";
+import { checkMicrophoneSupport, openMicrophone, requestMicrophone } from "./microphone";
 export type VoiceSource = MethodResult<"audio.liveSources">[number];
 type Task = (id: string, text: string) => void;
 type Reply = (id: string, text: string) => void;
 export type VoiceOptions = {
 	device?: string;
 	route?: VoiceRoute;
+	local?: boolean;
 	connected?: (route: "direct" | "gateway") => void;
 	capturing?: (track: MediaStreamTrack, mute: (value: boolean) => void) => void;
 	caption?: (speaker: "user" | "assistant", text: string, append: boolean) => void;
@@ -177,34 +179,43 @@ export async function startLive(
 		}),
 	);
 	window.addEventListener("pagehide", () => controller.abort(), { signal });
-	const timeout = setTimeout(() => die(new Error("Voice connection timed out")), 30000);
-	clean(() => clearTimeout(timeout));
-	if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext)
-		throw new DOMException("Microphone unavailable", "NotAllowedError");
+	checkMicrophoneSupport();
 	const route = options.route ?? "direct";
 	const fallback = source.transport === "webrtc" && route === "auto" && !!source.gatewayOpus;
-	const cached = fallback && preferGateway(client, source.id);
-	const pcm = source.transport !== "webrtc" || route === "gateway" || cached;
+	const cached = fallback && !options.local && preferGateway(client, source.id);
+	const canOffer =
+		typeof RTCPeerConnection === "function" &&
+		typeof AudioContext.prototype.createMediaStreamDestination === "function";
+	const pcm = source.transport !== "webrtc" || route === "gateway" || cached || (fallback && !canOffer);
+	if (!pcm && !canOffer) throw new Error("WebRTC unavailable. Choose automatic routing with a compatible Gateway.");
 	if (route === "gateway" && source.transport === "webrtc" && !source.gatewayOpus)
 		throw new Error("Update Gateway to use voice forwarding");
-	const context = new AudioContext(pcm || fallback ? { sampleRate: 24000 } : {});
+	const consent = requestMicrophone();
+	if (consent) {
+		await consent;
+		signal.throwIfAborted();
+	}
+	const timeout = setTimeout(() => die(new Error("Voice connection timed out")), 30000);
+	clean(() => clearTimeout(timeout));
+	// Only a call already routed through the Gateway needs a fixed-rate context.
+	const context = new AudioContext(pcm ? { sampleRate: 24000 } : {});
 	clean(() => void context.close());
 	const url = URL.createObjectURL(new Blob([LIVE_BUFFER], { type: "text/javascript" }));
-	const capture = navigator.mediaDevices
-		.getUserMedia({
-			audio: {
-				...(options.device ? { deviceId: { exact: options.device } } : {}),
-				channelCount: 1,
-				echoCancellation: true,
-				noiseSuppression: true,
-			},
-		})
-		.then((stream) => {
+	const capture = openMicrophone(
+		{
+			...(options.device ? { deviceId: { exact: options.device } } : {}),
+			channelCount: 1,
+			echoCancellation: true,
+			noiseSuppression: true,
+		},
+		(stream) => {
 			clean(() => {
 				for (const track of stream.getTracks()) track.stop();
 			});
 			return stream;
-		});
+		},
+		signal,
+	);
 	const [stream] = await Promise.all([
 		capture,
 		context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url)),
@@ -222,7 +233,14 @@ export async function startLive(
 		outputChannelCount: [1],
 	});
 	const input = context.createMediaStreamSource(stream);
-	const uplink = pcm ? undefined : context.createMediaStreamDestination();
+	let uplink: MediaStreamAudioDestinationNode | undefined;
+	if (!pcm) {
+		try {
+			uplink = context.createMediaStreamDestination();
+		} catch (error) {
+			if (!fallback) throw error;
+		}
+	}
 	const sender = uplink?.stream.getAudioTracks()[0];
 	let epoch = 0;
 	node.onprocessorerror = offline;
@@ -243,8 +261,11 @@ export async function startLive(
 	});
 	signal.throwIfAborted();
 	const task = (reply: Reply) => handoff(client, sessionId, signal, allow, idle, reply, busy, options);
+	// On loopback, the Gateway normally reaches the same network. Never open
+	// another provider session just because the original handshake was slow.
+	const retry = !fallback ? "never" : options.local ? "before-offer" : "until-connected";
 	const direct =
-		uplink && (await tryDirect(client, source.id, uplink.stream, signal, fallback, options.caption, task, die));
+		uplink && (await tryDirect(client, source.id, uplink.stream, signal, retry, options.caption, task, die));
 	signal.throwIfAborted();
 	const opus = !direct && source.gatewayOpus;
 	if (!direct) {
@@ -325,7 +346,8 @@ export async function startLive(
 	}
 	clearTimeout(timeout);
 	signal.throwIfAborted();
-	if (source.transport === "webrtc" && !cached && route !== "gateway") rememberRoute(client, source.id, !direct);
+	if (source.transport === "webrtc" && !options.local && !cached && route !== "gateway")
+		rememberRoute(client, source.id, !direct);
 	node.port.postMessage(opus ? "opus" : "ready");
 	options.connected?.(direct ? "direct" : "gateway");
 	return mic;

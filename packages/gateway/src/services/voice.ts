@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import type { Handlers } from "../methods.ts";
 import { type ClientConnection, RequestError } from "../server.ts";
 import { type AiServices, chatgpt, type Target } from "./config.ts";
-import { deadline, requestJson } from "./http.ts";
+import { deadline, requestJson, ServiceHttpError } from "./http.ts";
 import { recognition } from "./voice-cn.ts";
 
 const error = (message = "Voice transcription failed. Check your account or try again.") =>
@@ -68,7 +68,14 @@ function upload(t: Target, signal: AbortSignal, language?: string): Recorder {
 			);
 			if (language) data.append("language", language);
 			const url = t.url?.endsWith("/audio/transcriptions") ? t.url : `${t.url}/audio/transcriptions`;
-			const result = await requestJson(url, t.headers, data, deadline(50000, signal), 512 * 1024);
+			const result = await requestJson(url, t.headers, data, deadline(50000, signal), 512 * 1024).catch((e) => {
+				if (e instanceof ServiceHttpError && e.status === 404)
+					throw new RequestError(
+						"not_found",
+						"Transcription service returned HTTP 404. Check support for /audio/transcriptions and the selected model, or choose another dictation source.",
+					);
+				throw e;
+			});
 			if (!result || typeof result !== "object" || !("text" in result) || typeof result.text !== "string")
 				throw error();
 			return result.text;

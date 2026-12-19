@@ -2,9 +2,11 @@ import type { AuthFlow, AuthPromptInfo } from "@argonium/shared";
 import { Check, ChevronRight, Copy, ExternalLink, Loader2, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SignInLink } from "@/components/SignInLink";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
+import { copyClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { useRemoteEnvironmentName } from "@/stores/desktop";
 import { useSettings } from "@/stores/settings";
@@ -20,16 +22,17 @@ function localizePromptMessage(message: string): string {
 	return translate ? translate() : message;
 }
 
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, label }: { text: string; label?: string }) {
 	const { t } = useTranslation();
 	const [copied, setCopied] = useState(false);
 	return (
 		<Button
 			variant="ghost"
 			size="icon-xs"
-			aria-label={t("common.copy")}
+			aria-label={label ?? t("common.copy")}
+			title={label ?? t("common.copy")}
 			onClick={() => {
-				void navigator.clipboard.writeText(text).then(() => {
+				void copyClipboardText(text, () => {
 					setCopied(true);
 					setTimeout(() => setCopied(false), 1500);
 				});
@@ -82,24 +85,17 @@ export function FlowPanel({ flow, className }: { flow: AuthFlow; className?: str
 						</code>
 						<CopyButton text={deviceCode.userCode} />
 					</div>
-					<Button size="sm" asChild>
-						<a href={deviceCode.verificationUri} target="_blank" rel="noopener noreferrer">
-							<ExternalLink />
-							{t("settings.accounts.openHost", { host: new URL(deviceCode.verificationUri).host })}
-						</a>
-					</Button>
+					<SignInLink url={deviceCode.verificationUri} showHost />
 				</div>
 			)}
 
 			{running && authUrl && !deviceCode && (
 				<div className="space-y-2">
 					<p className="text-muted-foreground">{authUrl.instructions ?? t("settings.accounts.finishInBrowser")}</p>
-					<Button size="sm" asChild>
-						<a href={authUrl.url} target="_blank" rel="noopener noreferrer">
-							<ExternalLink />
-							{t("common.openSignIn")}
-						</a>
-					</Button>
+					<div className="flex items-center gap-2">
+						<SignInLink url={authUrl.url} />
+						<CopyButton text={authUrl.url} label={t("common.copySignInLink")} />
+					</div>
 				</div>
 			)}
 

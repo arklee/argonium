@@ -5,8 +5,10 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { captureComposer } from "@/lib/composer-insert";
-import { startDictation } from "@/lib/dictation";
+import { dictationHint, startDictation } from "@/lib/dictation";
+import { stopOnWindowHide } from "@/lib/microphone";
 import { getClient, useApp } from "@/stores/app";
+import { openSettings } from "@/stores/settings";
 
 const BARS = 24;
 
@@ -80,7 +82,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 		if (!recording) return;
 		const timer = setInterval(() => setNow(Date.now()), 250);
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape" && !e.isComposing) {
+			if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
 				e.preventDefault();
 				active.current?.abort();
 			}
@@ -102,6 +104,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 		const controller = new AbortController();
 		active.current = controller;
 		const signal = AbortSignal.any([controller.signal, target.signal]);
+		const detachHide = stopOnWindowHide(signal, () => controller.abort());
 		signal.addEventListener(
 			"abort",
 			() => {
@@ -115,9 +118,13 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 		const fail = (error: unknown) => {
 			if (signal.aborted) return;
 			controller.abort();
-			const denied =
-				error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
-			toast.error(denied ? t("dictation.micDenied") : t("dictation.failed", { error: errorText(error) }));
+			const hint = dictationHint(error);
+			toast.error(hint ? t(hint) : t("dictation.failed", { error: errorText(error) }), {
+				action:
+					hint === "dictation.endpointMissing"
+						? { label: t("settings.aiServices.title"), onClick: () => openSettings("aiServices") }
+						: undefined,
+			});
 		};
 		try {
 			// No language hint: people often mix languages, and the provider detects it.
@@ -134,6 +141,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 				since,
 				async finish() {
 					if (signal.aborted) return;
+					detachHide();
 					setPhase({ kind: "transcribing" });
 					try {
 						const text = (await started.finish()).trim();

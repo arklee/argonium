@@ -49,9 +49,10 @@ tar -xzf argonium-gateway-0.1.0-offline-linux-x64.tar.gz
 
 - Tauri 使用普通不透明窗口。独立原生壳的 Liquid Glass、Mica、`native.css` 和 `native-host.js` 不参与 Tauri 构建。冒烟测试检查实际页面、侧栏与工作区的背景滤镜，以及是否误加载原生材质样式。
 - [host.js](../packages/desktop-tauri/host.js) 在 React 加载前安装 `window.argonDesktop`。打包只替换桌面副本的入口，Gateway 托管的 Web 仍走普通浏览器入口。Web 不导入 Tauri SDK。
-- [main.rs](../packages/desktop-tauri/src-tauri/src/main.rs) 管理窗口、菜单、通知、主题、文件系统对话框和外链。窗口仅加载随包的界面，远端地址只用于网络连接。Client 和远端模式不提供本机文件桥。
-- Desktop 和 Client 共用 48px 顶部工具栏。macOS 叠加原生红绿灯，Windows 由 [WindowControls](../packages/web/src/components/WindowControls.tsx) 显示窗口按钮和原生菜单入口，Linux 保留系统标题栏。空白处可拖动、双击切换最大化，标签拖拽和会话重命名仍交给页面处理。
-- [gateway.rs](../packages/desktop-tauri/src-tauri/src/gateway.rs) 管理本机网关。默认探测 `127.0.0.1:7979`，端口可由 `ARGONIUM_PORT` 指定。只停止自己的子进程。Gateway 菜单可切换连接、开启局域网共享或关窗常驻。共享切换会重启本应用管理的网关，可能打断工作。关窗常驻会隐藏窗口，再次启动可唤回，退出应用会停止其子进程。独立常驻请运行 Gateway。
+- [main.rs](../packages/desktop-tauri/src-tauri/src/main.rs) 管理窗口、菜单、通知、主题、文件系统对话框和外链。窗口仅加载随包的界面，远端地址只用于网络连接。主窗口可通过系统浏览器打开 HTTP 和 HTTPS 链接。登录页若未打开，可复制登录链接到浏览器。Client 和远端模式不提供打开、定位、删除本机路径的接口。三端均可通过系统对话框保存下载文件和图片。远端只能提供建议文件名，由用户选择本机目标路径，取消不写入。Gateway 文件下载上限为 20 MiB，桌面保存接口的 Base64 数据上限为 64 MiB（原始数据 48 MiB）。
+- Desktop 和 Client 共用 48px 顶部工具栏。macOS 叠加原生红绿灯，Windows 和 Linux 默认由 [WindowControls](../packages/web/src/components/WindowControls.tsx) 显示窗口按钮和原生菜单入口。Linux 可在「设置 → 外观 → 窗口」开启系统标题栏，立即生效并保存在本机 desktop.json。两种模式都可从右上角菜单进入 Gateway。空白处可拖动、双击切换最大化，标签拖拽和会话重命名仍交给页面处理。
+- Linux 的 WebKitGTK 由 [linux.rs](../packages/desktop-tauri/src-tauri/src/linux.rs) 处理麦克风授权。首次听写或语音通话前会弹出确认框，授权仅对本次应用进程有效。拒绝后可重新点击麦克风。若允许后仍无声音，请检查系统的声音输入、麦克风隐私设置和虚拟机的麦克风转发。
+- [gateway.rs](../packages/desktop-tauri/src-tauri/src/gateway.rs) 管理本机网关。默认探测 `127.0.0.1:7979`，端口可由 `ARGONIUM_PORT` 指定。只停止自己的子进程。Gateway 菜单可切换连接、开启局域网共享或关窗常驻。共享切换会重启本应用管理的网关，可能打断工作。关窗常驻会先静音，隐藏窗口后结束听写、试录和语音通话。若隐藏失败则恢复原来的麦克风状态，最小化不触发。再次启动可唤回，退出应用会停止其子进程。Linux 菜单中的 Gateway → Quit Argonium 可完整退出。独立常驻请运行 Gateway。
 - 网关仍需验证令牌。连接旧网关时需更新网关或在 `ARGONIUM_ALLOWED_ORIGINS` 现有列表中补入 `tauri://localhost`（macOS/Linux）及 `http://tauri.localhost`（Windows）。不要放行任意来源。
 - 更换壳时保持 Web 桥的调用语义、网关命令和产物目录约定，替换宿主、原生 IPC 和安装包构建，再登记新来源。用相同的启动、配对、权限与退出用例验收。
 
@@ -64,6 +65,18 @@ bun run smoke:desktop:mac
 ```
 
 测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。开发构建只需准备资源时使用 `bun run desktop --prepare`，再到 `packages/desktop-tauri/src-tauri` 运行 `cargo test --locked --all-features`。
+
+## 桌面端回归检查清单
+
+麦克风、标题栏、登录外链和听写 404 的原因、修复及验证范围见[桌面兼容性排查与修复记录](desktop-compatibility-review.md)。
+
+三端都要检查首次录音、拒绝后重试、无输入设备、通话中关窗、中文选词回车、终端多行粘贴、图片复制、文件拖放、另存为取消和写入失败。测试通知要分别点击正文、按钮和关闭，确认只有前两种情况唤回目标会话。外链要检查浏览器启动失败时的提示。
+
+| 平台 | 需要在目标系统确认的行为 |
+| --- | --- |
+| macOS | 系统麦克风授权、窗口红绿灯、跨屏缩放、通知授权和关窗后唤回 |
+| Windows | WebView2 麦克风请求、NSIS 安装后的通知身份、窗口贴靠、不同 DPI 显示器间移动 |
+| Linux | GNOME 和 KDE 下分别抽查 Wayland 与 X11，核对系统标题栏切换、菜单定位、拖动缩放、无通知服务、声音输入和 GPU 渲染 |
 
 ## 当前限制
 

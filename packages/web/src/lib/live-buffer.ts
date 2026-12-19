@@ -10,6 +10,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 		this.packet = pcm ? new Int16Array(paced ? 480 : 1200) : null;
 		this.count = 0;
 		this.leading = true;
+		this.weight = this.sum = 0;
 		this.port.onmessage = ({data}) => {
 			if (data === "opus") {
 				this.packet = new Int16Array(960);
@@ -20,6 +21,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 				this.epoch = data.epoch;
 				this.read = this.write = this.quiet = this.count = 0;
 				this.leading = true;
+				this.weight = this.sum = 0;
 				this.queue.fill(0);
 				if (this.packet) this.packet.fill(0);
 			}
@@ -32,6 +34,24 @@ class LiveBuffer extends AudioWorkletProcessor {
 		if (this.count === this.packet.length) {
 			this.port.postMessage({pcm: this.packet, epoch: this.epoch});
 			this.count = 0;
+		}
+	}
+
+	// After a WebRTC fallback the queue still contains native-rate audio.
+	// Integrate each 24 kHz output interval across input samples, carrying
+	// the fractional part across render quanta (e.g. at 44.1 kHz).
+	packGateway(sample) {
+		if (sampleRate === 24000) return this.pack(sample);
+		let left = 24000;
+		while (left > 0) {
+			const weight = Math.min(left, sampleRate - this.weight);
+			this.sum += weight * sample;
+			this.weight += weight;
+			left -= weight;
+			if (this.weight === sampleRate) {
+				this.pack(this.sum / sampleRate);
+				this.weight = this.sum = 0;
+			}
 		}
 	}
 
@@ -60,7 +80,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 		if (this.packet && !this.paced) {
 			// PCM can catch up at twice the normal packet rate.
 			const end = Math.min(this.write, this.read + input.length * 2);
-			while (this.read < end) this.pack(q[this.read++ % q.length]);
+			while (this.read < end) this.packGateway(q[this.read++ % q.length]);
 			return true;
 		}
 

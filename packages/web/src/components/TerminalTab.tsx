@@ -20,6 +20,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { newTerminal } from "@/gui/adapters/panel-commands";
+import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
 import { mac } from "@/lib/shortcuts";
 import { terminalFileLinks } from "@/lib/terminal-links";
@@ -295,13 +296,13 @@ function TerminalView({
 		// macOS uses ⌘ for these; elsewhere plain Ctrl+K / Ctrl+F belong to the shell (readline, vim), so require Shift.
 		// Returning false only stops xterm from encoding the key, so handled keys also preventDefault (⌘F, Ctrl+Shift+C).
 		instance.attachCustomKeyEventHandler((e) => {
-			if (e.type !== "keydown" || e.altKey) return true;
+			if (e.type !== "keydown" || e.altKey || e.isComposing || e.keyCode === 229) return true;
 			const key = e.key.toLowerCase();
 			const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey && !e.metaKey;
 			// Ctrl+C with a selection copies (as in Windows Terminal); without one it still sends SIGINT.
 			if (key === "c" && instance.hasSelection() && (mod || (!mac && e.ctrlKey && !e.metaKey))) {
 				e.preventDefault();
-				void navigator.clipboard.writeText(instance.getSelection());
+				void copyClipboardText(instance.getSelection());
 				return false;
 			}
 			if (!mod) return true;
@@ -381,14 +382,14 @@ function TerminalView({
 		let last = "";
 		const resize = () => {
 			const instance = term.current;
-			if (!instance || element.clientWidth === 0) return;
+			if (!instance || !element.clientWidth || !element.clientHeight) return;
 			fit.current?.fit();
 			const size = `${instance.cols}x${instance.rows}`;
 			if (size === last || !runningRef.current) return;
 			last = size;
 			clearTimeout(timer);
 			timer = setTimeout(() => {
-				if (!current()) return;
+				if (!current() || !runningRef.current || term.current !== instance) return;
 				void client
 					.request("terminal.resize", { terminalId: info.terminalId, cols: instance.cols, rows: instance.rows })
 					.catch(() => {});
@@ -396,10 +397,12 @@ function TerminalView({
 		};
 		const observer = new ResizeObserver(resize);
 		observer.observe(element);
+		window.addEventListener("resize", resize);
 		resize();
 		if (document.activeElement === document.body) term.current?.focus();
 		return () => {
 			observer.disconnect();
+			window.removeEventListener("resize", resize);
 			clearTimeout(timer);
 		};
 	}, [info.terminalId, client, current]);
@@ -440,11 +443,21 @@ function TerminalView({
 
 	// xterm's paste() applies bracketed paste and newline normalisation, then sends the text through onData,
 	// so a multi-line paste is not executed line by line.
-	const pasteFromClipboard = () => {
-		if (!runningRef.current) return;
-		void navigator.clipboard.readText().then((text) => {
-			if (text && current()) term.current?.paste(text);
-		});
+	const pasteFromClipboard = async () => {
+		const instance = term.current;
+		if (!instance || !runningRef.current || !current()) return;
+		const active = () => term.current === instance && runningRef.current && current();
+		let text: string;
+		try {
+			text = await navigator.clipboard.readText();
+		} catch {
+			if (active()) {
+				instance.focus();
+				toast.error(t("terminal.pasteFailed", { shortcut: mac ? "⌘V" : "Ctrl+Shift+V" }));
+			}
+			return;
+		}
+		if (text && active()) instance.paste(text);
 	};
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col">
@@ -540,7 +553,7 @@ function TerminalView({
 					<ContextMenuItem
 						disabled={!selection}
 						onSelect={() => {
-							if (selection) void navigator.clipboard.writeText(selection);
+							if (selection) void copyClipboardText(selection);
 						}}
 					>
 						{t("terminal.copy")}

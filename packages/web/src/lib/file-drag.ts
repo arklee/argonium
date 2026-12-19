@@ -15,13 +15,29 @@ export interface DraggedPath {
 }
 
 export function setDraggedPath(transfer: DataTransfer, item: DraggedPath): void {
-	transfer.effectAllowed = "copy";
+	// The composer copies a reference, while file-tree and tab drops can move it.
+	transfer.effectAllowed = "copyMove";
 	transfer.setData(BACKEND_PATH_TYPE, JSON.stringify(item));
 	transfer.setData("text/plain", item.ref);
 }
 
-export function hasDraggedPath(transfer: DataTransfer): boolean {
+export function hasDraggedPath(transfer: Pick<DataTransfer, "types">): boolean {
 	return transfer.types.includes(BACKEND_PATH_TYPE);
+}
+
+// A file row is never a drop destination. Consume the event before it
+// reaches the tree's empty-space handler (which moves entries to root).
+export function claimTreeRowDrop(
+	event: Pick<DragEvent, "preventDefault" | "stopPropagation"> & {
+		dataTransfer: Pick<DataTransfer, "types" | "dropEffect">;
+	},
+	isDir: boolean,
+): boolean {
+	if (!hasDraggedPath(event.dataTransfer)) return false;
+	event.preventDefault();
+	event.stopPropagation();
+	event.dataTransfer.dropEffect = isDir ? "move" : "none";
+	return isDir;
 }
 
 export function readDraggedPath(transfer: DataTransfer): DraggedPath | undefined {

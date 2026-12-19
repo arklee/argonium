@@ -240,6 +240,7 @@ export const en = {
 		workdir: "Working directory: {{path}}",
 	},
 	attachments: {
+		dropFailed: "Could not read the dropped files. Use the attachment button instead.",
 		remove: "Remove {{file}}",
 		tooLarge: "{{file}} is larger than {{limit, number}} MB",
 		uploading: "Uploading…",
@@ -369,6 +370,9 @@ export const en = {
 		loading: "Loading…",
 		newSession: "New session",
 		no: "No",
+		copySignInLink: "Copy sign-in link",
+		browserFailed: "Could not open the browser. Copy the sign-in link and open it manually.",
+		invalidSignInLink: "Invalid sign-in link.",
 		openSignIn: "Open sign-in page",
 		save: "Save",
 		send: "Send",
@@ -392,7 +396,7 @@ export const en = {
 		routeDirect: "Direct only",
 		routeGateway: "Via Gateway",
 		routeHint:
-			"Automatic connects directly on this computer. For remote sessions, it tries direct audio first and forwards audio through the Gateway if the connection fails.",
+			"Automatic tries direct audio first. Local calls can switch to Gateway forwarding before contacting the provider. Remote calls can also switch if the connection stalls.",
 		settingsHint: "Choose how you talk and delegate tasks",
 		saved: "Saved on this device for the next call on this gateway. Microphone choices appear after access is granted.",
 		accounts: "Connect a provider",
@@ -402,7 +406,6 @@ export const en = {
 		system: "System default",
 		missing: "Choose an available account",
 		missingMic: "Device unavailable",
-		micProblem: "Use HTTPS or localhost and check microphone access or choose the system default.",
 		retry: "Retry",
 		captions: "Live captions",
 		chat: "Chat only",
@@ -441,6 +444,12 @@ export const en = {
 		cancel: "Discard recording (Esc)",
 		transcribing: "Transcribing…",
 		unavailable: "Voice input is unavailable. Check the transcription source in Settings → AI Services.",
+		endpointMissing: "The speech service returned HTTP 404. Check support for /audio/transcriptions and the selected model, or change the dictation source.",
+		micMissing: "Microphone not found. Check system sound input or select an available device.",
+		micBusy: "Could not read the microphone. Check the connection and whether another app is using it.",
+		micUnsupported: "Recording is unavailable. Update your system webview or open over HTTPS or localhost.",
+		micDeniedLinux:
+			"Try again and allow microphone access. If it still fails, check your system’s sound input and microphone privacy settings.",
 		micDenied: "Microphone access was denied. Allow it in your system or browser settings.",
 		empty: "No speech detected",
 		failed: "Dictation failed: {{error}}",
@@ -875,6 +884,7 @@ export const en = {
 		deleteConfirmTitle: "Permanently delete {{name}}?",
 		deleted: "Deleted",
 		download: "Download",
+		downloadStarted: "Download requested",
 		downloaded: "Downloaded",
 		error: "Couldn’t open the file: {{error}}",
 		file: "File",
@@ -2128,7 +2138,7 @@ export const en = {
 			windowGroup: "Window",
 			systemTitleBar: "Use system title bar",
 			systemTitleBarDescription:
-				"Off: Argonium draws its own title bar and window buttons. Behaviour varies across Linux desktops; try dragging, resizing and maximizing the window. The window reopens when you change this.",
+				"Turn this on to use your desktop’s title bar if dragging, resizing or maximizing the window doesn’t work as expected.",
 			keepInBackground: "Keep running after closing the window",
 			keepInBackgroundTray: "Argonium stays in the system tray; tasks keep running.",
 			keepInBackgroundNoTray:
@@ -3084,6 +3094,7 @@ export const en = {
 		updateReady: "Argonium {{version}} downloaded — click to install",
 	},
 	terminal: {
+		pasteFailed: "Could not read the clipboard. Try {{shortcut}} in the terminal.",
 		new: "New terminal",
 		close: "Close {{title}}",
 		none: "No terminals",

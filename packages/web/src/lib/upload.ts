@@ -5,15 +5,9 @@
  */
 
 import { type AgentClient, AgentClientError } from "@argonium/shared";
+import { toBase64 } from "./base64";
 
 const MAX_ATTEMPTS_PER_CHUNK = 4;
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	const step = 0x8000;
-	for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode(...bytes.subarray(i, i + step));
-	return btoa(binary);
-}
 
 async function sha256Hex(blob: Blob): Promise<string> {
 	const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());

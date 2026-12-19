@@ -189,6 +189,8 @@ it("only requests permission on user action and never falls back from desktop", 
 	expect(close).toHaveBeenCalledOnce();
 	win.argonDesktop = {};
 	expect(await availability()).toBe("upgrade");
+	win.argonDesktop = { notifications: { isSupported: async () => false } };
+	expect(await availability()).toBe("unsupported");
 	win.argonDesktop = { notifications: { show: vi.fn().mockRejectedValue(new Error()) } };
 	expect(await platform.show(input, "test")).toBe(false);
 });

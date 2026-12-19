@@ -38,6 +38,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { editorInMain } from "@/gui/adapters/file-navigation";
+import { copyClipboardText } from "@/lib/clipboard";
 import { createEditorState } from "@/lib/code-editor";
 import { detectEol, normalizeEol } from "@/lib/editor-text";
 import { setDraggedPath } from "@/lib/file-drag";
@@ -270,7 +271,6 @@ function FileWorkspace({ cwd, main }: { cwd: string; main: MainPaneProps }) {
 												name: fileName,
 												isDir: false,
 											});
-											e.dataTransfer.effectAllowed = "copyMove";
 										}}
 										onDragOver={(e) => {
 											if (!draggingKey || draggingKey === x.key) return;
@@ -674,10 +674,7 @@ function FilePanelContent({
 	const copyContent = () => {
 		const text = currentText();
 		if (text === undefined) return;
-		navigator.clipboard.writeText(text).then(
-			() => toast(t("files.contentCopied")),
-			() => toast.error(t("chat.copyFailed")),
-		);
+		void copyClipboardText(text, () => toast(t("files.contentCopied")));
 	};
 
 	const folder = dirname(resolveFileLinkPaths(path, sessionCwd).relativePath);

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
+import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
 import { fileLinkIconName, resolveFileLinkPaths, resolveFilePaths } from "@/lib/file-links";
 import { cn } from "@/lib/utils";
@@ -100,10 +101,7 @@ export function FilePathMenuItems({ target, cwd, markdown }: { target: string; c
 	const composer = useComposer();
 
 	const copy = (text: string) =>
-		navigator.clipboard.writeText(text).then(
-			() => toast(t("files.pathCopied")),
-			() => toast.error(t("chat.copyFailed")),
-		);
+		void copyClipboardText(text, () => toast(t("files.pathCopied")));
 	const addToChat = () => {
 		if (!composer?.addPath({ path: absolutePath, ref: relativePath, name: fileName, isDir: false }))
 			toast(t("files.noComposer"));

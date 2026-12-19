@@ -1,6 +1,15 @@
 import type { AgentClient } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { startDictation } from "./dictation";
+import { dictationHint, startDictation } from "./dictation";
+
+it("recognizes transcription 404s from current and older Gateways only", () => {
+	expect(dictationHint(new Error("Transcription service returned HTTP 404."))).toBe("dictation.endpointMissing");
+	expect(dictationHint(new Error("Service returned HTTP 404. Check the selected endpoint, key and quota."))).toBe(
+		"dictation.endpointMissing",
+	);
+	expect(dictationHint(new Error("Service returned HTTP 401."))).toBeUndefined();
+	expect(dictationHint(new Error("WebSocket HTTP 404."))).toBeUndefined();
+});
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -76,6 +85,43 @@ afterEach(() => {
 });
 
 describe("startDictation", () => {
+	it("detects missing capture support before prompting or opening a stream", async () => {
+		setupAudioEnv();
+		const request = vi.fn();
+		const requestMicrophone = vi.fn();
+		vi.stubGlobal("window", { argonDesktop: { requestMicrophone } });
+		vi.stubGlobal("AudioWorkletNode", undefined);
+		await expect(startDictation({ request } as unknown as AgentClient)).rejects.toMatchObject({
+			name: "NotSupportedError",
+		});
+		expect(requestMicrophone).not.toHaveBeenCalled();
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("does not open a gateway stream or start capture after a denied desktop prompt", async () => {
+		setupAudioEnv();
+		const request = vi.fn();
+		const denied = new DOMException("Microphone access denied", "NotAllowedError");
+		vi.stubGlobal("window", { argonDesktop: { requestMicrophone: vi.fn().mockRejectedValue(denied) } });
+		await expect(startDictation({ request } as unknown as AgentClient)).rejects.toBe(denied);
+		expect(request).not.toHaveBeenCalled();
+		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+	});
+
+	it("discards a late desktop grant after cancellation", async () => {
+		setupAudioEnv();
+		const request = vi.fn();
+		const permission = deferred<void>();
+		vi.stubGlobal("window", { argonDesktop: { requestMicrophone: () => permission.promise } });
+		const controller = new AbortController();
+		const pending = startDictation({ request } as unknown as AgentClient, { signal: controller.signal });
+		controller.abort();
+		permission.resolve();
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(request).not.toHaveBeenCalled();
+		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+	});
+
 	it("rejects directly and stops mic tracks when audio.start fails before getUserMedia resolves", async () => {
 		const env = setupAudioEnv();
 		const startDeferred = deferred<{ streamId: string }>();

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useVoiceSetup } from "@/components/VoicePreferences";
 import { isLoopbackGateway } from "@/lib/connection";
 import { startLive, type VoiceSource } from "@/lib/live-voice";
+import { microphoneHint, stopOnWindowHide } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { openSettings } from "@/stores/settings";
@@ -74,7 +75,7 @@ function Level({ track }: { track: MediaStreamTrack }) {
 }
 
 export function LiveVoiceButton({ session, dock }: { session: SessionState; dock: HTMLDivElement | null }) {
-	const { t } = useTranslation(undefined, { keyPrefix: "liveVoice" });
+	const { t, i18n } = useTranslation(undefined, { keyPrefix: "liveVoice" });
 	const supported = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("audio.live"),
 	);
@@ -104,12 +105,12 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 	const start = (source: VoiceSource) => {
 		if (current.current) return;
 		const { mode, device, route } = setup.prefs;
-		const local = isLoopbackGateway(useApp.getState().gatewayUrl ?? "");
 		setup.update({ source: source.id });
 
 		setCaptions(setup.prefs.captions);
 		const c = new AbortController();
 		current.current = c;
+		stopOnWindowHide(c.signal, () => c.abort());
 		setCall({ controller: c, source });
 		c.signal.addEventListener(
 			"abort",
@@ -128,12 +129,10 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 		const fail = (err: unknown) => {
 			if (c.signal.aborted) return;
 			c.abort();
-			toast.error(
-				err instanceof DOMException && ["NotAllowedError", "NotFoundError", "OverconstrainedError"].includes(err.name)
-					? t("micProblem")
-					: t("failed", { error: err instanceof Error ? err.message : String(err) }),
-				{ action: { label: t("settings"), onClick: configure } },
-			);
+			const hint = microphoneHint(err);
+			toast.error(hint ? i18n.t(hint) : t("failed", { error: err instanceof Error ? err.message : String(err) }), {
+				action: { label: t("settings"), onClick: configure },
+			});
 		};
 		function ready(status: "running" | "idle") {
 			const s = useApp.getState();
@@ -160,7 +159,8 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 			fail,
 			{
 				device,
-				route: route === "auto" && local ? "direct" : route,
+				route,
+				local: isLoopbackGateway(useApp.getState().gatewayUrl ?? ""),
 				connected: (route) => {
 					const since = Date.now();
 					setCall((prev) => (prev?.controller === c ? { ...prev, since, route } : prev));

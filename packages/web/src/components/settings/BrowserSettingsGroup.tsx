@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { copyClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
@@ -75,7 +76,7 @@ function CopyIconButton({ text, label }: { text: string; label: string }) {
 			aria-label={label}
 			title={label}
 			onClick={() => {
-				void navigator.clipboard.writeText(text).then(() => setCopied(true));
+				void copyClipboardText(text, () => setCopied(true));
 			}}
 		>
 			{copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

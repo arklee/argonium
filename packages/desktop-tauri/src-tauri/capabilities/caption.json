@@ -1,6 +1,6 @@
 {
 	"identifier": "caption",
-	"platforms": ["windows"],
+	"platforms": ["windows", "linux"],
 	"windows": ["main"],
 	"permissions": [
 		"core:window:allow-is-maximized",

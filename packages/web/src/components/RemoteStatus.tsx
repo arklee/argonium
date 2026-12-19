@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t as translate } from "@/i18n";
+import { copyClipboardText } from "@/lib/clipboard";
 import { formatBytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
@@ -459,15 +460,14 @@ export function RemoteStatusCard() {
 									size="xs"
 									variant="outline"
 									onClick={() =>
-										void navigator.clipboard
-											.writeText(
-												diagnosticsText(status, {
-													connection: { kind: active.kind, detail: active.detail },
-													link,
-													connectionStatus: connection?.status,
-												}),
-											)
-											.then(() => toast.success(t("remote.copied")))
+										void copyClipboardText(
+											diagnosticsText(status, {
+												connection: { kind: active.kind, detail: active.detail },
+												link,
+												connectionStatus: connection?.status,
+											}),
+											() => toast.success(t("remote.copied")),
+										)
 									}
 								>
 									<Copy />

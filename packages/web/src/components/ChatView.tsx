@@ -59,7 +59,7 @@ function Frame({ session }: { session: SessionState }) {
 			<div className={cn("flex min-w-0 flex-1 flex-col", panelVisible && "@max-[42.5rem]/panels:invisible")}>
 				<header
 					data-tauri-drag-region="deep"
-					className="window-chat-header @container/header flex h-12 shrink-0 items-center gap-2 px-5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3"
+					className="window-chat-header @container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-5 py-1.5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3"
 				>
 					{!empty && (
 						<div
@@ -71,7 +71,7 @@ function Frame({ session }: { session: SessionState }) {
 							<ChevronRight className="size-3.5 shrink-0 opacity-60" />
 						</div>
 					)}
-					<div className="min-w-0 flex-1">
+					<div className="min-w-[min(5rem,100%)] flex-1">
 						{!session.readOnly && renaming === session.sessionId ? (
 							<SessionNameInput
 								session={summary}
@@ -96,7 +96,7 @@ function Frame({ session }: { session: SessionState }) {
 							</div>
 						)}
 					</div>
-					<div className="flex shrink-0 items-center gap-0.5">
+					<div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5">
 						<HeaderActions sessionId={session.sessionId} position="status" />
 						<ProjectTrustIndicator session={session} />
 						{!session.readOnly && summary && mayWork && <ShareButton key={session.sessionId} session={summary} />}

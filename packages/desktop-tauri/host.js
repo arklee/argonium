@@ -27,17 +27,67 @@ function files(action, path) {
 	if (!isLocal()) return Promise.reject(new Error("Local gateway required"));
 	return invoke("files", { action, path });
 }
+const controls = {
+	minimize: () => nativeWindow.minimize().catch(report),
+	toggleMaximize: () => nativeWindow.toggleMaximize().catch(report),
+	close: () => nativeWindow.close().catch(report),
+	showMenu() {
+		const button = document.querySelector(".window-controls button")?.getBoundingClientRect();
+		const anchor = button && boot.chrome === "linux" ? [button.left, button.bottom] : null;
+		return invoke("show_window_menu", { anchor }).catch(report);
+	},
+};
+
+function linuxWindow() {
+	const subscribers = new Set();
+	let systemTitleBar = boot.systemTitleBar;
+	let maximized = false;
+	const get = async () => {
+		try {
+			maximized = await nativeWindow.isMaximized();
+		} catch (error) {
+			report(error);
+		}
+		return { maximized, systemTitleBar };
+	};
+	const publish = async () => {
+		const state = await get();
+		for (const listener of subscribers) listener(state);
+		return state;
+	};
+	window.addEventListener("resize", () => publish().catch(report));
+	return {
+		...controls,
+		get,
+		async setPreferences({ systemTitleBar: enabled }) {
+			await invoke("set_system_title_bar", { enabled });
+			systemTitleBar = enabled;
+			return publish();
+		},
+		onState(listener) {
+			subscribers.add(listener);
+			return () => subscribers.delete(listener);
+		},
+	};
+}
+
+let prompting;
+function requestMicrophone() {
+	prompting ??= invoke("request_microphone", { chinese: document.documentElement.lang.startsWith("zh") })
+		.then((allowed) => {
+			if (!allowed) throw new DOMException("Microphone access denied", "NotAllowedError");
+		})
+		.finally(() => {
+			prompting = undefined;
+		});
+	return prompting;
+}
+
 window.argonDesktop = {
-	caption:
-		boot.chrome === "win32"
-			? {
-					isMaximized: () => nativeWindow.isMaximized(),
-					minimize: () => nativeWindow.minimize().catch(report),
-					toggleMaximize: () => nativeWindow.toggleMaximize().catch(report),
-					close: () => nativeWindow.close().catch(report),
-					showMenu: () => invoke("show_window_menu").catch(report),
-				}
-			: undefined,
+	openExternal: (url) => invoke("plugin:opener|open_url", { url }),
+	saveFile: (filename, data) => invoke("save_file", { filename, data }),
+	caption: boot.chrome === "win32" ? { ...controls, isMaximized: () => nativeWindow.isMaximized() } : undefined,
+	...(boot.chrome === "linux" ? { window: linuxWindow(), requestMicrophone } : {}),
 	...(boot.token
 		? {
 				pickDirectory: (path) => files("pick", path),
@@ -53,7 +103,7 @@ window.argonDesktop = {
 		if (mode === "local") location.reload();
 	},
 	notifications: {
-		isSupported: async () => true,
+		isSupported: async () => (boot.chrome === "linux" ? invoke("notifications_supported") : true),
 		async show({ id, title, body, target, silent }) {
 			notices.set(id, target);
 			try {
@@ -109,19 +159,29 @@ if (boot.smoke) {
 		}
 	};
 	setTimeout(
-		() =>
-			invoke("smoke_result", {
+		async () => {
+			const buttons = document.querySelectorAll(".window-controls button").length;
+			const controls =
+				boot.chrome === "darwin"
+					? buttons === 0
+					: buttons === (boot.systemTitleBar ? 1 : 4) &&
+						(boot.chrome !== "linux" || typeof window.argonDesktop.requestMicrophone === "function") &&
+						typeof (await nativeWindow.isMaximized().catch(report)) === "boolean";
+			await invoke("smoke_result", {
 				result: {
 					connected,
 					chrome: document.documentElement.dataset.windowChrome,
 					denied,
+					controls,
+					saveDialog: typeof window.argonDesktop.saveFile === "function",
 					rendered: !!document.querySelector("#root > *"),
 					nativeBackdrop: hasNativeBackdrop(),
 					local: !!isLocal(),
 					crypto: !!crypto.subtle && typeof crypto.randomUUID === "function",
 					origin: location.origin,
 				},
-			}),
+			});
+		},
 		4500,
 	);
 }

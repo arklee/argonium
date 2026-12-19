@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { LIVE_BUFFER } from "./live-buffer";
 
-function worklet(pcm = false, paced = false) {
+function worklet(pcm = false, paced = false, rate = 24000) {
 	const packets: number[] = [];
 	class Processor {
 		port = {
@@ -15,7 +15,7 @@ function worklet(pcm = false, paced = false) {
 		"sampleRate",
 		"registerProcessor",
 		`${LIVE_BUFFER}\nreturn LiveBuffer;`,
-	)(Processor, 24000, () => {});
+	)(Processor, rate, () => {});
 	const node = new BufferClass({ processorOptions: { pcm, paced } });
 	return {
 		packets,
@@ -82,6 +82,15 @@ it("changes the unopened WebRTC stream to ordered 40 ms packets without replay o
 	expect(w.packets).toEqual([...Array(960).fill(-32768), ...Array(960).fill(32767)]);
 	w.render(0, 960);
 	expect(w.packets.slice(1920)).toEqual(Array(1920).fill(0));
+});
+
+it.each([44100, 48000, 96000])("resamples buffered speech only on fallback from %i Hz", (rate) => {
+	const w = worklet(false, false, rate);
+	const frame = rate / 25;
+	w.render(-1, frame);
+	w.send("opus");
+	for (let i = 0; i < frame; i += 128) w.render(1, Math.min(128, frame - i));
+	expect(w.packets).toEqual([...Array(960).fill(-32768), ...Array(960).fill(32767)]);
 });
 
 it.each(["ready", "opus"])("paces Seeduplex startup without playing the microphone into the speaker (%s)", (mode) => {

@@ -11,6 +11,8 @@ use std::{
 #[derive(Default, Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct Settings {
+    #[cfg(target_os = "linux")]
+    pub system_title_bar: bool,
     pub keep_running: bool,
     pub share: bool,
 }

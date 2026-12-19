@@ -152,6 +152,22 @@ describe("copyImageToClipboard", () => {
 });
 
 describe("saveImage", () => {
+	it("respects a cancelled native save without starting a browser download", async () => {
+		const saveFile = vi.fn().mockResolvedValue(false);
+		vi.stubGlobal("window", { argonDesktop: { saveFile } });
+		await saveImage(JPEG_DATA_URL, "photo.jpg");
+		expect(saveFile).toHaveBeenCalledWith("photo.jpg", "/9j/4AAQSkZJRg==");
+	});
+
+	it("surfaces native write failures without opening the remote URL", async () => {
+		const open = vi.fn();
+		const saveFile = vi.fn().mockRejectedValue(new Error("Disk full"));
+		vi.stubGlobal("window", { argonDesktop: { saveFile }, open });
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("image")));
+		await expect(saveImage("https://example.com/a.png")).rejects.toThrow("Disk full");
+		expect(open).not.toHaveBeenCalled();
+	});
+
 	it("creates an object URL with original MIME type and triggers download", async () => {
 		vi.useFakeTimers();
 		const click = vi.fn();
@@ -177,7 +193,7 @@ describe("saveImage", () => {
 		expect(click).toHaveBeenCalledTimes(1);
 		expect(remove).toHaveBeenCalledTimes(1);
 
-		vi.advanceTimersByTime(1000);
+		vi.advanceTimersByTime(60_000);
 		expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-url");
 	});
 

@@ -272,7 +272,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
 				Prec.highest(
 					EditorView.domEventHandlers({
 						keydown(event, view) {
-							if (event.isComposing || view.composing) return false;
+							if (event.isComposing || event.keyCode === 229 || view.composing) return false;
 							if (callbacks.current.onKeyDown?.(event)) {
 								event.preventDefault();
 								return true;

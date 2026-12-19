@@ -47,7 +47,7 @@ export function NotificationSettingsGroup() {
 		if (testId) void platform.close(testId);
 		testId = crypto.randomUUID();
 		const sent = await platform.show(
-			{ id: testId, title: "Argon", body: t("systemNotifications.sample"), silent: !prefs.sound },
+			{ id: testId, title: "Argonium", body: t("systemNotifications.sample"), silent: !prefs.sound },
 			"argon-test",
 		);
 		if (sent) toast(t("systemNotifications.submitted"));

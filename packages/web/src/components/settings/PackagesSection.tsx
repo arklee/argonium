@@ -19,6 +19,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { copyClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 
@@ -389,7 +390,7 @@ export function PackageGroup({
 							</DropdownMenuItem>
 						)}
 						{item.path && (
-							<DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(item.path ?? "")}>
+							<DropdownMenuItem onSelect={() => void copyClipboardText(item.path ?? "")}>
 								<Copy />
 								{t("settings.packages.copyPath")}
 							</DropdownMenuItem>

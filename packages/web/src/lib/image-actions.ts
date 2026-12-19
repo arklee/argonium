@@ -1,3 +1,5 @@
+import { toBase64 } from "./base64";
+
 const MIME_EXTENSIONS: Record<string, string> = {
 	"image/png": "png",
 	"image/jpeg": "jpg",
@@ -169,12 +171,9 @@ function triggerAnchorDownload(href: string, download: string): void {
 }
 
 export async function saveImage(src: string, filename?: string): Promise<void> {
+	let blob: Blob;
 	try {
-		const blob = await imageSrcToBlob(src);
-		const name = resolveImageFilename(src, filename, blob.type);
-		const url = URL.createObjectURL(blob);
-		triggerAnchorDownload(url, name);
-		setTimeout(() => URL.revokeObjectURL(url), 1000);
+		blob = await imageSrcToBlob(src);
 	} catch (error) {
 		if (src.startsWith("http://") || src.startsWith("https://")) {
 			// The fetch failed (usually CORS). Browsers ignore `download` on cross-origin links and would
@@ -184,4 +183,13 @@ export async function saveImage(src: string, filename?: string): Promise<void> {
 		}
 		throw error;
 	}
+	const name = resolveImageFilename(src, filename, blob.type);
+	const save = globalThis.window?.argonDesktop?.saveFile;
+	if (save) {
+		await save(name, toBase64(new Uint8Array(await blob.arrayBuffer())));
+		return;
+	}
+	const url = URL.createObjectURL(blob);
+	triggerAnchorDownload(url, name);
+	setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

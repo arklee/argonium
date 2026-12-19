@@ -21,17 +21,18 @@ export async function tryDirect(
 	source: string,
 	uplink: MediaStream,
 	signal: AbortSignal,
-	fallback: boolean,
+	retry: "never" | "before-offer" | "until-connected",
 	onCaption: ((speaker: "user" | "assistant", text: string, append: boolean) => void) | undefined,
 	task: (reply: (id: string, text: string) => void) => (id: string, text: string) => void,
 	fail: (err: unknown) => void,
 ) {
-	if (fallback && typeof RTCPeerConnection === "undefined") return false;
+	signal.throwIfAborted();
+	if (retry !== "never" && typeof RTCPeerConnection === "undefined") return false;
 	let pc: RTCPeerConnection;
 	try {
 		pc = new RTCPeerConnection();
 	} catch (err) {
-		if (fallback) return false;
+		if (retry !== "never") return false;
 		throw err;
 	}
 	const player = new Audio();
@@ -66,8 +67,20 @@ export async function tryDirect(
 				if (!disposed) fail(err);
 			});
 		};
-		pc.addTrack(uplink.getAudioTracks()[0]!, uplink);
-		const dc = pc.createDataChannel("oai-events");
+		let dc: RTCDataChannel;
+		let offer: string;
+		try {
+			pc.addTrack(uplink.getAudioTracks()[0]!, uplink);
+			dc = pc.createDataChannel("oai-events");
+			await pc.setLocalDescription(await pc.createOffer());
+			if (!pc.localDescription?.sdp) throw new Error("Missing WebRTC offer");
+			offer = pc.localDescription.sdp;
+		} catch (err) {
+			signal.throwIfAborted();
+			if (retry !== "never") return false;
+			throw err;
+		}
+		signal.throwIfAborted();
 		const delegate = task((id, text) => {
 			if (!disposed && dc.readyState === "open") dc.send(liveReply(id, text));
 		});
@@ -86,10 +99,9 @@ export async function tryDirect(
 			if (["failed", "closed", "disconnected"].includes(pc.connectionState)) lost();
 		};
 		dc.onopen = () => settle(true);
-		await pc.setLocalDescription(await pc.createOffer());
+		const { sdp } = await client.request("audio.liveOffer", { source, sdp: offer });
 		signal.throwIfAborted();
-		const { sdp } = await client.request("audio.liveOffer", { source, sdp: pc.localDescription!.sdp });
-		signal.throwIfAborted();
+		const fallback = retry === "until-connected";
 		if (fallback) timer = setTimeout(() => settle(false), 3500);
 		try {
 			await pc.setRemoteDescription({ type: "answer", sdp });

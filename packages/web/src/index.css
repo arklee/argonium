@@ -635,8 +635,21 @@ body {
 }
 
 :root[data-window-chrome="linux"] {
-	/* Three 40px buttons, gaps and the right inset of .window-controls. */
-	--window-controls-space: 140px;
+	/* Menu and three caption buttons share the 48px header. */
+	--caption-width: clamp(32px, 9vw, 40px);
+	--window-controls-space: calc(36px + 3 * var(--caption-width) + 22px);
+}
+/* Frameless GTK windows can otherwise disappear against a light or dark desktop. */
+:root[data-window-chrome="linux"]:has(.window-controls:not([data-system-title-bar]))::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	z-index: 70;
+	box-shadow: inset 0 0 0 1px var(--border);
+}
+:root[data-window-chrome="linux"]:has(.window-controls[data-system-title-bar]) {
+	--window-controls-space: 52px;
 }
 :root:is([data-window-chrome="win32"], [data-window-chrome="linux"]) .window-chat-header {
 	padding-right: var(--window-controls-space);

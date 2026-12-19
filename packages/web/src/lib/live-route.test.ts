@@ -3,11 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { preferGateway, rememberRoute, tryDirect } from "./live-route";
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
-function fixture(fallback = true) {
+function fixture(retry: "never" | "before-offer" | "until-connected" = "until-connected") {
 	vi.useFakeTimers();
 	const controller = new AbortController();
 	const fail = vi.fn(),
@@ -48,7 +49,7 @@ function fixture(fallback = true) {
 			"source",
 			{ getAudioTracks: () => [{}] } as MediaStream,
 			controller.signal,
-			fallback,
+			retry,
 			undefined,
 			() => delegate,
 			fail,
@@ -71,6 +72,22 @@ it("only retries a stalled media connection after closing the peer, ignoring lat
 	t.dc.onerror();
 	expect(t.delegate).not.toHaveBeenCalled();
 	expect(t.fail).not.toHaveBeenCalled();
+});
+it("skips WebRTC when the webview lacks it", async () => {
+	const t = fixture();
+	vi.stubGlobal("RTCPeerConnection", undefined);
+	await expect(t.start()).resolves.toBe(false);
+	expect(t.request).not.toHaveBeenCalled();
+});
+it.each([true, false])("handles local offer failures with fallback = %s", async (fallback) => {
+	const t = fixture(fallback ? "before-offer" : "never");
+	vi.spyOn(RTCPeerConnection.prototype, "createOffer").mockImplementation(() => {
+		throw new Error("No WebRTC codec");
+	});
+	if (fallback) await expect(t.start()).resolves.toBe(false);
+	else await expect(t.start()).rejects.toThrow("No WebRTC codec");
+	expect(t.request).not.toHaveBeenCalled();
+	expect(t.close).toHaveBeenCalledOnce();
 });
 it("does not start another session for provider, authentication or quota errors", async () => {
 	const t = fixture();
@@ -99,8 +116,19 @@ it("keeps an established call on the same route", async () => {
 	expect(t.fail).toHaveBeenCalledOnce();
 	t.controller.abort();
 });
+it("keeps a slow loopback call on its first provider session", async () => {
+	const t = fixture("before-offer");
+	const done = t.start();
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(t.close).not.toHaveBeenCalled();
+	t.dc.readyState = "open";
+	t.dc.onopen();
+	await expect(done).resolves.toBe(true);
+	expect(t.request).toHaveBeenCalledOnce();
+	t.controller.abort();
+});
 it("keeps direct-only mode free of fallback timeouts", async () => {
-	const t = fixture(false);
+	const t = fixture("never");
 	const done = t.start();
 	await vi.advanceTimersByTimeAsync(5000);
 	expect(t.close).not.toHaveBeenCalled();

@@ -2,9 +2,9 @@ import type { AssistantBlock } from "@argonium/shared";
 import { Check, Copy, Pencil, RotateCcw } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
 import { Button } from "@/components/ui/button";
+import { copyClipboardText } from "@/lib/clipboard";
 import { foldForEditing, rememberSentFold } from "@/lib/pastes";
 import { cn } from "@/lib/utils";
 
@@ -24,13 +24,10 @@ export function CopyButton({ text, className }: { text: string; className?: stri
 			aria-label={t("common.copy")}
 			disabled={!text}
 			onClick={() => {
-				navigator.clipboard.writeText(text).then(
-					() => {
-						setCopied(true);
-						setTimeout(() => setCopied(false), 1500);
-					},
-					() => toast.error(t("chat.copyFailed")),
-				);
+				void copyClipboardText(text, () => {
+					setCopied(true);
+					setTimeout(() => setCopied(false), 1500);
+				});
 			}}
 		>
 			{copied ? <Check /> : <Copy />}

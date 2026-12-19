@@ -38,6 +38,7 @@ import {
 	ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
+import { copyClipboardText } from "@/lib/clipboard";
 import { basename, relativeTime } from "@/lib/format";
 import {
 	commitFileInfo,
@@ -70,10 +71,7 @@ function errorText(error: unknown): string {
 }
 
 function copyToClipboard(text: string, successMessage: string, failMessage: string): void {
-	navigator.clipboard.writeText(text).then(
-		() => toast(successMessage),
-		() => toast.error(failMessage),
-	);
+	void copyClipboardText(text, () => toast(successMessage), failMessage);
 }
 
 function commitMessage(commit: GitCommit): string {
