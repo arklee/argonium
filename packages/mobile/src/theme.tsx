@@ -75,7 +75,7 @@ export function IconButton({
 					<Icon size={21} color={c.inverse} />
 				</View>
 			) : (
-				<Icon size={22} strokeWidth={1.9} color={c.ink} />
+				<Icon size={22} strokeWidth={1.9} color={disabled ? c.muted : c.ink} />
 			)}
 		</Pressable>
 	);

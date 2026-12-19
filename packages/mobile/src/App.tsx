@@ -1,22 +1,25 @@
 import { StatusBar } from "expo-status-bar";
 import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Folder from "lucide-react-native/icons/folder";
 import MessageCircle from "lucide-react-native/icons/message-circle";
 import Monitor from "lucide-react-native/icons/monitor";
 import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import Search from "lucide-react-native/icons/search";
 import ShieldQuestion from "lucide-react-native/icons/shield-question";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import X from "lucide-react-native/icons/x";
-import { type ComponentRef, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useState } from "react";
 import {
 	ActivityIndicator,
+	Alert,
 	AppState,
 	BackHandler,
-	Keyboard,
+	FlatList,
 	KeyboardAvoidingView,
 	Platform,
 	Pressable,
-	ScrollView,
+	SectionList,
 	Text,
 	TextInput,
 	useWindowDimensions,
@@ -24,105 +27,133 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { Chat } from "./Chat";
+import { Connect } from "./Connect";
 import { Demo } from "./demo";
-import { pair, Remote } from "./remote";
+import { Remote, type Target } from "./remote";
+import { forgetPairing } from "./storage";
 import { IconButton, ui, usePalette } from "./theme";
+import { basename, sections, type Thread } from "./thread";
 
-function Connect({ back, done }: { back: () => void; done: (source: Remote) => void }) {
+function Projects({ source, back, done }: { source: Remote; back: () => void; done: (id: string) => void }) {
 	const c = usePalette();
-	const [url, setUrl] = useState("");
-	const [code, setCode] = useState("");
+	const [creating, setCreating] = useState<Target>();
 	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
-	const pending = useRef<AbortController | null>(null);
-	const pin = useRef<ComponentRef<typeof TextInput>>(null);
-	useEffect(() => () => pending.current?.abort(), []);
-	async function submit() {
-		if (pending.current) return;
-		// Clear the single-use code before iOS offers to save the secure field as a password.
-		pin.current?.clear();
-		setCode("");
-		Keyboard.dismiss();
-		const controller = new AbortController();
-		pending.current = controller;
-		const timer = setTimeout(() => controller.abort(), 12000);
-		setBusy(true);
-		setError("");
+	async function create(target: Target) {
+		if (creating || !source.canCreate) return;
+		setCreating(target);
 		try {
-			done(await pair(url, code, controller.signal));
-		} catch (e) {
-			setCode(code);
-			setError(
-				controller.signal.aborted ? "连接超时，请检查网关地址。" : e instanceof Error ? e.message : "无法连接电脑",
-			);
-			setBusy(false);
-		} finally {
-			clearTimeout(timer);
-			pending.current = null;
+			done(await source.create(target));
+		} catch {
+			setCreating(undefined);
+			setError("未能创建会话，请检查项目是否可用，再刷新重试。");
 		}
 	}
+	useEffect(() => {
+		const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+			if (!creating) back();
+			return true;
+		});
+		return () => sub.remove();
+	}, [creating, back]);
+	const hint = source.connectionHint || error || source.projectError || source.error;
+	const projects = source.projects;
 	return (
 		<>
 			<View style={ui.nav}>
-				<IconButton label="返回列表" icon={ChevronLeft} press={back} />
+				<IconButton label="返回" icon={ChevronLeft} press={back} disabled={!!creating} />
+				<Text style={[ui.title, { color: c.ink }]}>新建会话</Text>
+				<IconButton
+					label="刷新项目"
+					icon={RefreshCw}
+					disabled={!!creating}
+					press={() => {
+						setError("");
+						source.resume();
+					}}
+				/>
 			</View>
-			<ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 22, gap: 16 }}>
-				<Monitor size={32} color={c.brand} />
-				<Text style={[ui.title, { fontSize: 24, color: c.ink }]}>连接电脑</Text>
-				<Text style={{ color: c.muted, fontSize: 15, lineHeight: 24 }}>
-					输入直连网关的 HTTPS 地址和一次性配对码。连接后，发送的消息会在电脑上执行真实任务。
-				</Text>
-				{["网关地址", "8 位配对码"].map((label, i) => (
-					<TextInput
-						key={label}
-						ref={i ? pin : undefined}
-						accessibilityLabel={label}
-						placeholderTextColor={c.muted}
-						placeholder={i ? label : "https://gateway.example.com"}
-						style={{ backgroundColor: c.subtle, color: c.ink, borderRadius: 14, padding: 15, fontSize: 16 }}
-						autoCapitalize={i ? "characters" : "none"}
-						autoCorrect={false}
-						autoComplete={i ? "one-time-code" : "url"}
-						keyboardType={i ? "default" : "url"}
-						secureTextEntry={!!i}
-						value={i ? code : url}
-						onChangeText={i ? setCode : setUrl}
-						editable={!busy}
-					/>
-				))}
-				{!!error && (
-					<Text accessibilityRole="alert" style={{ color: c.warning }}>
-						{error}
-					</Text>
+			<FlatList
+				data={projects ?? []}
+				keyExtractor={(p) => p.cwd}
+				contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 20 }}
+				ListHeaderComponent={
+					<>
+						{!!hint && (
+							<Text accessibilityRole="alert" style={[ui.body, { color: c.warning }]}>
+								{hint}
+							</Text>
+						)}
+						{source.folderless && (
+							<Pressable
+								accessibilityRole="button"
+								disabled={!!creating}
+								onPress={() => create({ folderless: true })}
+								style={[
+									ui.row,
+									{ padding: 16, borderRadius: 16, backgroundColor: c.subtle, gap: 14, marginVertical: 10 },
+								]}
+							>
+								<MessageCircle size={20} color={c.brand} />
+								<View style={ui.grow}>
+									<Text style={[ui.body, { color: c.ink }]}>无文件夹对话</Text>
+									<Text style={[ui.fine, { color: c.muted }]}>使用电脑上的独立工作目录</Text>
+								</View>
+								{creating && "folderless" in creating ? (
+									<ActivityIndicator color={c.brand} />
+								) : (
+									<ChevronRight size={18} color={c.muted} />
+								)}
+							</Pressable>
+						)}
+						<Text style={[ui.fine, { color: c.muted, marginTop: 18, marginBottom: 6 }]}>选择电脑上的项目</Text>
+					</>
+				}
+				ListEmptyComponent={
+					!hint ? (
+						projects ? (
+							<Text style={[ui.body, { color: c.muted }]}>还没有可用项目，请先在电脑上添加。</Text>
+						) : (
+							<ActivityIndicator color={c.brand} />
+						)
+					) : undefined
+				}
+				renderItem={({ item }) => (
+					<Pressable
+						accessibilityRole="button"
+						disabled={!!creating || !source.canCreate}
+						onPress={() => create({ cwd: item.cwd })}
+						style={({ pressed }) => [
+							ui.row,
+							{ gap: 14, paddingVertical: 16, opacity: pressed ? 0.5 : 1, borderBottomWidth: 1, borderColor: c.line },
+						]}
+					>
+						<Folder size={20} color={c.brand} />
+						<View style={ui.grow}>
+							<Text style={[ui.body, { color: c.ink }]}>{item.name || basename(item.cwd)}</Text>
+							<Text style={[ui.fine, { color: c.muted }]}>{item.cwd}</Text>
+						</View>
+						{creating && "cwd" in creating && creating.cwd === item.cwd ? (
+							<ActivityIndicator color={c.brand} />
+						) : (
+							<ChevronRight size={18} color={c.muted} />
+						)}
+					</Pressable>
 				)}
-				<Pressable
-					accessibilityRole="button"
-					disabled={!url || !code || busy}
-					onPress={submit}
-					style={[ui.action, { backgroundColor: c.brand, opacity: !url || !code || busy ? 0.55 : 1 }]}
-				>
-					{busy ? (
-						<ActivityIndicator color={c.inverse} />
-					) : (
-						<Text style={{ color: c.inverse, fontWeight: "600", fontSize: 16 }}>配对并连接</Text>
-					)}
-				</Pressable>
-				<Text style={[ui.fine, { color: c.muted }]}>
-					本次连接只保存在内存中。退出后需重新配对，可在电脑的设备管理中撤销此设备。
-				</Text>
-			</ScrollView>
+			/>
 		</>
 	);
 }
 
-function Phone({ source, change }: { source: Demo | Remote; change: (s: Demo | Remote) => void }) {
+type Page = "chat" | "list" | "fromList" | "fromChat";
+
+function Phone({ source, exit }: { source: Demo | Remote; exit: (notice: string) => void }) {
 	const c = usePalette();
 	const remote = source instanceof Remote;
 	const [id, setId] = useState(remote ? "" : "search");
-	const [page, setPage] = useState<"chat" | "list" | "pair">(remote ? "list" : "chat");
+	const [page, setPage] = useState<Page>(remote ? "list" : "chat");
 	const [opening, setOpening] = useState("");
 	const [error, setError] = useState("");
-	const [drafts] = useState(() => new Map<string, string>());
+	const [query, setQuery] = useState("");
 	const [, refresh] = useReducer((value: number) => value + 1, 0);
 	useEffect(() => {
 		source.onChange = refresh;
@@ -135,125 +166,178 @@ function Phone({ source, change }: { source: Demo | Remote; change: (s: Demo | R
 			source.onChange = () => {};
 		};
 	}, [source, remote]);
-	const menu = () => {
-		setPage("list");
-		if (remote) void source.refresh();
-	};
-	const create = () => {
-		if (!remote) {
-			setId(source.create());
-			setPage("chat");
-		}
-	};
+	const revoked = remote && source.revoked;
+	const blocked = remote && (source.status === "failed" || source.member);
 	useEffect(() => {
+		if (blocked) {
+			setId("");
+			setPage("list");
+			setQuery("");
+			setError("");
+		}
+		if (revoked) exit("配对已失效，请在电脑上生成新的配对码。");
+	}, [blocked, revoked, exit]);
+	useEffect(() => {
+		if (page !== "chat") return;
 		const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-			if (page === "pair") setPage("list");
-			else if (page === "chat") setPage("list");
-			else return false;
+			setPage("list");
+			if (remote) void source.refresh();
 			return true;
 		});
 		return () => sub.remove();
-	}, [page]);
+	}, [page, source, remote]);
+	const menu = () => {
+		setPage("list");
+		setError("");
+		if (remote) void source.refresh();
+	};
+	const chat = (next: string) => {
+		setId(next);
+		setPage("chat");
+		setQuery("");
+		setError("");
+	};
+	const create = () => {
+		if (!remote) return chat(source.create());
+		setPage(page === "chat" ? "fromChat" : "fromList");
+		source.resume();
+	};
 	async function open(next: string) {
 		if (opening) return;
 		setOpening(next);
 		setError("");
 		try {
 			if (remote) await source.open(next);
-			setId(next);
-			setPage("chat");
+			chat(next);
 		} catch {
 			setError("暂时无法打开此会话，请刷新后重试。");
 		} finally {
 			setOpening("");
 		}
 	}
-	if (page === "pair") return <Connect back={() => setPage("list")} done={change} />;
-	if (page === "chat") return <Chat key={id} id={id} source={source} menu={menu} create={create} drafts={drafts} />;
+	const leave = () => {
+		if (!remote || Platform.OS === "web" || source.status === "failed") return exit("");
+		Alert.alert("断开并忘记此电脑？", "手机会清除连接和草稿，电脑上的任务仍将继续。再次连接需要新的配对码。", [
+			{ text: "取消", style: "cancel" },
+			{ text: "忘记此电脑", style: "destructive", onPress: () => exit("") },
+		]);
+	};
+	if (!blocked && remote && (page === "fromList" || page === "fromChat"))
+		return <Projects source={source} back={() => setPage(page === "fromChat" ? "chat" : "list")} done={chat} />;
+	if (!blocked && page === "chat") return <Chat key={id} id={id} source={source} menu={menu} create={create} />;
 	const list = source.list();
-	const hint = remote
-		? source.status === "failed"
-			? "连接已失效，请断开后重新配对。"
-			: source.status !== "connected"
-				? "正在连接电脑…"
-				: source.error || error || (!list.length ? "请先在电脑上开始一个会话。" : "")
-		: "";
+	const hint = remote ? source.connectionHint || source.error || error : "";
+	const disabled = !!opening || (remote && !source.canCreate);
 	return (
 		<>
 			<View style={ui.nav}>
-				{id ? (
+				{id && !blocked ? (
 					<IconButton label="返回对话" icon={X} press={() => setPage("chat")} disabled={!!opening} />
+				) : remote ? (
+					<IconButton label="刷新" icon={RefreshCw} press={() => source.resume()} disabled={!!opening || blocked} />
 				) : (
 					<View style={{ width: 44 }} />
 				)}
-				<Text numberOfLines={1} style={[ui.title, { color: c.ink }]}>
+				<Text numberOfLines={1} style={[ui.title, { color: c.ink, flexShrink: 1 }]}>
 					{remote ? source.name : "本地演示"}
 				</Text>
-				{remote ? (
-					<IconButton label="刷新" icon={RefreshCw} press={() => source.resume()} />
-				) : (
-					<IconButton label="新建演示会话" icon={SquarePen} press={create} />
-				)}
+				<IconButton label={remote ? "新建会话" : "新建演示会话"} icon={SquarePen} disabled={disabled} press={create} />
 			</View>
-			<ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingVertical: 10 }}>
-				<Text style={{ color: c.ink, fontWeight: "600", fontSize: 26, marginBottom: 15 }}>会话</Text>
+			<View style={{ paddingHorizontal: 20, paddingBottom: 12, gap: 12 }}>
+				<View style={ui.row}>
+					<Text style={[ui.grow, { color: c.ink, fontWeight: "600", fontSize: 26 }]}>会话</Text>
+					{remote && !!id && !blocked && (
+						<IconButton label="刷新" icon={RefreshCw} press={() => source.resume()} disabled={!!opening} />
+					)}
+				</View>
+				{remote && !blocked && (
+					<View style={[ui.row, { backgroundColor: c.subtle, paddingHorizontal: 14, borderRadius: 14 }]}>
+						<Search size={17} color={c.muted} />
+						<TextInput
+							accessibilityLabel="搜索会话"
+							placeholder="搜索会话或项目"
+							value={query}
+							onChangeText={setQuery}
+							placeholderTextColor={c.muted}
+							autoCorrect={false}
+							autoCapitalize="none"
+							style={[ui.grow, { minHeight: 44, fontSize: 16, color: c.ink }]}
+						/>
+						{!!query && <IconButton label="清空搜索" icon={X} press={() => setQuery("")} />}
+					</View>
+				)}
 				{!!hint && <Text style={[ui.body, { color: c.muted }]}>{hint}</Text>}
-				{[true, false].map((waiting) => {
-					const items = list.filter((s) => !!s.waiting === waiting);
-					return (
-						!!items.length && (
-							<View key={String(waiting)} style={{ marginBottom: 18 }}>
-								<Text style={[ui.fine, { color: c.muted, paddingVertical: 6 }]}>{waiting ? "等你确认" : "最近"}</Text>
-								{items.map((s) => (
-									<Pressable
-										accessibilityRole="button"
-										key={s.id}
-										onPress={() => open(s.id)}
-										disabled={!!opening || (remote && source.status !== "connected")}
-										style={({ pressed }) => [
-											ui.row,
-											{
-												gap: 13,
-												paddingVertical: 14,
-												opacity: pressed ? 0.5 : 1,
-												borderBottomWidth: 1,
-												borderColor: c.line,
-											},
-										]}
-									>
-										{waiting ? (
-											<ShieldQuestion size={20} color={c.brand} />
-										) : (
-											<MessageCircle size={20} color={c.muted} />
-										)}
-										<View style={ui.grow}>
-											<Text numberOfLines={1} style={[ui.body, { color: c.ink, fontWeight: "500" }]}>
-												{s.title}
-											</Text>
-											<Text style={[ui.fine, { color: c.muted }]}>
-												{s.project}
-												{s.running && !waiting ? " · 进行中" : ""}
-											</Text>
-										</View>
-										{opening === s.id ? (
-											<ActivityIndicator color={c.brand} />
-										) : (
-											<ChevronRight color={c.muted} size={18} />
-										)}
-									</Pressable>
-								))}
-							</View>
-						)
-					);
-				})}
-			</ScrollView>
+			</View>
+			<SectionList<Thread>
+				style={ui.grow}
+				contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12 }}
+				keyboardShouldPersistTaps="handled"
+				keyboardDismissMode="on-drag"
+				sections={sections(list, query)}
+				keyExtractor={(s) => s.id}
+				ListEmptyComponent={
+					!hint && remote ? (
+						<View style={[ui.center, { paddingVertical: 40, gap: 14 }]}>
+							{!source.projects && !source.projectError ? (
+								<ActivityIndicator color={c.brand} />
+							) : (
+								<Text style={[ui.body, { color: c.muted }]}>{query.trim() ? "没有匹配的会话" : "还没有会话"}</Text>
+							)}
+							{!query.trim() && (
+								<Pressable
+									accessibilityRole="button"
+									style={[ui.action, { backgroundColor: c.brand }]}
+									onPress={create}
+								>
+									<Text style={{ color: c.inverse, fontWeight: "600" }}>新建会话</Text>
+								</Pressable>
+							)}
+						</View>
+					) : undefined
+				}
+				renderSectionHeader={({ section }) => (
+					<Text style={[ui.fine, { backgroundColor: c.paper, color: c.muted, paddingVertical: 8 }]}>
+						{section.title}
+					</Text>
+				)}
+				renderItem={({ item: s }) => (
+					<Pressable
+						accessibilityRole="button"
+						onPress={() => open(s.id)}
+						disabled={disabled}
+						style={({ pressed }) => [
+							ui.row,
+							{ gap: 13, paddingVertical: 14, opacity: pressed ? 0.5 : 1, borderBottomWidth: 1, borderColor: c.line },
+						]}
+					>
+						{s.waiting ? (
+							<ShieldQuestion size={20} color={c.brand} />
+						) : (
+							<MessageCircle size={20} color={s.running ? c.brand : c.muted} />
+						)}
+						<View style={ui.grow}>
+							<Text numberOfLines={1} style={[ui.body, { color: c.ink, fontWeight: "500" }]}>
+								{source.drafts.get(s.id)?.trim() ? "草稿 · " : ""}
+								{s.title}
+							</Text>
+							<Text numberOfLines={1} style={[ui.fine, { color: c.muted }]}>
+								{s.project}
+							</Text>
+						</View>
+						{opening === s.id ? <ActivityIndicator color={c.brand} /> : <ChevronRight color={c.muted} size={18} />}
+					</Pressable>
+				)}
+			/>
 			<Pressable
 				accessibilityRole="button"
+				disabled={!!opening}
 				style={[ui.row, ui.action, { margin: 16, backgroundColor: c.subtle }]}
-				onPress={() => (remote ? change(new Demo()) : setPage("pair"))}
+				onPress={leave}
 			>
 				<Monitor size={18} color={c.brand} />
-				<Text style={{ color: c.brand, fontWeight: "600" }}>{remote ? "断开并返回演示" : "连接电脑"}</Text>
+				<Text style={{ color: c.brand, fontWeight: "600" }}>
+					{remote ? (Platform.OS === "web" ? "断开连接" : "断开并忘记此电脑") : "连接电脑"}
+				</Text>
 			</Pressable>
 		</>
 	);
@@ -261,8 +345,24 @@ function Phone({ source, change }: { source: Demo | Remote; change: (s: Demo | R
 
 export function App() {
 	const c = usePalette();
-	const [source, change] = useState<Demo | Remote>(() => new Demo());
-	useEffect(() => () => source.dispose(), [source]);
+	const [source, change] = useState<Demo | Remote | undefined>(() => (Platform.OS === "web" ? new Demo() : undefined));
+	const [notice, setNotice] = useState("");
+	useEffect(() => () => source?.dispose(), [source]);
+	const exit = useCallback(
+		async (message: string) => {
+			if (source instanceof Remote && Platform.OS !== "web") {
+				try {
+					await forgetPairing();
+				} catch {
+					Alert.alert("未能清除连接", "请重试，或在电脑的设备管理中吊销此设备。");
+					return;
+				}
+			}
+			setNotice(message);
+			change(undefined);
+		},
+		[source],
+	);
 	const { width, height } = useWindowDimensions();
 	const preview = Platform.OS === "web" && width > 580 && height > 620;
 	return (
@@ -284,7 +384,7 @@ export function App() {
 					]}
 				>
 					<KeyboardAvoidingView style={ui.grow} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-						<Phone key={source instanceof Remote ? "remote" : "demo"} source={source} change={change} />
+						{source ? <Phone source={source} exit={exit} /> : <Connect done={change} notice={notice} />}
 					</KeyboardAvoidingView>
 				</SafeAreaView>
 			</View>

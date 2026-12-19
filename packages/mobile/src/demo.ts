@@ -56,6 +56,7 @@ export class Demo {
 		["code", seed("code", "搜索代码示例", "Atlas", "看看去重的代码。", example)],
 	]);
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
+	readonly drafts = new Map<string, string>();
 	private next = 1;
 	onChange = () => {};
 	get(id: string) {
@@ -183,6 +184,7 @@ export class Demo {
 		});
 	}
 	dispose() {
+		this.drafts.clear();
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
 	}

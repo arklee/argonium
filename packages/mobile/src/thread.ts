@@ -4,6 +4,24 @@ export type Message = { id: string; role: "user" | "assistant" | "error"; text: 
 export type Thread = { id: string; title: string; project: string; waiting?: boolean; running?: boolean };
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 
+export function sections(threads: Thread[], query: string) {
+	const search = query.trim().toLowerCase();
+	const waiting: Thread[] = [];
+	const running: Thread[] = [];
+	const recent: Thread[] = [];
+	for (const thread of threads) {
+		if (search && ![thread.title, thread.project].some((value) => value.toLowerCase().includes(search))) continue;
+		if (thread.waiting) waiting.push(thread);
+		else if (thread.running) running.push(thread);
+		else recent.push(thread);
+	}
+	return [
+		{ title: "等你确认", data: waiting },
+		{ title: "进行中", data: running },
+		{ title: "最近", data: recent },
+	].filter((section) => section.data.length);
+}
+
 // A tool call ends a provisional answer. Keep only the text after the last call,
 // including consecutive text-only items. Never copy tool output or reasoning into the chat.
 export function messages(state: Pick<SessionState, "items" | "lastRunOutcome">) {

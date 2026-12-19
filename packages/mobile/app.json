@@ -10,6 +10,7 @@
 			"userInterfaceStyle": "automatic"
 		},
 		"android": { "package": "app.argonium.mobile" },
+		"plugins": [["expo-secure-store", { "faceIDPermission": false }]],
 		"web": { "bundler": "metro" }
 	}
 }

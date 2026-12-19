@@ -30,13 +30,11 @@ export function Chat({
 	source,
 	menu,
 	create,
-	drafts,
 }: {
 	id: string;
 	source: Demo | Remote;
 	menu: () => void;
 	create: () => void;
-	drafts: Map<string, string>;
 }) {
 	const c = usePalette();
 	const session = source.get(id);
@@ -46,7 +44,7 @@ export function Chat({
 	const [below, setBelow] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const lock = useRef(false);
-	const [draft, setDraft] = useState(drafts.get(id) ?? "");
+	const [draft, setDraft] = useState(source.drafts.get(id) ?? "");
 	const [error, setError] = useState("");
 	const items = session?.items;
 	const lastRunOutcome = session?.lastRunOutcome;
@@ -57,7 +55,8 @@ export function Chat({
 	const activity = session && progress(session);
 	const ready = !!session && (!remote || source.ready(id));
 	const write = (value: string) => {
-		drafts.set(id, value);
+		if (value) source.drafts.set(id, value);
+		else source.drafts.delete(id);
 		setDraft(value);
 		setError("");
 	};
@@ -86,34 +85,40 @@ export function Chat({
 			bottom();
 			if (remote) await source.send(id, text.trim(), randomUUID());
 			else source.send(id, text.trim());
-			write("");
+			if (source.drafts.get(id) === text) write("");
 		});
 	const decide = (allow: boolean) =>
 		run(() => {
 			if (!prompt) return;
 			return remote ? source.respond(id, prompt, allow) : source.respond(id, prompt.id, allow);
 		});
+	const thread = source.list().find((s) => s.id === id);
 	const subtitle =
-		remote && source.status === "failed"
-			? "连接已失效，请重新配对"
+		remote && source.connectionHint
+			? source.connectionHint
 			: !ready
 				? session?.readOnly
 					? "只读会话"
 					: "连接或同步中"
-				: `${basename(session.cwd)} · ${remote ? source.name : "本地演示"}`;
+				: `${session.folderless ? "无文件夹" : thread?.project || basename(session.cwd)} · ${remote ? source.name : "本地演示"}`;
 	return (
 		<>
 			<View style={[ui.nav, { borderBottomWidth: 1, borderColor: c.line }]}>
 				<IconButton label="会话列表" icon={Menu} press={menu} />
 				<View style={[ui.grow, ui.center, { gap: 2 }]}>
 					<Text numberOfLines={1} style={[ui.title, { color: c.ink }]}>
-						{session?.name || source.list().find((s) => s.id === id)?.title || "新对话"}
+						{session?.name || thread?.title || "新对话"}
 					</Text>
 					<Text numberOfLines={1} style={[ui.fine, { color: c.muted }]}>
 						{subtitle}
 					</Text>
 				</View>
-				{remote ? <View style={{ width: 44 }} /> : <IconButton label="新建演示会话" icon={SquarePen} press={create} />}
+				<IconButton
+					label={remote ? "新建会话" : "新建演示会话"}
+					icon={SquarePen}
+					disabled={busy || (remote && !source.canCreate)}
+					press={create}
+				/>
 			</View>
 			<FlatList
 				ref={list}

@@ -1,8 +1,31 @@
 import type { Interaction } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Demo } from "../src/demo";
-import { address } from "../src/remote";
-import { blocks, commandFor, messages, progress } from "../src/thread";
+import { address, pair, visibleProjects } from "../src/remote";
+import { blocks, commandFor, messages, progress, sections } from "../src/thread";
+
+describe("mobile navigation", () => {
+	it("gives approvals priority over running sessions and searches the title or project", () => {
+		const demo = new Demo();
+		const threads = demo.list().map((s, i) => ({ ...s, running: i !== 1, waiting: i === 2 }));
+		expect(sections(threads, "").map((s) => s.data.map((row) => row.id))).toEqual([["code"], ["search"], ["notes"]]);
+		expect(sections(threads, "  AtLaS ").map((s) => s.title)).toEqual(["等你确认", "进行中"]);
+		expect(sections(threads, "笔记")[0]?.data[0]?.id).toBe("notes");
+		expect(sections(threads, "missing")).toEqual([]);
+		demo.dispose();
+	});
+
+	it("shows pinned and newly added projects first and excludes hidden paths", () => {
+		const projects = [
+			{ cwd: "/old" },
+			{ cwd: "/hidden", hidden: true, pinned: true },
+			{ cwd: "/new", addedAt: 100 },
+			{ cwd: "/pinned", name: "Atlas", pinned: true },
+		];
+		expect(visibleProjects(projects).map((p) => p.cwd)).toEqual(["/pinned", "/new", "/old"]);
+		expect(projects[0]?.cwd).toBe("/old");
+	});
+});
 
 describe("phone transcript", () => {
 	it("keeps the answer after the last tool and never surfaces reasoning, arguments or raw logs", () => {
@@ -116,6 +139,25 @@ describe("local conversation", () => {
 });
 
 describe("direct connection and decisions", () => {
+	it("validates the origin and short code before contacting the gateway, and accepts only device tokens", async () => {
+		const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ token: "owner-secret" }) });
+		vi.stubGlobal("fetch", send);
+		try {
+			const { signal } = new AbortController();
+			await expect(pair("http://192.168.0.2", "ABCD1234", signal)).rejects.toThrow();
+			await expect(pair("https://example.org", "invalid", signal)).rejects.toThrow();
+			expect(send).not.toHaveBeenCalled();
+			await expect(pair("wss://example.org/", " abcd-1234 ", signal)).rejects.toThrow("设备凭据无效");
+			expect(send).toHaveBeenCalledWith(
+				"https://example.org/pair",
+				expect.objectContaining({ method: "POST", redirect: "error", signal }),
+			);
+			expect(JSON.parse(send.mock.calls[0]![1].body)).toEqual({ code: "ABCD1234", name: "Argonium Mobile" });
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it("normalizes origins and restricts cleartext to loopback", () => {
 		expect(address("wss://example.org/")).toBe("https://example.org");
 		expect(address("ws://127.0.0.1:9012")).toBe("http://127.0.0.1:9012");
