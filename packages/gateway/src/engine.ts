@@ -1187,7 +1187,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	registry.install(codingTools);
 	registry.install(Approvals);
 	registry.install(modelSelection);
-	const remoteCompaction = codexCompact((): Harness => harness, prepareRequest);
+	const remoteCompaction = codexCompact((): Harness => harness, prepareRequest, models.models);
 	registry.install(remoteCompaction);
 	// What a subagent is told about being one, and what the others are told they can start.
 	const childOf = (conversationId: unknown) => {

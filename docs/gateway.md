@@ -176,6 +176,10 @@ description: Review the current git diff for missing tests and risky behavior.
 
 自动和手动压缩沿用 Pi Durable 选出的历史前缀，近期消息原样保留。[网关](../packages/gateway/src/codex-compact.ts)直接用 Pi AI 实现[两种远程压缩协议](../packages/gateway/src/responses-compact.ts)，不依赖外部扩展。Codex Responses 使用 `compaction_trigger`（Remote V2），复用会话缓存键，按原顺序保留提示词和工具变更。OpenAI 和 Azure Responses 使用原推理端点下的 `/responses/compact`。按 API 而不是模型名选择。其他 API、接管网络请求的 Magpie 插件和带自定义摘要要求的压缩使用文本摘要。
 
+Codex 压缩会复用当前分支上最近一次成功请求实际发送的开头提示词。网关只在内存中暂存，账号、端点、模型或提示词布局不匹配时，改用历史记录重建。默认通过 SSE 压缩；仅当官方 Codex 端点明确返回 `image.context_compression: "enabled"`，且本次压缩范围内有工具返回的图片时，才尝试 WebSocket。
+
+服务端明确以 OAuth 规则拒绝压缩操作时，网关对相同账号、端点和模型暂停远程压缩 30 分钟，期间直接走文本摘要。暂停状态不跨网关重启。普通 403、限流、超时和网络错误不会触发暂停。
+
 加密检查点保存在本地会话数据库中，随历史分支恢复，不写进聊天正文。切换到不兼容的账号或接口时，网关只把原检查点交给签发方生成一次可复用的文本摘要，不向它发送新消息。首次远程压缩失败时回退到 Pi 摘要；已有检查点时先尝试带检查点生成文本摘要，无法恢复则保留原记录，不用占位符覆盖历史。
 
 ## 上下文统计

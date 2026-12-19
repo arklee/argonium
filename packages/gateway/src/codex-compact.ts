@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import { copyJson, type JsonRepresentation } from "@earendil-works/chord/json";
-import type { Api, Message, Model, Models, Usage } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, Models, MutableModels, Usage } from "@earendil-works/pi-ai";
 import {
 	AgentDoc,
 	CompactionTask,
@@ -18,7 +18,7 @@ import {
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { log } from "./config.ts";
-import { expand, protocol, type Replay, remoteCompact } from "./responses-compact.ts";
+import { compressedImages, expand, leadingPrompt, protocol, type Replay, remoteCompact } from "./responses-compact.ts";
 
 // Durable's summary hook only accepts text. Put a reference there, never ciphertext:
 // the transcript, search, token estimator and unrelated providers all see the text.
@@ -93,9 +93,111 @@ function deadline(ctx: Context) {
 	return ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
 }
 
-export function codexCompact(getHarness: () => Harness, prepareRequest: GenerationHooks["beforeRequest"]) {
+type WorkSample = {
+	route: string;
+	baseline: number;
+	reply: number;
+	responseId?: string;
+	prompt?: string;
+	images: boolean;
+};
+
+// Observe the actual work request, not compaction, speculation or recovery calls.
+// Never retain the full payload: it can include tools, images and encrypted history.
+function observeCodex(models: MutableModels) {
+	const recent = new Map<string, WorkSample>();
+	const stream = models.streamSimple.bind(models);
+	models.streamSimple = (model, request, options) => {
+		const session = options?.sessionId;
+		const first = request.messages[0];
+		if (
+			!session ||
+			options.cacheRetention === "none" ||
+			!options.onPayload ||
+			protocol(model) !== "remote-v2" ||
+			first?.role !== "system"
+		)
+			return stream(model, request, options);
+		let prompt: string | undefined;
+		let scope: Promise<string | undefined> | undefined;
+		let images = false;
+		const events = stream(model, request, {
+			...options,
+			async onPayload(payload, selected) {
+				const wire = (await options.onPayload?.(payload, selected)) ?? payload;
+				const head = leadingPrompt(wire, request.messages);
+				prompt = head && head.text.length <= 256_000 ? head.text : undefined;
+				// Fingerprinting must not delay or fail the work request.
+				scope = issuer(models, model, options.signal).catch(() => undefined);
+				return wire;
+			},
+			onProviderStreamEvent(event, selected) {
+				if (
+					!options.fetch &&
+					selected.provider === "openai-codex" &&
+					selected.baseUrl === "https://chatgpt.com/backend-api"
+				)
+					images = compressedImages(event) ?? images;
+				return options.onProviderStreamEvent?.(event, selected);
+			},
+		});
+		void events.result().then(async (reply) => {
+			const identity = await scope;
+			if (!identity || options.signal?.aborted || !["stop", "length", "toolUse"].includes(reply.stopReason)) return;
+			recent.delete(session);
+			if (recent.size >= 32) recent.delete(recent.keys().next().value!);
+			recent.set(session, {
+				route: `${identity}/${model.id}`,
+				baseline: first.timestamp,
+				reply: reply.timestamp,
+				responseId: reply.responseId,
+				prompt,
+				images,
+			});
+		});
+		return events;
+	};
+	return recent;
+}
+
+export function codexCompact(
+	getHarness: () => Harness,
+	prepareRequest: GenerationHooks["beforeRequest"],
+	models: MutableModels,
+) {
+	const recent = observeCodex(models);
+	const paused = new Map<string, number>();
 	// Both generation hooks receive the same request-phase runtime, also on provider retries.
 	const pending = new WeakMap<HookApi, Replay & { issuer: string }>();
+
+	async function workPrefix(
+		api: HookApi,
+		ctx: Context,
+		model: Model<Api>,
+		route: string,
+		sessionId: string | undefined,
+		prefix: Message[],
+	) {
+		const sample = sessionId && recent.get(sessionId);
+		if (!sample || sample.route !== route || prefix[0]?.role !== "system" || sample.baseline !== prefix[0].timestamp)
+			return;
+		// A reset can keep the session ID. Check that the successful reply is still
+		// on this branch, even if Durable is retaining that turn outside the cut.
+		const matches = (m: Message) =>
+			m.role === "assistant" &&
+			m.timestamp === sample.reply &&
+			m.responseId === sample.responseId &&
+			m.provider === model.provider &&
+			m.model === model.id;
+		if (!prefix.some(matches)) {
+			const conversation = await getHarness().conversation(api.conversationId, ctx);
+			if (!(await conversation?.context(ctx))?.messages.some(matches)) return;
+		}
+		return {
+			prompt: sample.prompt,
+			socket: sample.images && prefix.some((m) => m.role === "toolResult" && m.content.some((p) => p.type === "image")),
+		};
+	}
 
 	async function textSummary(
 		api: HookApi,
@@ -174,7 +276,8 @@ export function codexCompact(getHarness: () => Harness, prepareRequest: Generati
 							prefix[0] = { role: "user", content: `Earlier conversation summary:\n${text}`, timestamp: api.now() };
 						}
 					}
-					if (scope && !instructions) {
+					const route = `${scope}/${model.id}`;
+					if (scope && !instructions && (paused.get(route) ?? 0) <= api.now()) {
 						try {
 							// Durable stores the initial system entry after the first input. Only
 							// that baseline leads the request; later updates stay where they occurred.
@@ -182,9 +285,16 @@ export function codexCompact(getHarness: () => Harness, prepareRequest: Generati
 							if (baseline > 0) prefix.unshift(...prefix.splice(baseline, 1));
 							const prepared = await prepareRequest({ messages: prefix }, api, ctx);
 							const sessionId = (await api.snapshot(ProviderDoc, api.conversationId, ctx))?.sessionId;
+							const work = await workPrefix(api, ctx, model, route, sessionId, prefix);
 							const { history, usage } = await remoteCompact(api.models, model, prepared?.messages ?? prefix, signal, {
 								prior,
 								sessionId,
+								...work,
+								onDenied() {
+									if (signal.aborted) return;
+									if (paused.size >= 128) paused.delete(paused.keys().next().value!);
+									paused.set(route, api.now() + 30 * 60_000);
+								},
 								thinkingLevel: agent.thinkingLevel,
 							});
 							const id = randomUUID();
