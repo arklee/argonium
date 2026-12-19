@@ -1,4 +1,4 @@
-import { ChevronRight, Layers2, TriangleAlert } from "lucide-react";
+import { ChevronRight, Layers2 } from "lucide-react";
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
@@ -119,9 +119,8 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					<button
 						type="button"
 						onClick={revealFailure}
-						className="flex shrink-0 items-center gap-1 rounded px-1 py-1 font-medium text-destructive hover:bg-destructive/5"
+						className="shrink-0 rounded-md px-1.5 py-1 text-xs tabular-nums text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<TriangleAlert className="size-3.5" />
 						{t("tools.failures", { count: failed.length })}
 					</button>
 				)}

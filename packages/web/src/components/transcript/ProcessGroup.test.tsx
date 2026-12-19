@@ -41,3 +41,10 @@ it("ignores waits of calls outside the group", () => {
 	const other = { ...call, toolCallId: "other", status: "running" as const, waitingNamespaces: ["mcp__docs"] };
 	expect(header({ vm: { ...call, status: "running" }, other })).not.toContain("tools.waitingMcp");
 });
+
+it("renders failure summary in muted gray without destructive styling", () => {
+	const html = header({ vm: { ...call, status: "error" } });
+	expect(html).toContain("tools.failures");
+	expect(html).not.toContain("text-destructive");
+	expect(html).toContain("text-muted-foreground");
+});
