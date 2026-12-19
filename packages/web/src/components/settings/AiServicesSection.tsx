@@ -1,9 +1,10 @@
 import type { AiServiceChange, AiServiceChoice, AiServiceInfo, AiServiceKind } from "@argonium/shared";
-import { ChevronRight, Globe, ImageIcon, Mic } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Globe, ImageIcon, Mic } from "lucide-react";
+import { type Ref, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SelectGroup, SelectItem, SelectLabel } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { VoiceSettings } from "@/components/VoicePreferences";
 import { type Dictation, dictationHint, startDictation } from "@/lib/dictation";
@@ -11,6 +12,8 @@ import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 import { ImageModelPicker, imageModelFor } from "./ImageModelPicker";
+import { Group, Row, SettingsSelect } from "./parts";
+import { ServiceRow } from "./ServiceRow";
 import { SkydiveSection } from "./SkydiveSection";
 
 const icons = { search: Globe, voice: Mic, image: ImageIcon };
@@ -21,6 +24,7 @@ export function AiServicesSection() {
 	const [services, set] = useState<AiServiceInfo[]>();
 	const [error, fail] = useState("");
 	const [open, expand] = useState<AiServiceKind>();
+	const dictation = useRef<HTMLButtonElement>(null);
 	const connection = useApp((s) => s.connection);
 	useEffect(() => {
 		const client = getClient();
@@ -53,26 +57,40 @@ export function AiServicesSection() {
 			</p>
 		);
 	if (!services) return <p className="text-sm text-muted-foreground">{t("settings.aiServices.load")}</p>;
+	const live = connection?.status === "connected" && connection.capabilities.includes("audio.live");
+	const skydive = connection?.status === "connected" && connection.capabilities.includes("skydive.offer");
+	function configureVoice() {
+		expand("voice");
+		requestAnimationFrame(() => {
+			dictation.current?.focus({ preventScroll: true });
+			dictation.current?.scrollIntoView({ block: "start" });
+		});
+	}
 	return (
-		<div className="divide-y divide-foreground/[0.08]">
-			{connection?.status === "connected" && connection.capabilities.includes("audio.live") && (
-				<VoiceSettings configureVoice={() => expand("voice")} />
+		<>
+			{(live || skydive) && (
+				<Group title={t("settings.aiServices.interactive")}>
+					{live && <VoiceSettings configureVoice={configureVoice} />}
+					{skydive && (
+						<SkydiveSection
+							accounts={services.find((s) => s.kind === "voice")?.choices.filter((c) => c.ready && c.codexOAuth) ?? []}
+						/>
+					)}
+				</Group>
 			)}
-			{connection?.status === "connected" && connection.capabilities.includes("skydive.offer") && (
-				<SkydiveSection
-					accounts={services.find((s) => s.kind === "voice")?.choices.filter((c) => c.ready && c.codexOAuth) ?? []}
-				/>
-			)}
-			{services.map((s) => (
-				<Service
-					key={JSON.stringify([s.kind, s.source, s.model, s.enabled, s.baseUrl])}
-					info={s}
-					open={open === s.kind}
-					expand={(v) => expand(v ? s.kind : undefined)}
-					update={set}
-				/>
-			))}
-		</div>
+			<Group title={t("settings.aiServices.gateway")}>
+				{services.map((s) => (
+					<Service
+						key={JSON.stringify([s.kind, s.source, s.model, s.enabled, s.baseUrl])}
+						info={s}
+						open={open === s.kind}
+						expand={(v) => expand(v ? s.kind : undefined)}
+						update={set}
+						triggerRef={s.kind === "voice" ? dictation : undefined}
+					/>
+				))}
+			</Group>
+		</>
 	);
 }
 
@@ -81,11 +99,13 @@ function Service({
 	open,
 	expand,
 	update,
+	triggerRef,
 }: {
 	info: AiServiceInfo;
 	open: boolean;
 	expand: (v: boolean) => void;
 	update: (s: AiServiceInfo[]) => void;
+	triggerRef?: Ref<HTMLButtonElement>;
 }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "settings.aiServices" });
 	const { t: common } = useTranslation();
@@ -109,7 +129,6 @@ function Service({
 			? choices.find((x) => x.modelRef?.provider === current.provider && x.modelRef.id === current.id)
 			: c;
 	const effective = resolve(saved);
-	const Icon = icons[kind];
 	const label = (c: AiServiceChoice) =>
 		c.type === "current" || c.type === "custom"
 			? t(c.type)
@@ -214,90 +233,71 @@ function Service({
 						? t("fetch")
 						: t("only");
 	return (
-		<section className="@container">
-			<div className="flex items-center gap-3 py-1">
-				<button
-					type="button"
-					aria-expanded={open}
-					className="flex min-w-0 flex-1 items-center gap-3 rounded-lg py-3 text-left hover:bg-foreground/[0.025]"
-					onClick={() => {
-						if (open) reset();
-						expand(!open);
-					}}
+		<ServiceRow
+			icon={icons[kind]}
+			title={t(kind)}
+			summary={summary}
+			triggerRef={triggerRef}
+			open={open}
+			onOpenChange={(next) => {
+				if (!next) reset();
+				expand(next);
+			}}
+			status={
+				<span
+					className={cn(
+						"shrink-0 text-xs text-muted-foreground",
+						info.enabled && !effective?.ready ? "text-destructive" : "@max-xs:sr-only",
+					)}
 				>
-					<Icon className="size-[18px] shrink-0 text-muted-foreground" />
-					<span className="min-w-0 flex-1">
-						<span className="text-sm font-medium">{t(kind)}</span>
-						<span className="mt-0.5 block truncate text-[13px] text-muted-foreground" title={summary}>
-							{summary}
-						</span>
-					</span>
-					<span
-						className={cn(
-							"shrink-0 text-xs text-muted-foreground",
-							info.enabled &&
-								(effective?.ready ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"),
-						)}
-					>
-						{status}
-					</span>
-					<ChevronRight
-						className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-					/>
-				</button>
-				<Switch aria-label={t(kind)} checked={info.enabled} disabled={busy} onCheckedChange={toggle} />
-			</div>
+					{status}
+				</span>
+			}
+			toggle={<Switch aria-label={t(kind)} checked={info.enabled} disabled={busy} onCheckedChange={toggle} />}
+		>
 			{open && (
 				<form
-					className="mb-4 space-y-3 rounded-xl bg-foreground/[0.035] p-4 text-[13px]"
+					className="space-y-3 text-[13px] [&>:first-child]:mb-0"
 					onSubmit={(e) => {
 						e.preventDefault();
 						if (dirty && !busy && selected && !needsKey) void request(config);
 					}}
 				>
-					<label className="flex flex-col gap-2 @sm:flex-row @sm:items-center @sm:justify-between">
-						{t("source")}
-						<select
-							aria-label={t("source")}
-							className="h-9 w-full min-w-0 rounded-lg border bg-background px-2 text-[13px] @sm:max-w-[70%]"
+					<Row responsive label={t("source")}>
+						<SettingsSelect
+							ariaLabel={t("source")}
+							placeholder={t("choose")}
 							value={selected ? source : ""}
-							onChange={(e) => {
-								select(e.target.value);
+							disabled={!choices.length}
+							onChange={(value) => {
+								select(value);
 								notify(undefined);
 								setKey("");
 								setWorkspace(undefined);
-								const choice = choices.find((c) => c.id === e.target.value);
+								const choice = choices.find((c) => c.id === value);
 								const previous = choice?.custom;
-								setModel(
-									previous?.model ?? (e.target.value === info.source ? (info.model ?? "") : imageModelFor(choice)),
-								);
-								setUrl(previous?.baseUrl ?? (e.target.value === info.source ? (info.baseUrl ?? "") : ""));
+								setModel(previous?.model ?? (value === info.source ? (info.model ?? "") : imageModelFor(choice)));
+								setUrl(previous?.baseUrl ?? (value === info.source ? (info.baseUrl ?? "") : ""));
 							}}
 						>
-							<option value="" disabled>
-								{t("choose")}
-							</option>
 							{(["current", "provider", "service", "custom", "model"] as const).map((type) => {
 								const options = choices
 									.filter((c) => c.type === type)
 									.map((c) => (
-										<option key={c.id} value={c.id}>
+										<SelectItem key={c.id} value={c.id}>
 											{label(c)}
 											{!c.ready && c.type !== "custom" ? ` · ${t(c.type === "service" ? "keyMissing" : "login")}` : ""}
-										</option>
+										</SelectItem>
 									));
 								return options.length ? (
-									type === "current" || type === "custom" ? (
-										options
-									) : (
-										<optgroup key={type} label={t(type)}>
-											{options}
-										</optgroup>
-									)
+									<SelectGroup key={type}>
+										{type !== "current" && type !== "custom" && <SelectLabel>{t(type)}</SelectLabel>}
+										{options}
+									</SelectGroup>
 								) : null;
 							})}
-						</select>
-					</label>
+						</SettingsSelect>
+					</Row>
 					{custom && (
 						<label htmlFor="ai-voice-url" className="block space-y-1">
 							<span>{t("url")}</span>
@@ -457,7 +457,7 @@ function Service({
 					{kind === "voice" && info.enabled && effective?.ready && !dirty && <VoiceTest />}
 				</form>
 			)}
-		</section>
+		</ServiceRow>
 	);
 }
 

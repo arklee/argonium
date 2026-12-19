@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getClient } from "@/stores/app";
+import { Choice, Row } from "./parts";
 
 const defaultApiModel = "gpt-image-2.6-flare";
 const presets = [
@@ -17,6 +18,10 @@ const presets = [
 ];
 export function imageModelFor(choice: AiServiceChoice | undefined) {
 	return choice?.image?.savedModel ?? (choice?.image?.route === "openai" ? defaultApiModel : "");
+}
+
+export function imageModelIds(choice: AiServiceChoice, listed: string[] = []) {
+	return [...new Set([...presets, ...(choice.image?.route === "codex" ? ["gpt-image-2.5"] : []), ...listed])];
 }
 
 export function ImageModelPicker({
@@ -34,8 +39,14 @@ export function ImageModelPicker({
 	const [listed, setListed] = useState<string[]>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState(false);
-	const [manual, setManual] = useState(!!model && !presets.includes(model) && !(codex && model === "gpt-image-2.5"));
-	const options = [...new Set([...presets, ...(codex ? ["gpt-image-2.5"] : []), ...(listed ?? [])])];
+	const [manual, setManual] = useState(() => !!model && !imageModelIds(choice).includes(model));
+	const label = t(codex ? "requestedModel" : "modelId");
+	const value = manual ? "__custom" : model || (codex ? "__auto" : "gpt-image-2");
+	const options = [
+		...(codex ? [{ value: "__auto", label: t("codexAuto") }] : []),
+		...imageModelIds(choice, listed).map((id) => ({ value: id, label: listed?.includes(id) ? `✓ ${id}` : id })),
+		{ value: "__custom", label: t("customImageModel") },
+	];
 	const refresh = async () => {
 		setBusy(true);
 		setError(false);
@@ -49,44 +60,32 @@ export function ImageModelPicker({
 		}
 	};
 	return (
-		<div className="space-y-2">
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<label htmlFor="image-request-model">{t(codex ? "requestedModel" : "modelId")}</label>
-				<div className="flex min-w-0 items-center gap-1">
-					<select
-						id="image-request-model"
-						className="h-9 min-w-0 max-w-64 truncate rounded-lg border bg-background px-2 text-[13px]"
-						value={manual ? "__custom" : model || (codex ? "" : "gpt-image-2")}
-						onChange={(e) => {
-							const custom = e.target.value === "__custom";
-							setManual(custom);
-							change(custom ? "" : e.target.value);
-						}}
+		<div className="border-t border-foreground/[0.06]">
+			<Row responsive label={label}>
+				<Choice
+					ariaLabel={label}
+					value={value}
+					valueLabel={options.find((option) => option.value === value)?.label}
+					options={options}
+					onChange={(value) => {
+						setManual(value === "__custom");
+						change(value === "__custom" || value === "__auto" ? "" : value);
+					}}
+				/>
+				{api && (
+					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						disabled={busy || !choice.ready}
+						title={t("loadModels")}
+						aria-label={t("loadModels")}
+						onClick={refresh}
 					>
-						{codex && <option value="">{t("codexAuto")}</option>}
-						{options.map((id) => (
-							<option key={id} value={id}>
-								{listed?.includes(id) ? "✓ " : ""}
-								{id}
-							</option>
-						))}
-						<option value="__custom">{t("customImageModel")}</option>
-					</select>
-					{api && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-sm"
-							disabled={busy || !choice.ready}
-							title={t("loadModels")}
-							aria-label={t("loadModels")}
-							onClick={refresh}
-						>
-							<RefreshCw className={busy ? "animate-spin" : ""} />
-						</Button>
-					)}
-				</div>
-			</div>
+						<RefreshCw className={busy ? "animate-spin" : ""} />
+					</Button>
+				)}
+			</Row>
 			{manual && (
 				<Input
 					aria-label={t("customImageModel")}
@@ -102,7 +101,7 @@ export function ImageModelPicker({
 				/>
 			)}
 			{api && (error || listed) && (
-				<p role="status" className="text-xs text-muted-foreground">
+				<p role="status" className="mt-2 text-xs text-muted-foreground">
 					{error ? t("modelsUnavailable") : listed?.length ? t("listedModels") : t("noImageModels")}
 				</p>
 			)}

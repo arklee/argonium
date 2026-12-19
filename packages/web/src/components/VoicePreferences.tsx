@@ -1,11 +1,13 @@
-import { AudioLines, ChevronRight, Loader2 } from "lucide-react";
+import { ArrowDownRight, AudioLines, ChevronRight, Info, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Choice, Row } from "@/components/settings/parts";
+import { ServiceRow } from "@/components/settings/ServiceRow";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
 import type { VoiceRoute } from "@/lib/live-route";
 import type { VoiceSource } from "@/lib/live-voice";
-import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { openSettings } from "@/stores/settings";
 
@@ -107,107 +109,67 @@ function VoicePreferences({ setup }: { setup: ReturnType<typeof useVoiceSetup> }
 	const { prefs, sources, source, devices, update } = setup;
 	if (setup.failed)
 		return (
-			<Button variant="outline" type="button" onClick={setup.retry}>
+			<Button className="my-3" variant="outline" type="button" onClick={setup.retry}>
 				{t("retry")}
 			</Button>
 		);
-	if (!sources) return <Loader2 className="size-4 animate-spin" />;
+	if (!sources) return <Loader2 className="my-3 size-4 animate-spin" />;
 	if (!sources.length)
 		return (
-			<div className="space-y-2">
+			<div className="flex flex-wrap items-center justify-between gap-2 py-3">
 				<p className="text-muted-foreground">{t("empty")}</p>
 				<Button type="button" variant="outline" onClick={() => openSettings("accounts")}>
 					{t("accounts")}
 				</Button>
 			</div>
 		);
+	const provider = (x: VoiceSource) =>
+		x.id === "qwen-voice" ? t("qwen") : x.id === "doubao-voice" ? t("doubao") : x.name;
+	const microphones = devices.map((d) => ({ value: d.deviceId, label: d.label }));
+	const missingDevice = prefs.device && !devices.some((d) => d.deviceId === prefs.device);
 	return (
-		<div className="space-y-3 text-[13px]">
-			<label className="block space-y-1">
-				<span className="text-xs text-muted-foreground">{t("provider")}</span>
-				<select
+		<div className="divide-y divide-foreground/[0.06]">
+			<Row
+				responsive
+				label={t("provider")}
+				description={source && <span className="wrap-anywhere">{provider(source)}</span>}
+			>
+				<Choice
+					ariaLabel={t("provider")}
 					value={source?.id ?? ""}
-					onChange={(e) => update({ source: e.target.value })}
-					className="w-full truncate rounded-lg border bg-background px-2 py-2"
-				>
-					{!source && (
-						<option value="" disabled>
-							{t("missing")}
-						</option>
-					)}
-					{sources.map((x) => (
-						<option key={x.id} value={x.id}>
-							{x.id === "qwen-voice" ? t("qwen") : x.id === "doubao-voice" ? t("doubao") : x.name} · {x.model}
-						</option>
-					))}
-				</select>
-			</label>
-
-			<label className="flex items-center justify-between gap-2">
-				{t("mic")}
-				<select
-					className="max-w-48 truncate rounded-lg border bg-background px-2 py-1"
-					value={prefs.device}
-					onChange={(e) => update({ device: e.target.value })}
-				>
-					<option value="">{t("system")}</option>
-					{prefs.device && !devices.some((d) => d.deviceId === prefs.device) && (
-						<option value={prefs.device} disabled>
-							{t("missingMic")}
-						</option>
-					)}
-					{devices.map((d) => (
-						<option key={d.deviceId} value={d.deviceId}>
-							{d.label}
-						</option>
-					))}
-				</select>
-			</label>
-			<div>
-				<div className="flex rounded-lg bg-muted p-1">
-					{(["chat", "confirm", "auto"] as const).map((mode) => (
-						<button
-							key={mode}
-							type="button"
-							aria-pressed={prefs.mode === mode}
-							className={cn(
-								"min-h-7 flex-1 rounded-md px-1 text-xs font-medium",
-								prefs.mode === mode ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground",
-							)}
-							onClick={() => update({ mode })}
-						>
-							{t(mode)}
-						</button>
-					))}
-				</div>
-				<p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t(`${prefs.mode}Hint` as const)}</p>
-			</div>
-			<div className="flex items-center justify-between">
-				{t("captions")}
+					valueLabel={source?.model}
+					placeholder={t("missing")}
+					options={sources.map((x) => ({ value: x.id, label: `${provider(x)} · ${x.model}` }))}
+					onChange={(source) => update({ source })}
+				/>
+			</Row>
+			<Row responsive label={t("mic")} description={!devices.length && t("micHint")}>
+				<Choice
+					ariaLabel={t("mic")}
+					value={prefs.device || "default"}
+					options={[
+						{ value: "default", label: t("system") },
+						...(missingDevice ? [{ value: prefs.device, label: t("missingMic"), disabled: true }] : []),
+						...microphones,
+					]}
+					onChange={(device) => update({ device: device === "default" ? "" : device })}
+				/>
+			</Row>
+			<Row responsive label={t("mode")} description={t(`${prefs.mode}Hint` as const)}>
+				<Choice<Preferences["mode"]>
+					ariaLabel={t("mode")}
+					value={prefs.mode}
+					options={(["chat", "confirm", "auto"] as const).map((value) => ({ value, label: t(value) }))}
+					onChange={(mode) => update({ mode })}
+				/>
+			</Row>
+			<Row responsive label={t("captions")}>
 				<Switch
 					aria-label={t("captions")}
 					checked={prefs.captions}
 					onCheckedChange={(captions) => update({ captions })}
 				/>
-			</div>
-			{source?.transport === "webrtc" && source.gatewayOpus && (
-				<details>
-					<summary className="cursor-pointer text-xs text-muted-foreground">{t("advanced")}</summary>
-					<label className="mt-2 flex items-center justify-between gap-2">
-						{t("route")}
-						<select
-							className="max-w-48 truncate rounded-lg border bg-background px-2 py-1"
-							value={prefs.route}
-							onChange={(e) => update({ route: e.target.value as VoiceRoute })}
-						>
-							<option value="auto">{t("routeAuto")}</option>
-							<option value="direct">{t("routeDirect")}</option>
-							<option value="gateway">{t("routeGateway")}</option>
-						</select>
-					</label>
-					<p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("routeHint")}</p>
-				</details>
-			)}
+			</Row>
 		</div>
 	);
 }
@@ -215,35 +177,57 @@ export function VoiceSettings({ configureVoice }: { configureVoice: () => void }
 	const { t } = useTranslation(undefined, { keyPrefix: "liveVoice" });
 	const [open, setOpen] = useState(false);
 	const setup = useVoiceSetup(open);
+	const { source, prefs, update } = setup;
+	const advanced = !setup.failed && source?.transport === "webrtc" && source.gatewayOpus;
 	return (
-		<section className="py-1">
-			<button
-				type="button"
-				className="flex w-full items-center gap-3 rounded-lg py-3 text-left hover:bg-foreground/[0.025]"
-				aria-expanded={open}
-				onClick={() => setOpen(!open)}
-			>
-				<AudioLines className="size-[18px] text-muted-foreground" />
-				<span className="min-w-0 flex-1">
-					<span className="text-sm font-medium">{t("start")}</span>
-					<span className="mt-0.5 block text-[13px] text-muted-foreground">{t("settingsHint")}</span>
-				</span>
-				<ChevronRight className={cn("size-4 text-muted-foreground", open && "rotate-90")} />
-			</button>
-			{open && (
-				<div className="mb-4 space-y-3 rounded-xl bg-foreground/[0.035] p-4">
-					<VoicePreferences setup={setup} />
-					<button
+		<ServiceRow
+			icon={AudioLines}
+			title={t("start")}
+			summary={t(open ? "saved" : "settingsHint")}
+			open={open}
+			onOpenChange={setOpen}
+		>
+			<VoicePreferences setup={setup} />
+			<Collapsible className="border-t border-foreground/[0.06]">
+				<div className="flex flex-wrap items-center justify-between gap-x-3 py-2">
+					{advanced && (
+						<CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-2 text-[13px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+							<ChevronRight className="size-3.5 motion-safe:transition-transform group-data-[state=open]:rotate-90" />
+							{t("advanced")}
+						</CollapsibleTrigger>
+					)}
+					<Button
 						type="button"
-						className="text-left text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+						variant="link"
+						size="sm"
+						className="h-auto min-h-8 shrink px-0 text-left whitespace-normal"
 						onClick={configureVoice}
 					>
 						{t("cnSetup")}
-					</button>
-					<p className="text-xs text-muted-foreground">{t("saved")}</p>
-					<p className="text-xs text-muted-foreground">{t("notice")}</p>
+						<ArrowDownRight />
+					</Button>
 				</div>
-			)}
-		</section>
+				{advanced && (
+					<CollapsibleContent>
+						<Row responsive label={t("route")} description={t("routeHint")}>
+							<Choice<VoiceRoute>
+								ariaLabel={t("route")}
+								value={prefs.route}
+								options={[
+									{ value: "auto", label: t("routeAuto") },
+									{ value: "direct", label: t("routeDirect") },
+									{ value: "gateway", label: t("routeGateway") },
+								]}
+								onChange={(route) => update({ route })}
+							/>
+						</Row>
+					</CollapsibleContent>
+				)}
+			</Collapsible>
+			<p className="flex gap-2 text-[13px] leading-5 text-muted-foreground">
+				<Info className="mt-0.5 size-3.5 shrink-0" />
+				{t("notice")}
+			</p>
+		</ServiceRow>
 	);
 }

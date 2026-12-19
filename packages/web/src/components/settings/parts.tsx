@@ -22,16 +22,37 @@ export function Group({ title, actions, children }: { title?: string; actions?: 
 	);
 }
 
-export function Row({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
+export function Row({
+	label,
+	description,
+	children,
+	responsive,
+}: {
+	label: string;
+	description?: ReactNode;
+	children: ReactNode;
+	/** Inside a query container, constrain long values and let hints span both columns on narrow screens. */
+	responsive?: boolean;
+}) {
 	return (
-		<div className="flex items-center justify-between gap-8 py-3">
-			<div className="min-w-0">
+		<div
+			className={
+				responsive
+					? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3 @sm:gap-x-6"
+					: "flex items-center justify-between gap-8 py-3"
+			}
+		>
+			<div className={cn("min-w-0", responsive && "@max-sm:contents")}>
 				<div className="text-[13.5px] leading-5 font-medium text-foreground">{label}</div>
 				{description && (
-					<div className="mt-0.5 max-w-[54ch] text-[12.5px] leading-[1.45] text-muted-foreground">{description}</div>
+					<div className="col-span-2 mt-0.5 max-w-[54ch] text-[12.5px] leading-[1.45] text-muted-foreground">
+						{description}
+					</div>
 				)}
 			</div>
-			<div className="flex shrink-0 items-center">{children}</div>
+			<div className={cn("flex shrink-0 items-center", responsive && "col-start-2 row-start-1 max-w-[60cqi]")}>
+				{children}
+			</div>
 		</div>
 	);
 }
@@ -40,16 +61,57 @@ export function Row({ label, description, children }: { label: string; descripti
 export const QUIET_SELECT =
 	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13.5px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
 
-/** A compact select for a setting row. */
-export function Choice<T extends string>({
+/** The same quiet trigger for flat choices and grouped service catalogs. */
+export function SettingsSelect({
 	value,
-	options,
+	valueLabel,
 	onChange,
 	placeholder,
 	ariaLabel,
 	disabled,
+	children,
+}: {
+	value: string | undefined;
+	valueLabel?: string;
+	onChange: (value: string) => void;
+	placeholder?: string;
+	ariaLabel?: string;
+	disabled?: boolean;
+	children: ReactNode;
+}) {
+	return (
+		<Select value={value} onValueChange={onChange} disabled={disabled}>
+			<SelectTrigger
+				size="sm"
+				className={cn(
+					QUIET_SELECT,
+					"min-w-0 max-w-full *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate",
+				)}
+				aria-label={ariaLabel}
+				title={valueLabel}
+				data-quiet=""
+			>
+				<SelectValue placeholder={placeholder}>{valueLabel}</SelectValue>
+			</SelectTrigger>
+			<SelectContent
+				position="popper"
+				align="end"
+				className="max-w-[min(28rem,calc(100vw-2rem))] [overflow-wrap:anywhere]"
+			>
+				{children}
+			</SelectContent>
+		</Select>
+	);
+}
+
+/** A compact select for a setting row. */
+export function Choice<T extends string>({
+	options,
+	onChange,
+	...props
 }: {
 	value: T | undefined;
+	valueLabel?: string;
 	options: { value: T; label: string; disabled?: boolean }[];
 	onChange: (value: T) => void;
 	placeholder?: string;
@@ -57,18 +119,13 @@ export function Choice<T extends string>({
 	disabled?: boolean;
 }) {
 	return (
-		<Select value={value} onValueChange={(v) => onChange(v as T)} disabled={disabled}>
-			<SelectTrigger size="sm" className={QUIET_SELECT} aria-label={ariaLabel} data-quiet="">
-				<SelectValue placeholder={placeholder} />
-			</SelectTrigger>
-			<SelectContent position="popper" align="end">
-				{options.map((o) => (
-					<SelectItem key={o.value} value={o.value} disabled={o.disabled}>
-						{o.label}
-					</SelectItem>
-				))}
-			</SelectContent>
-		</Select>
+		<SettingsSelect {...props} onChange={(v) => onChange(v as T)}>
+			{options.map((o) => (
+				<SelectItem key={o.value} value={o.value} disabled={o.disabled}>
+					{o.label}
+				</SelectItem>
+			))}
+		</SettingsSelect>
 	);
 }
 

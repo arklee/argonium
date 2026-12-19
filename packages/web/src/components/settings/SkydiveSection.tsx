@@ -2,10 +2,13 @@ import type { AiServiceChoice } from "@argonium/shared";
 import { Monitor } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { runSkydive, type ScreenSession, type SkydivePhase, type SkydiveResult } from "@/lib/skydive";
 import { getClient } from "@/stores/app";
+import { Choice, Row } from "./parts";
+import { ServiceRow } from "./ServiceRow";
 
 export function SkydiveSection({ accounts }: { accounts: AiServiceChoice[] }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "skydive" });
@@ -63,26 +66,48 @@ export function SkydiveSection({ accounts }: { accounts: AiServiceChoice[] }) {
 		}
 	}
 	return (
-		<section className="flex gap-3 py-3">
-			<Monitor className="mt-0.5 size-[18px] shrink-0 text-muted-foreground" />
-			<div className="min-w-0 flex-1 space-y-2">
-				<h3 className="text-sm font-medium">{t("title")}</h3>
-				<p className="text-[13px] text-muted-foreground">{t(source ? "notice" : "login")}</p>
+		<ServiceRow
+			icon={Monitor}
+			title={
+				<>
+					{t("title")}
+					<Badge variant="secondary" className="text-muted-foreground">
+						{t("experimental")}
+					</Badge>
+				</>
+			}
+			summary={t("hint")}
+			onOpenChange={(open) => {
+				if (!open) current.current?.abort();
+			}}
+		>
+			{source ? (
+				<Row responsive label={t("account")}>
+					<Choice
+						ariaLabel={t("account")}
+						value={source}
+						onChange={select}
+						disabled={!!phase}
+						options={accounts.map((a) => ({ value: a.id, label: a.name }))}
+					/>
+				</Row>
+			) : (
+				<p className="pt-3 text-[13px] leading-5 text-muted-foreground">{t("login")}</p>
+			)}
+			<div className="space-y-3">
+				{source && !phase && (
+					<div className="space-y-1 text-[13px] leading-5 text-muted-foreground">
+						<p>{t("notice")}</p>
+						<p>{t("usage")}</p>
+					</div>
+				)}
 				{source && (
-					<div className="flex flex-wrap items-center gap-2">
-						<select
-							className="max-w-full truncate rounded-lg border bg-background px-2 py-1 text-[13px]"
-							aria-label={t("account")}
-							value={source}
-							onChange={(e) => select(e.target.value)}
-							disabled={!!phase}
-						>
-							{accounts.map((a) => (
-								<option key={a.id} value={a.id}>
-									{a.name}
-								</option>
-							))}
-						</select>
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						{(phase || result) && (
+							<p role="status" className="min-w-40 flex-1 text-[13px] leading-5">
+								{t(phase ?? result!)}
+							</p>
+						)}
 						{phase ? (
 							<Button
 								type="button"
@@ -97,17 +122,12 @@ export function SkydiveSection({ accounts }: { accounts: AiServiceChoice[] }) {
 								<Button type="button" size="sm" variant="outline" onClick={() => void start(false)}>
 									{t("check")}
 								</Button>
-								<Button type="button" size="sm" variant="outline" onClick={() => void start(true)}>
+								<Button type="button" size="sm" onClick={() => void start(true)}>
 									{t("share")}
 								</Button>
 							</>
 						)}
 					</div>
-				)}
-				{(phase || result) && (
-					<p role="status" className="text-xs">
-						{t(phase ?? result!)}
-					</p>
 				)}
 				{session && (
 					<>
@@ -145,6 +165,6 @@ export function SkydiveSection({ accounts }: { accounts: AiServiceChoice[] }) {
 					</>
 				)}
 			</div>
-		</section>
+		</ServiceRow>
 	);
 }
