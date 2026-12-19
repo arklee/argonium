@@ -25,6 +25,8 @@ import type {
 } from "@argonium/shared";
 import { createEmptySessionState } from "@argonium/shared";
 import { type JobInfo, processIdOf } from "./exec/jobs.ts";
+import { changesFiles } from "./file-operations.ts";
+import { PATCH, patchFiles } from "./patch.ts";
 import { grantLabel } from "./permissions.ts";
 
 /** The parts of Durable's view this projection reads, as plain JSON. */
@@ -70,6 +72,7 @@ export interface DurableMessage {
 	durationMs?: number;
 	details?: {
 		diff?: string;
+		diffs?: FileDiff[];
 		calls?: NestedCall[];
 		prompts?: AskPrompt[];
 		answers?: AskAnswer[];
@@ -121,8 +124,8 @@ export interface PendingApproval {
 	suggestedRule?: PermissionRule;
 	/** What the call would change, for file-changing tools. */
 	diffs?: FileDiff[];
-	/** Gateway-only identity of the file at the time this approval was requested. */
-	file?: { path: string; version: string };
+	/** Gateway-only identities of the files at the time this approval was requested. */
+	files?: { path: string; version: string }[];
 	/** The call was made by a subagent: the conversation it runs in. */
 	subagent?: string;
 	/** An `ask` call: its questions. The answer is not an approval. */
@@ -147,7 +150,7 @@ export interface SessionMeta {
 	branchPoints(userMessages: number): SessionState["userBranches"];
 	/** The change a file-changing call was about to make, worked out before it ran (diffs.ts). */
 	previewOf(toolCallId: string): FileDiff[] | undefined;
-	editOf?(toolCallId: string): FileDiff | undefined;
+	editOf?(toolCallId: string, index?: number): FileDiff | undefined;
 	/** The session's background jobs, oldest first: running ones and those that ended recently (exec/jobs.ts). */
 	jobs?(): readonly JobInfo[];
 	/** The session's subagents, oldest first (subagents.ts). */
@@ -297,12 +300,15 @@ export function projectSession(
 					...(details.feedback && { feedback: details.feedback }),
 				};
 			// `edit` reports the change it made; for `write` the preview taken before it ran is the change.
+			const reviewed = (id: string, diffs?: FileDiff[]) => diffs?.map((diff, i) => meta.editOf?.(id, i) ?? diff);
 			const edit = previous?.name === "edit" ? meta.editOf?.(message.toolCallId) : undefined;
 			const diffs = edit
 				? [edit]
 				: message.details?.diff && typeof path === "string"
 					? [{ path, diff: message.details.diff }]
-					: meta.previewOf(message.toolCallId);
+					: name === PATCH
+						? reviewed(message.toolCallId, details?.diffs)
+						: meta.previewOf(message.toolCallId);
 			tools[message.toolCallId] = {
 				toolCallId: message.toolCallId,
 				name,
@@ -327,8 +333,10 @@ export function projectSession(
 				const nestedEdit = call.status === "ok" && call.name === "edit" ? meta.editOf?.(id) : undefined;
 				const nestedDiffs = nestedEdit
 					? [nestedEdit]
-					: call.status === "ok" && (call.name === "write" || call.name === "edit")
-						? meta.previewOf(id)
+					: call.status === "ok" && changesFiles(call.name)
+						? call.name === PATCH
+							? reviewed(id, meta.previewOf(id))
+							: meta.previewOf(id)
 						: undefined;
 				tools[id] = {
 					toolCallId: id,
@@ -636,6 +644,13 @@ export function toolDisplay(name: string, args: unknown): ToolDisplay | undefine
 			...(typeof input.offset === "number" ? { offset: input.offset } : {}),
 			...(typeof input.limit === "number" ? { limit: input.limit } : {}),
 		};
+	if (name === PATCH) {
+		try {
+			return { kind: "file_change", title: PATCH, files: patchFiles(input) };
+		} catch {
+			return undefined; // A streamed or truncated patch may not yet parse.
+		}
+	}
 	if (name === "write" && path) return { kind: "file_change", title: "write", files: [{ path, op: "add" }] };
 	if (name === "edit" && path) return { kind: "file_change", title: "edit", files: [{ path, op: "update" }] };
 	return undefined;

@@ -600,12 +600,13 @@ export function turnChanges(turn: Turn, tools: Tools, net?: TurnDiff, cwd?: stri
 	const written = new Set<string>();
 	for (const id of turnToolIds(turn, tools)) {
 		const tool = tools[id];
-		if (tool?.status !== "done" || (tool.name !== "edit" && tool.name !== "write")) continue;
+		if (tool?.status !== "done" || (tool.name !== "edit" && tool.name !== "write" && tool.name !== "apply_patch"))
+			continue;
 		for (const diff of tool.diffs ?? []) {
 			const key = net ? diff.path : resolveFilePaths(diff.path, cwd).absolutePath;
-			if (tool.name === "write") written.add(key);
+			if (tool.name === "write" || (tool.name === "apply_patch" && !diff.undoId)) written.add(key);
 			const list = byPath.get(key) ?? [];
-			list.push(tool.name === "edit" ? diff : { path: diff.path, diff: diff.diff });
+			list.push(tool.name === "write" ? { path: diff.path, diff: diff.diff } : diff);
 			byPath.set(key, list);
 		}
 	}

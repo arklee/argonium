@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type {
 	FileDiff,
 	InteractionResponse,
@@ -35,6 +35,7 @@ import {
 	section,
 	ToolTask,
 	UsageDoc,
+	wrapSection,
 } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -42,6 +43,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
 import { type AgentDefinition, discoverAgents, findAgent } from "./agents.ts";
+import { createPatchTool, patchDiffs } from "./apply-patch.ts";
 import { type Branch, conversationsOf } from "./branches.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { compactionTokens } from "./context-breakdown.ts";
@@ -49,10 +51,11 @@ import { OWNER_ID } from "./devices.ts";
 import { approvalFileVersion, openPreviews } from "./diffs.ts";
 import { EditUndo } from "./edit-undo.ts";
 import { JobManager } from "./exec/jobs.ts";
-import { canRead, policyFor } from "./exec/policy.ts";
+import { policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
+import { changesFiles, FILE_VERSIONS, fileDenial, fileOperation } from "./file-operations.ts";
 import {
 	ASK,
 	askPrompts,
@@ -64,7 +67,9 @@ import {
 	planResult,
 	validateAskResponse,
 } from "./interactive-tools.ts";
+import { editingGuidance, offersEditor, resolveHarness } from "./model-harness.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
+import { PATCH, planPatch } from "./patch.ts";
 import { needsApproval, suggestRule, wantsOut } from "./permissions.ts";
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
@@ -250,8 +255,6 @@ export interface Engine {
 	deliverSubagents(sessionId: string): Promise<number>;
 }
 
-const FILE_TOOL_NAMES = new Set(["read", "edit", "write"]);
-
 export const sessionIdOf = (conversationId: number | string) => `c${conversationId}`;
 
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
@@ -295,6 +298,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
+	const restricted = (sessionId: string, conversationId: unknown) =>
+		modeOf(sessionId) === "read-only" ||
+		index[sessionId]?.children?.some(
+			(child) => child.readOnly && String(child.conversationId) === String(conversationId),
+		) === true;
 	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }, cwd?: string) => {
 		const record = index[sessionId];
 		const rules = [...settings.argon.permissions.rules, ...(record?.grants ?? [])];
@@ -725,10 +733,54 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			delete selection.next;
 		}, context);
 	}
+	// Resolve from the active conversation, never from a queued model change or a provider's display name.
+	const editorFilter = (conversationId: unknown, model?: ModelChoice) => {
+		const id = sessionOfConversation(conversationId);
+		const child = index[id]?.children?.find((c) => String(c.conversationId) === String(conversationId));
+		const writable = !child?.readOnly && (!restricted(id, conversationId) || index[id]?.planMode);
+		const behavior = resolveHarness(model);
+		return ({ name }: { name: string }) =>
+			!changesFiles(name) ||
+			(!!writable && (!child?.tools || child.tools.includes(name)) && offersEditor(behavior, name));
+	};
 	const modelSelection = defineExtension({
 		name: "argonium-model-selection",
+		sections: [
+			section("editing", ({ conversationId, agent }) =>
+				editingGuidance(agent.tools.filter(editorFilter(conversationId, agent.model)).map((t) => t.name)),
+			),
+		],
+		wraps: [
+			wrapSection("codemode", (original) => ({
+				...original,
+				render(input, ctx) {
+					const { agent, conversationId } = input;
+					const visible = editorFilter(conversationId, agent.model);
+					return original.render({ ...input, agent: { ...agent, callable: agent.callable.filter(visible) } }, ctx);
+				},
+			})),
+		],
 		hooks: [
+			// Code Mode can call registered tools even when absent from the request.
+			hook(ToolTask, {
+				beforeTool: async (call, api, ctx) => {
+					if (!changesFiles(call.name)) return;
+					const active = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
+					if (!offersEditor(resolveHarness(active), call.name))
+						return { block: "This editing tool is not available for the active model." };
+				},
+			}),
 			hook(GenerationTask, {
+				beforeRequest: async ({ messages }, api, ctx) => {
+					const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
+					const visible = editorFilter(api.conversationId, current);
+					return {
+						messages: messages.map((message) => {
+							if (message.role !== "system" || !message.toolsAdded) return message;
+							return { ...message, toolsAdded: message.toolsAdded.filter(visible) };
+						}),
+					};
+				},
 				afterRun: async (_run, api) => {
 					// Commit before queued follow-ups can start.
 					if ((await harness.snapshot(Selection, api.conversationId, context))?.next)
@@ -818,20 +870,22 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						if (!state.value.allow) return { block: "The user declined this tool call." };
 					}
 
+					let planFile = false;
 					if (index[sessionId]?.planMode) {
 						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
 						if (verdict === "plan-file") {
-							settle();
-							return state === undefined
-								? undefined
-								: { block: "The permission mode changed. Retry this plan operation." };
-						}
-						if (verdict !== undefined) {
+							if (state !== undefined) {
+								settle();
+								return { block: "The permission mode changed. Retry this plan operation." };
+							}
+							planFile = true;
+						} else if (verdict !== undefined) {
 							settle();
 							return { block: verdict };
 						}
 					}
 
+					const limited = restricted(sessionId, api.conversationId);
 					if (call.name === JOB_INPUT) {
 						const job = jobs.get((call.arguments as { job_id: string }).job_id);
 						if (
@@ -847,38 +901,51 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						}
 					}
 
-					// The file tools run inside the gateway, where no sandbox reaches: the same policy is checked here.
-					const filePath = (call.arguments as { path?: unknown } | undefined)?.path;
-					if (
-						FILE_TOOL_NAMES.has(call.name) &&
-						typeof filePath === "string" &&
-						!canRead(
-							policyFor({ mode: index[sessionId]?.planMode ? "read-only" : modeOf(sessionId), cwd, home: config.home }),
-							filePath,
-						)
-					) {
-						settle();
-						return { block: `${filePath} is protected: it holds keys or the gateway's own data.` };
-					}
-
-					// Recheck on resumption as well: a permission change can release a call without a direct reply.
-					const ask = state === undefined && mustAsk(sessionId, call, cwd);
-					let file: PendingApproval["file"];
-					if (
-						(ask || state !== undefined) &&
-						(call.name === "write" || call.name === "edit") &&
-						typeof filePath === "string"
-					) {
-						const path = resolve(cwd, filePath);
-						const version = approvalFileVersion(path);
-						if (!version || version !== (await api.memo(`argonium.approval.file.${key}`, version, ctx))) {
-							settle();
-							return { block: "The target file changed or is unavailable. Read it again before retrying." };
+					// File tools run in the gateway. Authorize the entire operation before reading previews.
+					const ask = !planFile && state === undefined && mustAsk(sessionId, call, cwd);
+					let files: PendingApproval["files"];
+					let diffs: FileDiff[] | undefined;
+					try {
+						const operation = fileOperation(call, cwd);
+						if (operation && !planFile) {
+							const denial = fileDenial(
+								operation,
+								policyFor({
+									mode: limited || index[sessionId]?.planMode ? "read-only" : modeOf(sessionId),
+									cwd,
+									home: config.home,
+								}),
+							);
+							if (denial) {
+								settle();
+								return { block: denial };
+							}
 						}
-						file = { path, version };
+						if (operation?.kind === "change" && (ask || state !== undefined || call.name === PATCH)) {
+							files = operation.paths.map((path) => {
+								const version = approvalFileVersion(path);
+								if (!version) throw new Error("Invalid or unavailable file target.");
+								return { path, version };
+							});
+							// Keep the original edit/write memo for approvals parked before the upgrade.
+							const versions = files.map((file) => file.version);
+							const expected =
+								call.name === PATCH
+									? await api.memo(FILE_VERSIONS, versions, ctx)
+									: [await api.memo(`argonium.approval.file.${key}`, versions[0]!, ctx)];
+							if (
+								expected.length !== files.length ||
+								files.some(({ path, version }, i) => expected[i] !== version || approvalFileVersion(path) !== version)
+							)
+								throw new Error("The target file changed or is unavailable. Read it again before retrying.");
+						}
+						if (call.name === PATCH) {
+							if (ask) diffs = patchDiffs(planPatch(call.arguments, cwd));
+						} else if (!planFile) diffs = previews.take(key, call, cwd);
+					} catch (error) {
+						settle();
+						return { block: String(error) };
 					}
-					// Taken before the call runs, whether or not it has to wait: afterwards the old content is gone.
-					const diffs = previews.take(key, call, cwd);
 					if (!ask) {
 						settle();
 						return undefined;
@@ -887,7 +954,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
 					return park({
 						suggestedRule: suggestRule(call),
-						...(file && { file }),
+						...(files && { files }),
 						...(diffs ? { diffs } : {}),
 						...(out ? { unsandboxed: true } : {}),
 						...(out && typeof why === "string" && why.trim() ? { justification: why.trim() } : {}),
@@ -897,7 +964,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					if (call.name === "edit" && !result.isError && /\/c\d+$/.test(call.id)) {
 						const path = (call.arguments as { path?: unknown })?.path;
 						const diff = (result.details as { diff?: unknown } | undefined)?.diff;
-						if (typeof path === "string" && typeof diff === "string") previews.storeNestedEdit(call.id, path, diff);
+						if (typeof path === "string" && typeof diff === "string") previews.storeNested(call.id, [{ path, diff }]);
+					}
+					if (call.name === PATCH && !result.isError && /\/c\d+$/.test(call.id)) {
+						const diffs = (result.details as { diffs?: FileDiff[] })?.diffs;
+						if (diffs) previews.storeNested(call.id, diffs);
 					}
 					if ((call.name !== ASK && call.name !== EXIT_PLAN_MODE) || result.isError) return result;
 					const state = await api.readSignal(Approval, call.id, ctx);
@@ -942,6 +1013,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			createReadTool(),
 			createWriteTool(),
 			edits.tool(cwdOf),
+			createPatchTool(cwdOf, edits),
 			// Every command is a job (exec/): one that outlives its wait goes on in the background.
 			...createShellTools({
 				jobs,
@@ -1029,8 +1101,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				extensions: [
 					promptExtension,
 					codingTools,
-					Approvals,
 					modelSelection,
+					Approvals,
 					subagentsExtension,
 					...(installed ? [codemode] : []),
 				],
@@ -1553,7 +1625,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				(rule && (rule.tool !== granted?.tool || rule.command !== granted?.command))
 			)
 				throw new RequestError("bad_request", "Invalid approval scope for this request.");
-			if (decision !== "deny" && item.file && approvalFileVersion(item.file.path) !== item.file.version)
+			if (decision !== "deny" && item.files?.some(({ path, version }) => approvalFileVersion(path) !== version))
 				throw new RequestError("conflict", "The target file changed. Deny this request and review a new one.");
 			// Only the winning answer can install a grant. Never trust a broader client-supplied rule.
 			const result = await signal(item, decision !== "deny");

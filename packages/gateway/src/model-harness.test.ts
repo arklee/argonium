@@ -1,0 +1,183 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { expect, it, vi } from "vitest";
+import { createPatchTool } from "./apply-patch.ts";
+import { loadConfig } from "./config.ts";
+import { EditUndo } from "./edit-undo.ts";
+import { openEngine } from "./engine.ts";
+import { resolveHarness } from "./model-harness.ts";
+import { SessionRegistry } from "./sessions.ts";
+
+it("selects GPT by model id, not by a compatible provider or an arbitrary model alias", () => {
+	for (const modelId of ["gpt-5.6-luna", "openai/gpt-4o", "openai-codex/gpt-5.3-codex"])
+		expect(resolveHarness({ modelId }).editing).toBe("patch");
+	for (const modelId of ["deepseek-chat", "sonnet", "not-gpt-5", "custom"])
+		expect(resolveHarness({ modelId }).editing).toBe("edit");
+	expect(resolveHarness().editing).toBe("edit");
+});
+
+it("offers a grammar tool on Codex and the same patch input on function-only transports", () => {
+	const tool = createPatchTool(() => "/workspace", new EditUndo());
+	expect(convertResponsesTools([tool], { supportsOpenAIGrammarTools: true })).toMatchObject([
+		{
+			name: "apply_patch",
+			type: "custom",
+			format: { type: "grammar", syntax: "lark", definition: expect.stringContaining("*** Begin Patch") },
+		},
+	]);
+	expect(convertResponsesTools([tool], { supportsOpenAIGrammarTools: false })).toMatchObject([
+		{
+			name: "apply_patch",
+			type: "function",
+			parameters: { required: ["input"], properties: { input: { type: "string" } } },
+		},
+	]);
+});
+
+it("uses the active model throughout a tool loop, gates every patch and switches back in the same chat", async () => {
+	const root = mkdtempSync(join(tmpdir(), "argonium-harness-"));
+	const cwd = join(root, "project"),
+		home = join(root, "gateway");
+	mkdirSync(cwd);
+	const engine = await openEngine(
+		loadConfig({
+			ARGONIUM_HOME: home,
+			ARGONIUM_CWD: cwd,
+			ARGONIUM_FAUX: "1",
+			ARGONIUM_SANDBOX: "off",
+			ARGONIUM_EXTERNAL_AGENTS: "off",
+		}),
+	);
+	const registry = new SessionRegistry(
+		engine,
+		() => {},
+		() => {},
+	);
+	const chat = await registry.create(cwd, "owner");
+	try {
+		const modelId = "gpt-5-test";
+		const provider = "test-local";
+		const fake = fauxProvider({ provider, models: [{ id: modelId }, { id: "other" }], tokensPerSecond: 10000 });
+		engine.models.models.setProvider(fake.provider);
+		await engine.setModel(chat.id, { modelId, provider }, "off", "temporary");
+		const article = join(cwd, "file.txt");
+		writeFileSync(article, "before\n");
+		const request = (input: string) =>
+			fauxAssistantMessage([fauxToolCall("apply_patch", { input: `*** Begin Patch\n${input}\n*** End Patch` })], {
+				stopReason: "toolUse",
+			});
+		let counter = 0;
+		const sent: { names: string[]; sections: string }[] = [];
+		const send = async (reply: ReturnType<typeof fauxAssistantMessage>) => {
+			fake.appendResponses([
+				({ messages }) => {
+					const system = messages.filter((message) => message.role === "system");
+					sent.push({
+						names: system.flatMap((m) => m.toolsAdded?.map((t) => t.name) ?? []),
+						sections: JSON.stringify(Object.assign({}, ...system.map((m) => m.sections))),
+					});
+					return reply;
+				},
+				...(reply.stopReason === "toolUse" ? [fauxAssistantMessage("done")] : []),
+			]);
+			await registry.prompt(chat.id, `input-${++counter}`, `test${counter}`, false);
+			await vi.waitFor(() => expect(sent).toHaveLength(counter), { timeout: 3000 });
+		};
+		const finish = async () => vi.waitFor(() => expect(chat.running).toBe(false), { timeout: 3000 });
+		const last = () => Object.values(chat.state.tools).at(-1);
+		await send(request("*** Update File: file.txt\n@@\n-before\n+after\n*** Add File: second\n+hello"));
+		await finish();
+		expect(sent[0]?.names).toEqual(expect.arrayContaining(["read", "bash", "apply_patch"]));
+		expect(sent[0]?.names).not.toContain("edit");
+		expect(sent[0]?.names).not.toContain("write");
+		expect(sent[0]?.sections).toContain("Use apply_patch");
+		expect(last(), JSON.stringify(last())).toMatchObject({
+			status: "done",
+			diffs: [{ path: "file.txt" }, { path: "second" }],
+		});
+		expect(readFileSync(article, "utf8")).toBe("after\n");
+		const applied = last()!;
+		expect(applied.diffs?.[1]?.undoId).toBeUndefined();
+		expect(chat.undoEdits([applied.diffs![0]!.undoId!]).restored).toHaveLength(1);
+		expect(readFileSync(article, "utf8")).toBe("before\n");
+		expect(last()?.diffs?.[0]?.undone).toBe(true);
+		engine.settings.update({ argon: { codemode: true } });
+		const script = (code: string) =>
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
+		await send(script('await tools.write({path:"bypass",content:"bad"})'));
+		await finish();
+		expect(existsSync(join(cwd, "bypass"))).toBe(false);
+		expect(sent.at(-1)?.sections).not.toContain("tools.write(");
+		await send(
+			script(
+				"await tools.apply_patch({input:" +
+					JSON.stringify("*** Begin Patch\n*** Add File: nested.txt\n+test\n*** End Patch") +
+					"})",
+			),
+		);
+		await finish();
+		expect(readFileSync(join(cwd, "nested.txt"), "utf8")).toBe("test\n");
+		expect(
+			Object.values(chat.state.tools).find((t) => t.name === "apply_patch" && t.parentToolCallId)?.diffs,
+		).toMatchObject([{ path: "nested.txt" }]);
+		const outside = join(root, "outside");
+		await send(request("*** Delete File: file.txt\n*** Add File: ../outside\n+two"));
+		await vi.waitFor(() => expect(engine.approvals(chat.id)).toHaveLength(1));
+		const approval = engine.approvals(chat.id)[0]!;
+		expect(approval.diffs).toHaveLength(2);
+		writeFileSync(outside, "changed");
+		await expect(engine.answerApproval(approval.taskId, "allow")).rejects.toThrow(/changed/);
+		await engine.answerApproval(approval.taskId, "deny");
+		await finish();
+		expect(existsSync(article)).toBe(true);
+		await send(request("*** Update File: second\n*** Move to: ../moved\n@@\n-hello\n+world"));
+		await vi.waitFor(() => expect(engine.approvals(chat.id)).toHaveLength(1));
+		const move = engine.approvals(chat.id)[0]!;
+		expect(move.files?.map((f) => f.path)).toEqual([join(cwd, "second"), join(root, "moved")]);
+		await engine.setModel(chat.id, { provider, modelId: "other" }, "off", "temporary");
+		await engine.answerApproval(move.taskId, "allow");
+		await finish();
+		expect(readFileSync(join(root, "moved"), "utf8")).toBe("world\n");
+		await engine.setModel(chat.id, { provider, modelId }, "off", "temporary");
+		await engine.setPermissionMode(chat.id, "read-only");
+		await send(request("*** Delete File: file.txt"));
+		await finish();
+		expect(sent.at(-1)?.names).not.toContain("apply_patch");
+		expect(sent.at(-1)?.names).toContain("read");
+		expect(sent.at(-1)?.names).not.toContain("write");
+		expect(sent.at(-1)?.names).not.toContain("edit");
+		expect(sent.at(-1)?.sections).not.toContain("Use apply_patch");
+		expect(last()?.status).toBe("error");
+		expect(existsSync(article)).toBe(true);
+		await engine.setPlanMode(chat.id, true);
+		const plan = engine.planMode(chat.id).planPath;
+		await send(request(`*** Add File: ${plan}\n+plan`));
+		await finish();
+		expect(readFileSync(plan, "utf8")).toBe("plan\n");
+		await engine.setPlanMode(chat.id, false);
+		await engine.setPermissionMode(chat.id, "workspace-write");
+		await engine.setModel(chat.id, { provider, modelId: "other" }, "off", "temporary");
+		await send(fauxAssistantMessage("ok"));
+		await finish();
+		expect(sent.at(-1)?.names).toEqual(expect.arrayContaining(["read", "bash", "edit", "write"]));
+		expect(sent.at(-1)?.names).not.toContain("apply_patch");
+		expect(sent.at(-1)?.sections).toContain("Prefer edit");
+		await send(
+			script('await tools.apply_patch({input:"*** Begin Patch\\n*** Delete File: file.txt\\n*** End Patch"})'),
+		);
+		await finish();
+		expect(existsSync(article)).toBe(true);
+		expect(
+			Object.values(chat.state.tools)
+				.filter((t) => t.name === "apply_patch" && t.parentToolCallId)
+				.at(-1)?.status,
+		).toBe("error");
+	} finally {
+		await chat.close();
+		await engine.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 15000);

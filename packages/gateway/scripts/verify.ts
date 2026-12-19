@@ -23,6 +23,7 @@ import { canonical } from "../src/diff.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "argonium-verify-"));
+const approvalDir = mkdtempSync(join(tmpdir(), "argonium-verify-approval-"));
 const PORT = 7993;
 const TOKEN = "verify-token";
 
@@ -747,8 +748,12 @@ async function main() {
 			f.state.permissionMode === "full-access",
 		other.state.permissionMode,
 	);
-	const changingFile = join(home, "changing.txt");
-	const writeRequest = '!!write {"path":"changing.txt","content":"approved"}';
+	await other.client.request("sessions.setPermissionMode", {
+		sessionId: other.state.sessionId,
+		mode: "workspace-write",
+	});
+	const changingFile = join(approvalDir, "changing.txt");
+	const writeRequest = `!!write ${JSON.stringify({ path: changingFile, content: "approved" })}`;
 	await other.prompt(writeRequest, "write-stale");
 	await other.until("new file approval", () => other.state.pendingInteractions.length === 1);
 	writeFileSync(changingFile, "user change");
@@ -1009,8 +1014,8 @@ async function main() {
 		);
 	} else check("edit 可撤销", false);
 
-	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
-	await h.prompt(call("write", { path: "fresh.txt", content: "alpha\nbeta\n" }), "h-2");
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "workspace-write" });
+	await h.prompt(call("write", { path: join(approvalDir, "fresh.txt"), content: "alpha\nbeta\n" }), "h-2");
 	await h.until("approval", () => h.state.pendingInteractions.length === 1);
 	const preview = h.state.pendingInteractions[0]!;
 	const previewDiff = preview.kind === "tool_approval" ? preview.diffs?.[0]?.diff : undefined;
@@ -1939,6 +1944,7 @@ try {
 	gateway?.kill("SIGKILL");
 } finally {
 	rmSync(home, { recursive: true, force: true });
+	rmSync(approvalDir, { recursive: true, force: true });
 }
 const failed = results.filter(([, ok]) => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} 通过`);

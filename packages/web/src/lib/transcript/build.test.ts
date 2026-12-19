@@ -448,6 +448,16 @@ describe("buildSegments", () => {
 		expect(turnCalls(turn).map((c) => c.toolCallId)).toEqual(["a/1"]);
 	});
 
+	it("reviews all files in a patch without offering an unverified undo", () => {
+		const diffs = [
+			{ path: "file", diff: "+1 abc" },
+			{ path: "other", diff: "-1 def" },
+		];
+		const tools: Tools = { p: { toolCallId: "p", name: "apply_patch", status: "done", args: {}, diffs } };
+		const turn = turnFrom([assistant("a", [call("p", "apply_patch")])], tools);
+		expect(turnChanges(turn, tools)).toEqual(diffs);
+	});
+
 	it("keeps successful edit and write steps, only offering undo on edit-only files", () => {
 		const tools: Tools = {};
 		const calls = [

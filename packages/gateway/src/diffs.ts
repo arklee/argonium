@@ -5,10 +5,10 @@
  */
 
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
 import type { FileDiff } from "@argonium/shared";
 import { diffLines } from "diff";
 import { canonical } from "./exec/policy.ts";
+import { fileToolPath } from "./file-operations.ts";
 
 const MAX_BYTES = 1024 * 1024;
 const CONTEXT = 4;
@@ -66,7 +66,7 @@ export function previewDiffs(call: { name: string; arguments: unknown }, cwd: st
 	const input = (call.arguments ?? {}) as { path?: unknown; content?: unknown; edits?: unknown };
 	if (typeof input.path !== "string" || (call.name !== "write" && call.name !== "edit")) return undefined;
 	try {
-		const file = resolve(cwd, input.path);
+		const file = fileToolPath(cwd, input.path);
 		const exists = existsSync(file);
 		if (exists && statSync(file).size > MAX_BYTES) return undefined;
 		const before = exists ? readFileSync(file, "utf8").replace(/^﻿/, "").replace(/\r\n/g, "\n") : "";
@@ -99,7 +99,7 @@ const MAX_KEPT = 2000;
  */
 export function openPreviews(file: string): {
 	get(toolCallId: string): FileDiff[] | undefined;
-	storeNestedEdit(toolCallId: string, path: string, diff: string): void;
+	storeNested(toolCallId: string, diffs: FileDiff[]): void;
 	take(toolCallId: string, call: { name: string; arguments: unknown }, cwd: string): FileDiff[] | undefined;
 } {
 	const previews = new Map<string, FileDiff[]>();
@@ -129,8 +129,8 @@ export function openPreviews(file: string): {
 	}
 	return {
 		get: (toolCallId) => previews.get(toolCallId),
-		storeNestedEdit(id, path, diff) {
-			if (Buffer.byteLength(diff) <= MAX_BYTES) store(id, [{ path, diff }], true);
+		storeNested(id, diffs) {
+			if (diffs.every(({ diff }) => Buffer.byteLength(diff) <= MAX_BYTES)) store(id, diffs, true);
 		},
 		take(toolCallId, call, cwd) {
 			const known = previews.get(toolCallId);

@@ -118,9 +118,9 @@ function Diffs({ diffs, view }: { diffs: FileDiff[]; view: ToolView }) {
 	const status = view.tool?.status;
 	const settled = status === undefined || status === "done" || status === "running";
 	const dim = !settled && "opacity-60";
-	if (diffs.length === 1)
-		return <DiffView diff={diffs[0]!.diff} path={diffs[0]!.path} className={cn("max-h-96", dim)} />;
 	const files = view.display.kind === "file_change" ? view.display.files : [];
+	if (diffs.length === 1 && !files[0]?.movePath && files[0]?.op !== "delete")
+		return <DiffView diff={diffs[0]!.diff} path={diffs[0]!.path} className={cn("max-h-96", dim)} />;
 	return (
 		<div className="space-y-2">
 			{diffs.map((file, i) => (

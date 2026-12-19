@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import type { InteractionResponse } from "@argonium/shared";
+import { type FileOperation, fileOperation } from "./file-operations.ts";
 import type { PlanAnswer } from "./interactive-tools.ts";
 import { readOnlyCommand, type ToolCallCheck, wantsOut } from "./permissions.ts";
 import { RequestError } from "./server.ts";
@@ -28,12 +29,18 @@ export function readPlan(path: string): string | undefined {
 /** No file exception for read-only workers. Recheck this even when a parked approval resumes. */
 export function planModeVerdict(call: ToolCallCheck, cwd: string, planPath: string): string | undefined {
 	if (call.name === "job_input") return "Plan Mode does not allow terminal input.";
-	const input = (call.arguments ?? {}) as { path?: unknown; command?: unknown };
-	if (call.name === "read" || call.name === "edit" || call.name === "write") {
-		if (planPath && typeof input.path === "string" && resolve(cwd, input.path) === planPath) {
+	const input = (call.arguments ?? {}) as { command?: unknown };
+	let operation: FileOperation | undefined;
+	try {
+		operation = fileOperation(call, cwd);
+	} catch (error) {
+		return String(error);
+	}
+	if (operation) {
+		if (planPath && operation.planEligible && operation.paths.length === 1 && operation.paths[0] === planPath) {
 			return regularPlan(planPath) ? "plan-file" : "The plan must be a regular file, without links.";
 		}
-		if (call.name !== "read")
+		if (operation.kind === "change")
 			return `Plan Mode is on: only the plan file (${planPath}) can be changed. Finish the plan and call exit_plan_mode.`;
 	}
 	if (call.name === "bash" || call.name === "powershell") {

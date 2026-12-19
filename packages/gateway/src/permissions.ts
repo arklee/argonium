@@ -12,12 +12,11 @@
  * redirection to a file, control flow) always asks, and offers no rule.
  */
 
-import { isAbsolute, relative, resolve } from "node:path";
 import type { PermissionMode, PermissionRule } from "@argonium/shared";
+import { changesFiles, fileOperation, insideWorkspace } from "./file-operations.ts";
 
 // The job tools act only on what the session itself started.
 const READ_ONLY_TOOLS = new Set(["read", "job_output", "job_list", "job_kill"]);
-const FILE_TOOLS = new Set(["edit", "write"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
 export interface ToolCallCheck {
@@ -214,11 +213,13 @@ export function needsApproval(
 			(words) => (!leaving && readsOnly(words)) || commandRules.some((rule) => partCovered(rule, words)),
 		);
 	}
-	if (mode === "workspace-write" && FILE_TOOLS.has(call.name)) {
-		const path = (call.arguments as { path?: unknown } | undefined)?.path;
-		if (typeof path !== "string") return true;
-		const inside = relative(cwd, resolve(cwd, path));
-		return inside.startsWith("..") || isAbsolute(inside);
+	if (mode === "workspace-write" && changesFiles(call.name)) {
+		try {
+			const operation = fileOperation(call, cwd);
+			return !operation || !insideWorkspace(operation, cwd);
+		} catch {
+			return true;
+		}
 	}
 	return true;
 }

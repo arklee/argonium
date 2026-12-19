@@ -45,6 +45,23 @@ it("shows the path even for a single diff, keeps broader grants collapsed and pa
 	expect(html).toContain("<fieldset disabled");
 });
 
+it("shows both endpoints when approving a single move-only patch", () => {
+	const html = render({
+		...common,
+		kind: "tool_approval",
+		toolName: "apply_patch",
+		args: {},
+		display: {
+			kind: "file_change",
+			title: "apply_patch",
+			files: [{ op: "move", path: "file.txt", movePath: "../outside.txt" }],
+		},
+		diffs: [{ path: "file.txt", diff: "" }],
+	});
+	expect(html).toContain("file.txt");
+	expect(html).toContain("../outside.txt");
+});
+
 it("keeps multiple questions together with the initial page incomplete", () => {
 	const html = render({
 		...common,

@@ -142,7 +142,7 @@ export class LoadedSession {
 				planMode: this.engine.planMode(this.id),
 				modelInfo: (model) => this.engine.models.info(model),
 				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
-				editOf: (toolCallId) => this.engine.edits.get(String(this.conversation.id), toolCallId),
+				editOf: (toolCallId, index) => this.engine.edits.get(String(this.conversation.id), toolCallId, index),
 				jobs: () => this.engine.jobs.list(this.id),
 				subagents: () =>
 					this.engine.subagents
@@ -230,7 +230,7 @@ export class LoadedSession {
 			throw new RequestError("conflict", "This conversation cannot undo edits now");
 		const visible = new Set(
 			Object.values(this.state.tools).flatMap((tool) =>
-				tool.name === "edit" && tool.status === "done"
+				(tool.name === "edit" || tool.name === "apply_patch") && tool.status === "done"
 					? (tool.diffs?.flatMap((d) => (d.undoId ? [d.undoId] : [])) ?? [])
 					: [],
 			),

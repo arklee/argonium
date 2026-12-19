@@ -63,8 +63,8 @@ export class EditUndo {
 	private readonly records = new Map<string, Edit>();
 	private bytes = 0;
 
-	get(conversation: string, callId: string) {
-		return this.records.get(`${conversation}:${callId}`)?.diff;
+	get(conversation: string, callId: string, index = 0) {
+		return this.records.get(`${conversation}:${index}:${callId}`)?.diff;
 	}
 
 	private remember(edit: Edit) {
@@ -82,6 +82,44 @@ export class EditUndo {
 		}
 	}
 
+	/** Verify the actual bytes before and after an in-place text update. Never use a preview as a backup. */
+	capture(cwd: string, target: string, before: string, after: string) {
+		if (
+			before === after ||
+			before.includes("\0") ||
+			after.includes("\0") ||
+			Buffer.byteLength(before) > MAX_FILE ||
+			Buffer.byteLength(after) > MAX_FILE
+		)
+			return;
+		try {
+			const path = localPath(cwd, target);
+			if (!path) return;
+			const original = Buffer.from(before);
+			const from = readVersion(path, original)?.stamp;
+			if (!from) return;
+			return (conversation: unknown, callId: string, diff: FileDiff, index = 0) => {
+				try {
+					const updated = Buffer.from(after);
+					const to = readVersion(path, updated)?.stamp;
+					if (to)
+						this.remember({
+							path,
+							from,
+							to,
+							inverse: inverseEdit(original, updated),
+							key: `${conversation}:${index}:${callId}`,
+							diff: { ...diff, undoId: randomUUID() },
+						});
+				} catch {
+					// An external writer may have replaced the file already.
+				}
+			};
+		} catch {
+			// If we cannot verify the baseline, the underlying tool still runs normally.
+		}
+	}
+
 	/** Observe Pi's actual read and write inside its per-file queue, after approval. Never use a preview as a backup. */
 	tool(cwdOf: (conversation: unknown) => string): ReturnType<typeof createEditTool> {
 		const tool = createEditTool();
@@ -91,50 +129,21 @@ export class EditUndo {
 				const env = api.env;
 				if (!env) return tool.execute(args, api, context);
 				const observed: typeof env = Object.create(env);
-				let before: Buffer | undefined;
-				let capture: Pick<Edit, "path" | "from" | "to" | "inverse"> | undefined;
+				let before: string | undefined;
+				let capture: ReturnType<EditUndo["capture"]>;
 				observed.readTextFile = async (path, ctx) => {
 					const result = await env.readTextFile(path, ctx);
-					if (result.ok && !result.value.includes("\0") && Buffer.byteLength(result.value) <= MAX_FILE)
-						before = Buffer.from(result.value);
+					if (result.ok) before = result.value;
 					return result;
 				};
 				observed.writeFile = async (target, content, ctx) => {
-					let path: string | undefined;
-					let from: string | undefined;
-					try {
-						if (
-							before &&
-							typeof content === "string" &&
-							!content.includes("\0") &&
-							Buffer.byteLength(content) <= MAX_FILE
-						) {
-							path = localPath(cwdOf(api.conversationId), target);
-							if (path) from = readVersion(path, before)?.stamp;
-						}
-					} catch {
-						// If we cannot verify the baseline, the underlying tool still runs normally.
-					}
-					const result = await env.writeFile(target, content, ctx);
-					if (result.ok && path && from && before) {
-						try {
-							const after = Buffer.from(content);
-							const to = readVersion(path, after)?.stamp;
-							if (to) capture = { path, from, to, inverse: inverseEdit(before, after) };
-						} catch {
-							// An external writer may have replaced the file already.
-						}
-					}
-					return result;
+					if (before !== undefined && typeof content === "string")
+						capture = this.capture(cwdOf(api.conversationId), target, before, content);
+					return env.writeFile(target, content, ctx);
 				};
 				const result = await tool.execute(args, { ...api, env: observed }, context);
-				if (capture && !result.isError && result.details?.diff) {
-					this.remember({
-						...capture,
-						key: `${api.conversationId}:${api.callId}`,
-						diff: { path: args.path, diff: result.details.diff, undoId: randomUUID() },
-					});
-				}
+				if (!result.isError && result.details?.diff)
+					capture?.(api.conversationId, api.callId, { path: args.path, diff: result.details.diff });
 				return result;
 			},
 		};
