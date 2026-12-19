@@ -115,6 +115,18 @@ description: Review the current git diff for missing tests and risky behavior.
 - `exit_plan_mode` 提交非空计划，在 Durable 中记住本次审阅的文本。等待审阅时不能通过切换开关直接退出。批准前重新读取文件，若内容改变或文件不可读，仍能退回修改。退回后继续规划，批准后退出规划模式。
 - 「新会话实施」由 `implementFresh` 在同目录启动，发送已审阅的计划，沿用权限级别，不继承原会话单独保存的授权。`session_requested` 让正在显示原会话的 Web 给出「打开」提示，点击后才导航。
 
+## 目标与任务清单
+
+**Todo** 是执行进度，不是待批准的计划。主会话里的模型用 [`update_plan`](../packages/gateway/src/todo.ts) 提交整份清单，普通对话也可使用。最多 50 步，状态为 `pending`、`in_progress` 或 `completed`，最多只有一步进行中。清单不会自行启动模型，也不会改变文件权限。
+
+**Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。模型可以 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这三个工具。
+
+- [执行边界](../packages/gateway/src/goal.ts)：在同一次 Durable 运行内，用 `onYield` 判断是否继续，`afterTools` 检查工具轮次。自动继续不作为用户消息展示。排队的用户输入优先。每次启动或恢复最多 20 轮目标推进、100 轮模型回答（含工具轮）；连续三轮未获得新的有效工具结果时停下。模型仍需自行核验结果，不能把清单打勾当作证明。
+- `--tokens` 是主会话本次目标累计的输入、缓存写入、输出总额，不含缓存读取和独立子代理。恢复不会清零。预算在收到结果后检查，不是供应商计费硬上限，最后一个请求可能超额。
+- [分支状态](../packages/gateway/src/workflow-state.ts)随 Durable 对话保存，按分叉点恢复。网关重启或复制正在执行的对话不会自动续跑目标。`ui.extensions` 仅提供会话内置的 `builtin:goal` 和 `builtin:todo` 状态与操作，不加载用户脚本。界面操作必须带上当前 `actionRevision`，防止跨端操作覆盖另一端的修改。
+
+[使用示例](web.md#目标与任务清单) · [自动化用例](../packages/gateway/src/goal.test.ts)
+
 ## 三种后台工作
 
 |            | 模型命令                                                                                                                                       | 子代理                                                                                                                                                 | 人工终端                                                                                                                                                  |

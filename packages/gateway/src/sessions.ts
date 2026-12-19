@@ -9,6 +9,7 @@ import {
 	type ImageData,
 	type InteractionResponse,
 	type PermissionMode,
+	type SessionEvent,
 	type SessionEventEnvelope,
 	type SessionSnapshot,
 	type SessionState,
@@ -39,6 +40,8 @@ import { RequestError } from "./server.ts";
 import { generateSessionTitle } from "./session-title.ts";
 import { perParent, subagentSessionId } from "./subagents.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
+import { extensionAction, GOAL_USAGE, goalCommand, type WorkflowCommand } from "./workflow-commands.ts";
+import { GOAL, TODO, WORKFLOW, type Workflow } from "./workflow-state.ts";
 
 const REPLAY_BUFFER = 2000;
 
@@ -174,6 +177,12 @@ export class LoadedSession {
 		);
 		if (this.record.folderless) target.folderless = true;
 		if (!this.record.parent && !this.record.deleted) {
+			const work = this.view.docs[WORKFLOW] as Workflow | undefined;
+			target.loadedExtensions = [GOAL, TODO, "builtin:subagent", "builtin:mcp"];
+			target.extensionStates = {
+				...(work?.goal && { [GOAL]: { ...work.goal, liveEdit: work.goal.status !== "active" } }),
+				...(work?.todo && { [TODO]: work.todo }),
+			};
 			if (this.reloadPending && target.status !== "running") {
 				this.reloadPending = false;
 				this.engine.resources.sync(this.id);
@@ -210,19 +219,34 @@ export class LoadedSession {
 		const previous = this.state;
 		const { events, exact } = eventsBetween(previous, target, lastRunAborted(this.view));
 		if (!exact && process.env.ARGONIUM_LOG_RESETS) log(`session ${this.id}: change sent as a reset`);
-		for (const event of events) {
-			this.state = applySessionEvent(this.state, event);
-			const envelope = { sessionId: this.id, seq: ++this.seq, event };
-			this.buffer.push(envelope);
-			if (this.buffer.length > REPLAY_BUFFER) this.buffer.shift();
-			this.emit(envelope);
-		}
+		for (const event of events) this.publish(event);
 		this.checkStats();
 		// Only the transition to a first committed prompt, not a snapshot, resend or streaming update.
 		if (!this.record.messageCount && !previous.items.some((item) => item.kind === "user")) {
 			const first = this.state.items.find((item) => item.kind === "user");
 			if (first?.text.trim()) this.firstPrompt(this, first.text);
 		}
+	}
+
+	private publish(event: SessionEvent) {
+		this.state = applySessionEvent(this.state, event);
+		const envelope = { sessionId: this.id, seq: ++this.seq, event };
+		this.buffer.push(envelope);
+		if (this.buffer.length > REPLAY_BUFFER) this.buffer.shift();
+		this.emit(envelope);
+	}
+
+	goalStatus() {
+		const { goal } = (this.view.docs[WORKFLOW] as Workflow | undefined) ?? {};
+		const detail = goal && [
+			`${goal.status}${goal.stopReason ? ` (${goal.stopReason})` : ""}: ${goal.objective}`,
+			`${goal.turns} turns · ${goal.tokens}${goal.budget ? ` / ${goal.budget}` : ""} tokens · ${Math.floor((goal.elapsedMs ?? 0) / 1000)}s`,
+		];
+		this.publish({
+			type: "notification",
+			level: "info",
+			message: detail ? [...detail, GOAL_USAGE].join("\n") : GOAL_USAGE,
+		});
 	}
 
 	/** The index's message count and first message follow the transcript, so a resent prompt never counts twice. */
@@ -432,6 +456,15 @@ export class SessionRegistry {
 	) {
 		if (this.engine.sessions()[id]?.parent) throw new Error("A subagent's conversation is read here, not written in.");
 		const session = await this.open(id);
+		const action = goalCommand(text);
+		if (action) {
+			if (images.length) throw new RequestError("bad_request", "Send images separately from /goal commands.");
+			if (action.method === "status") {
+				session.goalStatus();
+				return "handled" as const;
+			}
+			return this.workflow(session, { action, requestId: clientMessageId, text, author });
+		}
 		const busy = session.running;
 		const resources = this.engine.resources;
 		if (!busy) await resources.prepare(id);
@@ -484,6 +517,29 @@ export class SessionRegistry {
 		return busy ? ("queued" as const) : ("started" as const);
 	}
 
+	async extensionCall(id: string, namespace: string, method: string, params: unknown, author: string) {
+		const command = extensionAction(namespace, method, params);
+		await this.workflow(await this.open(id), { ...command, requestId: randomUUID(), author });
+		return { ok: true };
+	}
+
+	private async workflow(session: LoadedSession, command: WorkflowCommand) {
+		if (session.state.readOnly) throw new RequestError("bad_request", "Read-only session.");
+		const { id, conversation } = session;
+		if (command.action.method === "start" || command.action.method === "resume") {
+			await this.engine.resources.prepare(id);
+			await session.briefJobs(command.requestId);
+		}
+		const outcome = await this.engine.workflow(id, conversation, command);
+		if (outcome === "started") {
+			await this.engine.subagents.takeHeld(id);
+			await this.update(id, (record) => {
+				record.modifiedAt = record.lastPromptAt = Date.now();
+			});
+		}
+		return outcome;
+	}
+
 	/** Run again on the context as it is, after a run that ended without an answer. */
 	async continue(id: string, clientMessageId: string) {
 		const session = await this.open(id);
@@ -496,6 +552,11 @@ export class SessionRegistry {
 	/** Replace a user message: the session goes back to just before it and runs `text` from there. */
 	async editMessage(id: string, itemId: string, text: string, clientMessageId: string, author?: string) {
 		const session = await this.open(id);
+		// Don't rewind and discard the visible branch to execute a control command.
+		if (goalCommand(text))
+			throw new RequestError("bad_request", "Send /goal commands as new messages. To change a goal use /goal edit.");
+		if ((session.view.docs[WORKFLOW] as Workflow | undefined)?.run)
+			throw new RequestError("conflict", "Pause the goal before editing history.");
 		const item = session.state.items.find((candidate) => candidate.id === itemId);
 		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
 		const before = entryBefore(session.view, item.entryId);

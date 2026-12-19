@@ -60,6 +60,7 @@ import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
 import { windowsShell } from "./exec/windows.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
 import { changesFiles, FILE_VERSIONS, fileDenial, fileOperation } from "./file-operations.ts";
+import { goalExtension, goalTools, settleGoal } from "./goal.ts";
 import {
 	ASK,
 	askPrompts,
@@ -96,7 +97,10 @@ import {
 	subagentPrompt,
 	subagentSessionId,
 } from "./subagents.ts";
+import { todoTool } from "./todo.ts";
 import { configureToolDescriptions } from "./tool-descriptions.ts";
+import { applyCommand, type WorkflowCommand } from "./workflow-commands.ts";
+import { charge, restoreWorkflow, WORKFLOW, WorkflowDoc } from "./workflow-state.ts";
 import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
 
 export const context = BACKGROUND_CONTEXT;
@@ -138,7 +142,7 @@ export interface SessionRecord {
 	grants?: PermissionRule[];
 	skillChoices?: Record<string, boolean>;
 	mcpChoices?: Record<string, ServerChoice>;
-	/** The user stopped a reply: background jobs that end are noted, without starting a reply (sessions.ts). */
+	/** A stop or a metered goal: background results are noted without starting an independent reply. */
 	jobsQuiet?: boolean;
 	/** Automatic naming is finished or disabled by a manual rename. */
 	autoNamed?: boolean;
@@ -244,6 +248,7 @@ export interface Engine {
 	branchViews(id: string): Promise<{ conversationId: number | string; view: DurableView }[]>;
 	planMode(id: string): PlanModeState;
 	setPlanMode(id: string, active: boolean): Promise<void>;
+	workflow(id: string, chat: Conversation, command: WorkflowCommand): Promise<"handled" | "started">;
 	/**
 	 * Answer a waiting `ask` or `exit_plan_mode` call. An approved plan turns Plan Mode off; `plan` is returned
 	 * when the user wants it implemented in a new session.
@@ -322,6 +327,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		return child?.cwd ?? record?.cwd ?? config.defaultCwd;
 	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
+	const mainConversation = (conversationId: number) => {
+		const record = index[sessionOfConversation(conversationId)];
+		return !!record && !record.parent && !record.deleted && record.conversationId === conversationId;
+	};
+	const workflowTools = [todoTool, ...goalTools];
+	const workflowNames = new Set(workflowTools.map((tool) => tool.name));
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
 	const shellPath = () =>
 		process.platform === "win32"
@@ -429,6 +440,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// It does its task and reports: no questions to the user, no plans, no subagents of its own. A type that
 			// names its tools is offered those and no others.
 			const never: readonly { name: string }[] = [
+				...workflowTools,
 				askTool,
 				exitPlanModeTool,
 				agentTool,
@@ -807,6 +819,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				const toolsAdded = message.toolsAdded
 					.filter((tool) => {
 						if (!visible(tool)) return false;
+						if (workflowNames.has(tool.name)) return mainConversation(api.conversationId);
 						if (tool.name === "web_search") return !!search;
 						if (tool.name === "url_context") return !!search && search.fetch;
 						if (tool.name === "codex_imagegen") return !!image;
@@ -908,6 +921,15 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const taskId = String(api.taskId);
 					const sessionId = sessionOfConversation(api.conversationId);
 					const cwd = cwdOf(api.conversationId);
+					if (index[sessionId]?.conversationId === api.conversationId) {
+						const run = (await api.snapshot(WorkflowDoc, api.conversationId, ctx))?.run;
+						if (run?.reporting || run?.stopping)
+							return { block: "Goal execution has ended. Report the outcome without tools." };
+					}
+					if (workflowNames.has(call.name))
+						return mainConversation(api.conversationId) && !call.parent
+							? undefined
+							: { block: "Workflow tools are for the main conversation only." };
 					const state = await api.readSignal(Approval, key, ctx);
 					const child = index[sessionId]?.children?.find(
 						(candidate) => String(candidate.conversationId) === String(api.conversationId),
@@ -1138,7 +1160,15 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;
 			}),
 		],
-		tools: [askTool, exitPlanModeTool, agentTool, subagentResultTool, steerSubagentTool, stopSubagentTool],
+		tools: [
+			...workflowTools,
+			askTool,
+			exitPlanModeTool,
+			agentTool,
+			subagentResultTool,
+			steerSubagentTool,
+			stopSubagentTool,
+		],
 	});
 
 	const registry = createRegistry();
@@ -1186,6 +1216,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	});
 	registry.install(codingTools);
 	registry.install(Approvals);
+	const goals = goalExtension(mainConversation);
+	registry.install(goals);
 	registry.install(modelSelection);
 	const remoteCompaction = codexCompact((): Harness => harness, prepareRequest, models.models);
 	registry.install(remoteCompaction);
@@ -1255,6 +1287,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					modelSelection,
 					remoteCompaction,
 					Approvals,
+					goals,
 					subagentsExtension,
 					...(installed ? [codemode] : []),
 				],
@@ -1271,6 +1304,19 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	// The registry is gateway-wide. Never put session-specific tools in the default extension list.
 	for (const [id, record] of Object.entries(index)) {
 		if (record.deleted || record.parent) continue;
+		// Mark interrupted autonomous work before the scheduler starts. Ordinary approvals still recover.
+		const branch = record.conversationId as Conversation["id"];
+		const workflow = await harness.snapshot(WorkflowDoc, branch, context);
+		if (workflow?.run) {
+			const live = await harness.snapshot(LiveDoc, branch, context);
+			if (live?.run?.inputs.includes(workflow.run.submission)) await harness.abortTask(live.run.taskId, context);
+			await harness.commit(async (tx) => {
+				const state = await tx.doc(WorkflowDoc, branch);
+				// Include already committed requests, not time the gateway was offline.
+				if (state.run) charge(state, await tx.doc(UsageDoc, branch), state.run.since);
+				restoreWorkflow(state);
+			}, context);
+		}
 		resources.sync(id);
 		const agent = await harness.snapshot(AgentDoc, record.conversationId as never, context);
 		if (!agent?.extensions)
@@ -1290,11 +1336,19 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		if (record.archived || record.deleted || (previous && previous.conversationId !== record.conversationId))
 			delete record.shared;
 		await harness.commit(async (tx) => {
+			if (previous && (bind || record.deleted)) {
+				// A competing /goal can win the race after the client checked the cached running flag.
+				const source = previous.conversationId as Conversation["id"];
+				const run = (await tx.doc(WorkflowDoc, source)).run;
+				if (run && (await tx.doc(LiveDoc, source)).run?.inputs.includes(run.submission))
+					throw new RequestError("conflict", "Pause the goal before leaving this branch.");
+			}
 			(await tx.doc(SessionIndex)).sessions[id] = record as unknown as JsonObject;
 			if (bind) {
 				// Forking also copies pi.agent; replace the source session's selection before any generation.
 				const agent = await tx.doc(AgentDoc, record.conversationId as never);
 				agent.extensions = { add: [resourceExtension(id)] };
+				restoreWorkflow(await tx.doc(WorkflowDoc, record.conversationId as never));
 			}
 		}, context);
 		index = { ...index, [id]: record };
@@ -1343,7 +1397,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return;
 			const conversation = await harness.conversation(target as never, context);
 			const once = requestId ? { requestId } : {};
-			if (wake && index[sessionId]?.conversationId === target)
+			if (wake && !index[sessionId]?.jobsQuiet && index[sessionId]?.conversationId === target)
 				await conversation?.submit(
 					{ type: "input", content: text, entry: { kind: JOB_ENTRY, ...(data ? { data } : {}) }, ...once },
 					context,
@@ -1737,22 +1791,38 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			// The protocol's clients keep the whole transcript for now, so the window is effectively unbounded.
 			// Paging through Durable's windowed view is a later protocol change.
 			const watch = await conversation.watch(context, { min: 5000, max: 10000 });
-			// Durable's conversation watch includes only built-in documents. Subscribe to our selection separately.
+			// Durable's conversation watch includes only built-in documents.
 			let selection = await harness.watchDoc(Selection, conversation.id, context);
-			if (!selection) {
+			let workflow = await harness.watchDoc(WorkflowDoc, conversation.id, context);
+			if (!selection || !workflow) {
 				await harness.commit(async (tx) => {
 					await tx.doc(Selection, conversation.id);
+					await tx.doc(WorkflowDoc, conversation.id);
 				}, context);
-				selection = await harness.watchDoc(Selection, conversation.id, context);
+				selection ??= await harness.watchDoc(Selection, conversation.id, context);
+				workflow ??= await harness.watchDoc(WorkflowDoc, conversation.id, context);
 			}
 			const publish = async () => {
 				const view = watch.value as unknown as DurableView;
 				const chosen = selection?.value;
-				if (chosen?.next && !(view.docs["pi.live"] as { run?: unknown } | undefined)?.run) {
+				const run = (view.docs["pi.live"] as { run?: { inputs: number[] } } | undefined)?.run;
+				if (chosen?.next && !run) {
 					// Aborts and failures skip afterRun. This also covers recovery after a restart.
 					await applySelection(conversation.id);
 				}
-				listener(chosen?.next ? { ...view, docs: { ...view.docs, "argonium.selection": chosen } } : view);
+				const meter = workflow?.value.run;
+				if (meter && !run?.inputs.includes(meter.submission) && mainConversation(conversation.id))
+					await settleGoal(conversation, context);
+				// Always use the latest view after awaiting a commit; other watches may have advanced.
+				const latest = watch.value as unknown as DurableView;
+				listener({
+					...latest,
+					docs: {
+						...latest.docs,
+						...(selection?.value.next ? { "argonium.selection": selection.value } : {}),
+						[WORKFLOW]: workflow?.value,
+					},
+				});
 			};
 			await publish();
 			watch.start(async (call) => {
@@ -1761,8 +1831,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			selection?.start(async (call) => {
 				if (call.kind === "value") await publish();
 			});
+			workflow?.start(async (call) => {
+				if (call.kind === "value") await publish();
+			});
 			return async () => {
-				await Promise.all([watch.stop(), selection?.stop()]);
+				await Promise.all([watch.stop(), selection?.stop(), workflow?.stop()]);
 			};
 		},
 		async compact(id, instructions) {
@@ -1823,12 +1896,40 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			return views;
 		},
 		planMode: (id) => ({ active: index[id]?.planMode === true, planPath: planPathOf(id) }),
+		workflow: (id, chat, command) =>
+			serializeRecord(id, async () => {
+				const current = index[id];
+				if (!current || current.conversationId !== chat.id || current.parent || current.deleted)
+					throw new RequestError("conflict", "No writable conversation on this branch.");
+				const outcome = await applyCommand(chat, command, !!current.planMode);
+				// Job/agent results join this context passively. A late completion must not start
+				// another (unmetered) reply after a budget, turn limit, stall or model stop.
+				if (outcome !== "handled" && !current.jobsQuiet) await writeRecord(id, { ...current, jobsQuiet: true });
+				if (typeof outcome === "string") return outcome;
+				// Never withdraw a queued user input or stop its successor run. The generation that
+				// owns this input can hand off to another task between the snapshot and the mark.
+				for (;;) {
+					const run = (await harness.snapshot(LiveDoc, chat.id, context))?.run;
+					if (!run?.inputs.includes(outcome.stop)) break;
+					if ((await harness.abortTask(run.taskId, context)) === "marked") break;
+				}
+				return "handled" as const;
+			}),
 		async setPlanMode(id, active) {
-			const current = index[id];
-			if (!current || (current.planMode === true) === active) return;
-			if (active) mkdirSync(join(config.home, "plans"), { recursive: true });
-			await patchRecord(id, { planMode: active });
-			if (active) await recheckApprovals(id);
+			await serializeRecord(id, async () => {
+				const current = index[id];
+				if (!current || (current.planMode === true) === active) return;
+				if (active) {
+					if ((await harness.snapshot(WorkflowDoc, current.conversationId as never, context))?.run)
+						throw new RequestError("conflict", "Pause the goal before entering Plan Mode.");
+					mkdirSync(join(config.home, "plans"), { recursive: true });
+				}
+				await writeRecord(id, { ...current, planMode: active });
+			});
+			if (active) {
+				recheckExternalApprovals();
+				await recheckApprovals(id);
+			}
 		},
 		async answerQuestion(taskId, response) {
 			const item = pending.get(taskId);

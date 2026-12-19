@@ -24,6 +24,7 @@ import { Bubble } from "./Message";
 import { Remote } from "./remote";
 import { IconButton, Mark, ui, usePalette } from "./theme";
 import { basename, commandFor, type Message, messages, progress } from "./thread";
+import { WorkProgress } from "./WorkProgress";
 
 export function Chat({
 	id,
@@ -160,6 +161,9 @@ export function Chat({
 					<Text accessibilityRole="alert" style={{ color: c.warning }}>
 						{error}
 					</Text>
+				)}
+				{remote && session && !prompt && (
+					<WorkProgress key={id} session={session} draft={ready && !busy && !running && !draft ? write : undefined} />
 				)}
 				{prompt ? (
 					<View style={{ gap: 10, padding: 14, borderRadius: 18, backgroundColor: c.subtle }}>

@@ -41,6 +41,16 @@
 
 关闭时不发预测请求。若主请求禁用缓存、供应商未报告任何缓存读取或写入，或网关在发送前替换了请求内容（例如展开远程压缩记录），网关会跳过预测。预测有独立的输出上限和 10 秒超时，超时或输出被截断时不显示建议。即使已有缓存，也不能保证下次命中；缓存读取、未命中的输入、推理和新输出都可能计费。供应商返回的预测用量计入会话总用量。
 
+## 目标与任务清单
+
+在输入框点「＋ → 目标」，或直接发送 `/goal 修复导出失败，并运行回归测试`。目标模式会持续推进，不必每轮手动发送「继续」。想先确认方案时请改用[规划模式](#审批问答与计划审阅)。
+
+- `/goal --tokens 50k 修复导出失败并验证`：设置总预算。展开目标栏可看轮次、用量、执行时间和停止原因。
+- `/goal pause` 或点暂停。暂停后可用 `/goal edit 新目标` 修改，再用 `/goal resume` 继续。预算耗尽时可用 `/goal resume --tokens 80k` 提高**总额**，不是再加 80k。
+- `/goal complete` 手动标记完成，`/goal clear` 清除目标。未完成的目标不会被新目标静默覆盖。停止或重启后需要手动恢复；[自动停止条件](gateway.md#目标与任务清单)。
+
+普通对话也能用任务清单。比如告诉助手「请用任务清单跟踪这次迁移，做完一步就更新」。助手调用 `update_plan` 后，输入框上方显示当前步骤和完成数，点开可看全部步骤，全部完成后可清除。清单不要求开启目标或规划模式。
+
 ## 审批、问答与计划审阅
 
 [待处理区](../packages/web/src/components/PendingInteractions.tsx)位于输入框上方。点标题收起或展开，多个请求用左右箭头切换。草稿和对话输入分开。切换会话或切换请求时，[问答和计划反馈草稿](../packages/web/src/stores/interaction-drafts.ts)留在当前页面内存里，刷新页面会丢失。已处理的请求不能再次提交。
@@ -125,7 +135,7 @@
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [外壳](../packages/web/src/App.tsx)和[设置分区](../packages/web/src/components/settings/SettingsDialog.tsx)                                                                    | 直接渲染导航、对话、设置等，部分页面检查 `requires`                                              | 设置 ID `accounts` 对应「内置供应商」。[Magpie 插件页](../packages/web/src/components/settings/PluginsSection.tsx)用 [PluginAccounts](../packages/web/src/components/settings/PluginAccounts.tsx) 管理插件账号。 |
 | [registerBuiltinSlots](../packages/web/src/slots/builtin.tsx)                                                                                                                  | Web 注册文件、Git、终端、会话检查器侧栏入口，后面三项分别检查 `git`、`terminal`、`sessions.tree` | 文件编辑器可展开到工作区主视图，检查器可展开到会话主视图。使用插槽不代表实现已移到独立包。                                                                                                                       |
-| [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。goal、todo 需要 `ui.extensions`，本网关没有提供。                                                                                   |
+| [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。[目标与任务清单](#目标与任务清单)使用网关内置的 `ui.extensions`。                                                                   |
 | [扩展客户端宿主](../packages/web/src/slots/extension-clients.tsx)                                                                                                              | 连接后同步内置定义。外部模块或 iframe 还有能力、来源和信任条件。                                 | 网关未声明 `ui.extensions.client` 或 `ui.extensions.global`。                                                                                                                                                    |
 
 ## 同一目录的两个会话会共享什么

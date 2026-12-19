@@ -28,6 +28,7 @@ import { type JobInfo, processIdOf } from "./exec/jobs.ts";
 import { changesFiles } from "./file-operations.ts";
 import { PATCH, patchFiles } from "./patch.ts";
 import { grantLabel } from "./permissions.ts";
+import { CONTINUATION } from "./workflow-state.ts";
 
 /** The parts of Durable's view this projection reads, as plain JSON. */
 export interface DurableView {
@@ -38,7 +39,15 @@ export interface DurableView {
 export const USER_ENTRY = "argonium.user";
 /** Word from outside the conversation (a background job ended): the model reads it as input, people see a notice. */
 export const JOB_ENTRY = "argonium.job";
-export const isUserEntry = (entry: { kind: string }) => entry.kind === "pi.user" || entry.kind === USER_ENTRY;
+export function isUserEntry(entry: { kind: string; model?: readonly DurableMessage[] }) {
+	if (entry.kind !== "pi.user") return entry.kind === USER_ENTRY;
+	const content = entry.model?.[0]?.content;
+	return !(
+		Array.isArray(content) &&
+		content.length === CONTINUATION.length &&
+		CONTINUATION.every(({ text }, i) => content[i]?.type === "text" && content[i].text === text)
+	);
+}
 const authorOf = (entry: DurableEntry) => {
 	const author = (entry.data as { author?: unknown } | undefined)?.author;
 	return typeof author === "string" ? author : undefined;
@@ -115,8 +124,9 @@ interface InboxDoc {
 	items?: { id?: unknown; mode: string; content?: unknown; entry?: { kind: string; data?: unknown } }[];
 }
 
-function userText(data: unknown, content: unknown) {
-	const command = (data as { skillCommand?: unknown } | undefined)?.skillCommand;
+export function userText(data: unknown, content: unknown) {
+	const entry = data as { skillCommand?: unknown; goalCommand?: unknown } | undefined;
+	const command = entry?.skillCommand ?? entry?.goalCommand;
 	return typeof command === "string" ? command : textOf(content);
 }
 

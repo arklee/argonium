@@ -1162,12 +1162,49 @@ async function main() {
 	h.client.onGlobalEvent((event) => {
 		if (event.type !== "system_notification") return;
 		const notice = event.notice;
+		if (!("sessionId" in notice) || notice.sessionId !== h.state?.sessionId) return;
 		notices.push(notice.kind === "work_ended" ? `ended:${notice.result}` : notice.kind);
 	});
 	await h.create(home);
 	const hid = h.state.sessionId;
 	const call = (tool: string, input: unknown) => `!!${tool} ${JSON.stringify(input)}`;
 	const lastTool = () => Object.values(h.state.tools).at(-1);
+
+	// The bundled composer plugins use only the session extension port, with no downloaded client.
+	const workflow = new Mirror("workflow");
+	await workflow.create(home);
+	const workId = workflow.state.sessionId;
+	const work = (ns: string) =>
+		workflow.state.extensionStates?.[`builtin:${ns}`] as
+			| { actionRevision: string; status?: string; items?: unknown[] }
+			| undefined;
+	const clearWork = (ns: string) =>
+		workflow.client.request("extensions.call", {
+			sessionId: workId,
+			namespace: `builtin:${ns}`,
+			method: "clear",
+			params: { expectedRevision: work(ns)?.actionRevision },
+		});
+	const commands = await workflow.client.request("sessions.commands", { sessionId: workId });
+	await workflow.prompt(call("update_plan", { plan: [{ step: "Verify", status: "completed" }] }), "todo");
+	await settled(workflow, 2);
+	check(
+		"Todo：普通会话实时显示清单，可用当前版本清除",
+		workflow.client.hasCapability("ui.extensions") && work("todo")?.items?.length === 1,
+	);
+	await clearWork("todo");
+	await workflow.prompt(`/goal ${call("update_goal", { status: "complete" })}`, "goal");
+	await settled(workflow, 4);
+	check(
+		"Goal：命令可发现，模型完成目标，清单已清除",
+		commands.commands.some((c) => c.name === "goal") &&
+			work("goal")?.status === "complete" &&
+			!work("todo") &&
+			workflow.count("user") === 2,
+	);
+	await clearWork("goal");
+	await workflow.until("goal cleared", () => !work("goal"));
+	workflow.client.close();
 
 	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "full-access" });
 	await h.prompt(call("edit", { path: "notes.txt", edits: [{ oldText: "workspace", newText: "gateway" }] }), "h-1");
@@ -1431,7 +1468,16 @@ async function main() {
 			toolsOf(childs).includes("read") &&
 			!toolsOf(childs).includes("bash") &&
 			!toolsOf(childs).some((name) =>
-				["Agent", "get_subagent_result", "stop_subagent", "ask", "exit_plan_mode"].includes(name),
+				[
+					"Agent",
+					"get_subagent_result",
+					"stop_subagent",
+					"ask",
+					"exit_plan_mode",
+					"get_goal",
+					"update_goal",
+					"update_plan",
+				].includes(name),
 			),
 		short(`${own} | ${childs.split("\n").at(-1)}`),
 	);

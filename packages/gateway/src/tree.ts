@@ -16,6 +16,7 @@ import {
 	textOf,
 	toolDisplay,
 	usageOf,
+	userText,
 } from "./project.ts";
 
 export interface TreeSource {
@@ -76,7 +77,7 @@ function stepOf(conversationId: number | string, entry: DurableEntry, labels: Re
 	const entryId = `${conversationId}:${entry.id}`;
 	const base = { entryId, timestamp: message?.timestamp ?? 0, ...(labels[entryId] ? { label: labels[entryId] } : {}) };
 	if (isUserEntry(entry)) {
-		const text = textOf(message?.content);
+		const text = userText(entry.data, message?.content);
 		return { ...base, kind: "user", preview: clip(text, PREVIEW), fullText: clip(text, FULL) };
 	}
 	if (entry.kind === "pi.compaction") {

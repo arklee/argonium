@@ -29,6 +29,7 @@ const development = new Set<string>([
 	"projects.list",
 	"projects.update",
 	"extensions.globalUi",
+	"extensions.call",
 	"tools.status",
 	"subagents.list",
 	"subagents.mention",

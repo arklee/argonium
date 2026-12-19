@@ -21,11 +21,13 @@ interface TodoItem {
 interface TodoState {
 	items: TodoItem[];
 	explanation?: string;
+	actionRevision?: string;
 }
 
 function isTodo(value: unknown): value is TodoState {
 	if (!value || typeof value !== "object" || !("items" in value) || !Array.isArray(value.items)) return false;
 	return (
+		(!("actionRevision" in value) || typeof value.actionRevision === "string") &&
 		(!("explanation" in value) || value.explanation === undefined || typeof value.explanation === "string") &&
 		value.items.every(
 			(item) => item && typeof item.step === "string" && ["pending", "in_progress", "completed"].includes(item.status),
@@ -53,7 +55,7 @@ function TodoBar({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 		if (clearing) return;
 		setClearing(true);
 		void port
-			.call("clear", {})
+			.call("clear", state.actionRevision === undefined ? {} : { expectedRevision: state.actionRevision })
 			.catch((error) => reportError(host, t, scope, error))
 			.finally(() => setClearing(false));
 	};
@@ -103,7 +105,7 @@ function TodoBar({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 				)}
 			</div>
 			{expanded && (
-				<div className="space-y-1 border-t bg-background/50 px-3 py-2">
+				<div className="max-h-[min(16rem,35vh)] space-y-1 overflow-y-auto overscroll-contain border-t bg-background/50 px-3 py-2 [overflow-wrap:anywhere]">
 					{state.explanation && <p className="mb-1.5 text-[11px] text-muted-foreground">{state.explanation}</p>}
 					{items.map((item, idx) => (
 						<div
@@ -125,7 +127,7 @@ function TodoBar({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 									<Circle className="size-3 text-muted-foreground/60" />
 								)}
 							</span>
-							<span className="min-w-0 flex-1 break-words">{item.step}</span>
+							<span className="min-w-0 flex-1">{item.step}</span>
 						</div>
 					))}
 				</div>

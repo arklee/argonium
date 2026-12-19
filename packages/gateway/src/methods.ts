@@ -29,6 +29,8 @@ import { liveHandlers } from "./services/live.ts";
 import { skydiveHandlers, skydivePlatform } from "./services/skydive.ts";
 import { audioHandlers } from "./services/voice.ts";
 import { type LoadedSession, SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
+import { GOAL_USAGE } from "./workflow-commands.ts";
+import { GOAL } from "./workflow-state.ts";
 
 export type Handlers = {
 	[M in MethodName]?: (params: MethodParams<M>, client: ClientConnection) => Promise<MethodResult<M>> | MethodResult<M>;
@@ -62,6 +64,7 @@ export const CAPABILITIES: string[] = [
 	"system.notifications",
 	"interaction.ask",
 	"planMode",
+	"ui.extensions",
 	"sessions.tree",
 	"sessions.contextBreakdown",
 	"sessions.predictPrompt",
@@ -432,8 +435,14 @@ export function createHandler(options: {
 			registry.remove(sessionIdOfPath(sessionPath), deleteFolder === true),
 		"sessions.commands": async ({ sessionId }) => {
 			const session = await registry.open(sessionId);
-			const skills = session.state.readOnly ? [] : resources.state(sessionId).skills;
-			return { commands: settingsOf().pi.enableSkillCommands ? resources.skills.commands(skills) : [] };
+			if (session.state.readOnly) return { commands: [] };
+			const skills = resources.state(sessionId).skills;
+			return {
+				commands: [
+					{ name: "goal", description: GOAL_USAGE, source: "extension", origin: "builtin", completesArguments: true },
+					...(settingsOf().pi.enableSkillCommands ? resources.skills.commands(skills) : []),
+				],
+			};
 		},
 		"sessions.setSkillEnabled": async ({ sessionId, path, enabled }) => {
 			const session = await resourceSession(sessionId);
@@ -481,7 +490,17 @@ export function createHandler(options: {
 		"mcp.config.removeServer": mcpConfig("mcp.config.removeServer"),
 		"mcp.config.importServers": mcpConfig("mcp.config.importServers"),
 		"mcp.config.setEnabled": mcpConfig("mcp.config.setEnabled"),
-		"sessions.completeCommand": () => ({ items: [] }),
+		"sessions.completeCommand": async ({ sessionId, name, argumentPrefix }) => {
+			if (name !== "goal") return { items: [] };
+			const session = await registry.open(sessionId);
+			const goal = session.state.extensionStates?.[GOAL] as { status: string } | undefined;
+			const actions = !goal
+				? []
+				: goal.status === "active"
+					? ["pause", "complete", "clear"]
+					: ["resume", "edit", ...(goal.status === "complete" ? [] : ["complete"]), "clear"];
+			return { items: actions.filter((a) => a.startsWith(argumentPrefix)).map((value) => ({ value, label: value })) };
+		},
 		// Diagnostics are read from the conversation each time, and sessions stay loaded: nothing to do for either.
 		"sessions.clearDiagnostics": () => empty,
 		"sessions.unload": () => empty,
@@ -785,6 +804,10 @@ export function createHandler(options: {
 		},
 		"subagents.mention": ({ sessionId, target, text, clientMessageId }) =>
 			registry.mentionSubagent(sessionId, target, text, clientMessageId),
+		"extensions.call": async ({ sessionId, namespace, method, params }, client) => {
+			if (!sessionId) throw new RequestError("bad_request", "A session is required.");
+			return { result: await registry.extensionCall(sessionId, namespace, method, params, client.userId) };
+		},
 		"extensions.globalUi": () => ({ clients: {}, states: {} }),
 		...options.workspace,
 	};

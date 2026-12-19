@@ -26,6 +26,7 @@ test("members use the shared transcript API, including inside their assigned pro
 		"sessions.setPermissionMode",
 		"sessions.undoEdits",
 		"interactions.respond",
+		"extensions.call",
 		"terminal.attach",
 		"terminal.create",
 		"fs.readFile",

@@ -134,6 +134,15 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 	if (target.mcp && !wireEqual(previous.mcp, target.mcp)) events.push({ type: "mcp_changed", mcp: target.mcp });
 	if (target.projectTrust && !wireEqual(previous.projectTrust, target.projectTrust))
 		events.push({ type: "project_trust_changed", trust: target.projectTrust });
+	const namespaces = new Set([
+		...Object.keys(previous.extensionStates ?? {}),
+		...Object.keys(target.extensionStates ?? {}),
+	]);
+	for (const namespace of namespaces) {
+		const state = target.extensionStates?.[namespace];
+		if (!wireEqual(previous.extensionStates?.[namespace], state))
+			events.push({ type: "extension_state_changed", namespace, state });
+	}
 	if (!wireEqual(previous.queue, target.queue)) events.push({ type: "queue_updated", ...target.queue });
 	if (!wireEqual(previous.model, target.model)) events.push({ type: "model_changed", model: target.model });
 	if (previous.name !== target.name) events.push({ type: "name_changed", name: target.name });
