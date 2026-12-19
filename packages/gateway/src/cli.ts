@@ -11,12 +11,15 @@
 
 import { networkInterfaces } from "node:os";
 import { WebSocketAgentClient } from "@argonium/shared";
+import { registerLazyOAuthFlows } from "@earendil-works/pi-ai/lazy-oauth";
 import WebSocket from "ws";
 import { loadConfig } from "./config.ts";
 
 const [command = "serve", ...args] = process.argv.slice(2);
 
 if (command === "serve") {
+	// Include pi-ai OAuth modules in standalone builds before resolving provider credentials.
+	registerLazyOAuthFlows();
 	await import("./main.ts");
 } else {
 	const config = loadConfig();

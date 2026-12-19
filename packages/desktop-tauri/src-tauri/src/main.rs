@@ -291,6 +291,11 @@ fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
 }
 
 fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Avoid mac-notification-sys asking macOS to locate an app named "use_default".
+    #[cfg(target_os = "macos")]
+    if let Err(error) = notify_rust::set_application(&app.config().identifier) {
+        eprintln!("Could not set notification application: {error}");
+    }
     let home = env::var_os("ARGONIUM_HOME")
         .map(PathBuf::from)
         .unwrap_or(app.path().home_dir()?.join(".argonium"));
