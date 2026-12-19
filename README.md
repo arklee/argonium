@@ -1,36 +1,70 @@
-# Argonium
+<p align="center">
+  <img src="packages/web/public/favicon.svg" width="84" alt="">
+</p>
+<h1 align="center">Argonium</h1>
+<p align="center"><strong>在电脑上交办任务，在手机上审阅代码。</strong></p>
+<p align="center">
+  <a href="https://github.com/arklee/argonium/releases/latest">下载</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/live-voice.md">实时语音</a> ·
+  <a href="docs/desktop-tauri.md#独立网关">部署</a> ·
+  <a href="docs/development.md">开发</a>
+</p>
 
-Argonium 从 Argon 演变而来。现在，常驻网关通过 Pi Durable 运行编程助手，持有对话、工具和工作目录。浏览器和 Tauri 桌面窗口运行同一套 Web 客户端。关掉一个客户端后，仍在运行的网关可以继续工作，其他设备可以接着看、接着答。
+Argonium 是一款可以自己部署的 AI 编程工作台。编程助手在你的电脑或服务器上读写项目文件、运行命令。你可以一边语音讨论需求，一边看它改代码、跑测试。桌面端和浏览器连到同一个网关，换台设备也能接着聊。
 
-## 下载与首次使用
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/workspace-dark.png">
+  <img src="docs/images/workspace-light.png" alt="Argonium 工作台，左侧按项目组织会话，中间展示搜索去重的讨论和测试结果，右侧并排审阅实现与测试代码" width="100%">
+</picture>
 
-到 [GitHub Releases](https://github.com/arklee/argonium/releases/latest) 下载对应系统和架构的安装包。第一次在本机使用，选文件名以 `argonium-desktop-` 开头的完整版。打开后配置模型供应商，再选择项目目录开始对话。要用麦克风听写或边通话边交办开发任务，请看[实时语音设置](docs/live-voice.md)。
+## 从一句话到一次代码审阅
 
-已有网关时选 `argonium-client-`。单独部署网关请看[独立网关](docs/desktop-tauri.md#独立网关)。平台支持、签名状态和校验方法见[发行说明](docs/release.md)。
+> 为什么最近搜索里有 Paris 和 paris 两条？
 
-## 从哪里读
+先让助手读代码、找原因。确认问题后，再让它忽略大小写去重、保留最近五条，并补上回归测试。工作台会把这轮对话、执行过的命令和改过的文件放在一起。
 
-第一次接手，先看 **[架构地图与状态归属](docs/README.md)**。这套文档记录当前代码，后续重构的范围和技术选择仍待讨论。
+- **边聊边开发。** 点麦克风听写，确认文字后再发送。点波形开始[实时通话](docs/live-voice.md)，让语音助手把任务交给当前编程模型。代码还在改，你可以继续聊，也可以随时补充要求。
+- **按轮次看修改。** 点「查看更改」对照实现和测试。发现旧记录也可能带空格，就在那一行写下意见，连同文件名、行号和代码片段一起发回对话。[了解审阅与撤销](docs/review-mode.md)
+- **把耗时工作放到后台。** 测试运行时可以继续提问，或让子代理独立排查另一个问题。打开任务面板查看进度和日志，必要时停止任务。[了解后台任务](docs/gateway.md#三种后台工作)
 
-| 想弄清的问题                                                 | 去哪里看                                                                            |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| 如何试用新版对话、流式输出、工具分组和说明设置？             | [第二阶段体验](docs/web.md#体验第二阶段) · [性能实测](docs/sources.md#前端第二阶段) |
-| 如何体验插话、按状态查会话、点开文件与差异、开多个终端？     | [前端计划](docs/questions.md#前端计划) · [正式界面](docs/web.md#体验第一阶段)       |
-| 发出一句话，另一台设备为什么能同步？断线或重启后怎么办？     | [协议与会话](docs/sessions.md)                                                      |
-| 哪套界面在运行？消息、右栏、设置和 GUI 插件如何拼在一起？    | [Web 客户端](docs/web.md)                                                           |
-| 谁能操作项目？谁审批工具？后台命令、子代理和模型配置归谁管？ | [网关与执行](docs/gateway.md)                                                       |
-| 前后端和整体架构有哪些分歧需要讨论？                         | [待决问题](docs/questions.md)                                                       |
-| 旧稿还能信哪些？哪些结论做过验证？                           | [资料沿革与核验记录](docs/sources.md)                                               |
+## 换一台设备，接着同一个任务
 
-## 安装方式
+电脑上启动测试，手机浏览器里打开已配对的网关，选中同一会话，就能查看结果、审批操作、评论代码。只要网关还在运行，关掉浏览器也不会中断任务。
 
-跨平台构建、测试产物和版本标签发布见 [GitHub Actions 打包与发布](docs/release.md)。
+<p align="center">
+  <img width="32%" src="docs/images/sessions.png" alt="在手机浏览器中按项目找到会话">
+  <img width="32%" src="docs/images/conversation.png" alt="查看测试结果和两个文件的修改摘要">
+  <img width="32%" src="docs/images/comment.png" alt="在第 12 行写下关于旧记录空格的审阅意见">
+</p>
 
-macOS、Windows 和 Linux 统一使用 Tauri。[桌面完整版](docs/desktop-tauri.md)自带 Bun、Gateway、Web、rg 和 fd。只连接已有网关时可以使用纯客户端。服务器已有 Bun 1.5.0+ 时可用轻量包，缺少运行时或无法在线安装时用 [Gateway 离线包](docs/desktop-tauri.md#独立网关)。供 bun add 安装的包当前只做本地安装测试，尚未发布。
+<sub>截图使用示例项目和脚本模型，展示同一会话在桌面和手机宽度下的实际界面。</sub>
+
+在家可以通过局域网直连。需要从外网访问时，可以自建 [Relay 中继](docs/README.md#运行方式)。模型凭证由网关管理，使用云模型时，请求内容仍会发给你选择的服务商。[设备配对与连接](docs/sessions.md#连接和身份)
+
+## 选择你的模型和工具
+
+同一个项目可以用不同的模型。比如用千问或豆包实时对话，把开发交给 GPT。也可以只用文字，通过订阅登录、API 密钥或兼容接口连接模型。语音、联网搜索和图像生成按需开启。
+
+网关还能调用机器上已安装并登录的 Codex、Claude Code 和 Antigravity。启动外部代理前会单独请求授权，它们使用自己的账户和工具权限。[外部代理说明](docs/gateway.md#调用网关机器上的外部代理)
+
+## 快速开始
+
+1. 在 [GitHub Releases](https://github.com/arklee/argonium/releases/latest) 下载对应平台的 **Desktop 完整版**。文件名以 `argonium-desktop-` 开头，已内置网关。
+2. 在设置中添加供应商，登录账号或填写 API 密钥，选择编程模型。
+3. 打开一个项目目录，试着问「这个项目从哪里启动？先帮我看一下，不修改文件。」
+
+| 使用场景       | 下载哪个包                                                      |
+| -------------- | --------------------------------------------------------------- |
+| 在本机写代码   | **Desktop** · macOS Apple 芯片、Windows 和 Linux 的 x64 / ARM64 |
+| 只连接已有网关 | **Client** · 也可以直接使用浏览器                               |
+| 在服务器上运行 | **Gateway** · 离线包自带 Bun、rg 和 fd，轻量包需 Bun 1.5.0+     |
+
+当前 macOS 版本未做 Developer ID 签名和公证，Windows 版本未做发行证书签名。请从项目发布页下载并[核对校验值](docs/release.md)。与他人共享时，注意开发权限包含网关机器上的终端访问。[协作与权限](docs/gateway.md#可信协作)
 
 ## 本机开发
 
-在仓库根目录使用 Bun 1.5.0 或更高版本。测试用 `bun run test`，以便执行各工作区的 Vitest 和脚本测试。版本约束与命令见 [package.json](package.json)。
+使用 Bun 1.5.0 或更新版本，在仓库根目录运行以下命令。
 
 ```sh
 bun install --frozen-lockfile
@@ -38,35 +72,6 @@ bun run doctor
 bun run dev
 ```
 
-[开发脚本](scripts/dev.mjs)同时启动网关和 Vite。打开终端打印的完整链接。链接包含网关所有者令牌，请勿公开。给另一台设备连接时使用配对流程。
+打开终端打印的链接。链接包含网关所有者令牌，请勿分享。没有配置模型时，可以用内置脚本模型体验界面。
 
-| 模式                                 | 数据目录                   | 网关端口     | Web                  |
-| ------------------------------------ | -------------------------- | ------------ | -------------------- |
-| 日常开发 `bun run dev`               | `~/.argonium-dev`          | 7980         | Vite 5173            |
-| Git 附加工作树                       | 按工作树路径分配的独立目录 | 根据路径选取 | 相邻端口             |
-| 已安装应用、`bun run argonium serve` | `~/.argonium`              | 7979         | 网关托管已构建的 Web |
-| 集成测试                             | 独立临时目录               | 动态分配     | 不启动 Vite          |
-
-开发模式不会迁移正式版的会话和设置。可用 `ARGONIUM_HOME`、`ARGONIUM_PORT`、`ARGONIUM_WEB_PORT` 覆盖开发默认值。工作树端口冲突时请显式指定空闲端口。没有可用模型时，网关提供脚本模型 `faux`，可用来观察流式回复，也能触发真实工具调用。
-
-| 在根目录运行                             | 作用                                                                                                    |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `bun run dev:web`、`bun run dev:gateway` | 单独启动开发页面或带文件监听的网关                                                                      |
-| `bun run dev:cli pair`                   | 给当前开发网关配对。正式网关使用 `bun run argonium pair`                                                |
-| `bun run doctor desktop`                 | 检查当前平台的 Tauri 工具链                                                                             |
-| `bun run dev:desktop`、`bun run client`  | 启动 Tauri 开发版或纯客户端。完整版也可以用 `bun run desktop` 启动                                      |
-| `bun run check`                          | 运行 Biome 检查、工作区类型检查和 `bun run test`，任一步失败立即停止                                    |
-| `bun run test:integration`               | 顺序执行网关协议及重启验证和多人协作验证。可单独运行 `bun run verify` 和 `bun run verify:collaboration` |
-| `bun run build`                          | 类型检查并构建 Web 到 `packages/web/dist`                                                               |
-| `bun run package`                        | 打包当前平台的 Tauri 完整版，等同于 `bun run package:desktop`                                           |
-| `bun run icons`                          | 从 `packages/web/public/favicon.svg` 重建各平台图标                                                     |
-
-### 清理本地构建产物
-
-先退出正在开发的应用并停止构建。用 `bun run clean:all --dry-run` 查看将要删除的路径。每个清理命令都支持 `--dry-run`。
-
-- `bun run clean` 清理网页构建、临时应用、打包用运行时和原生中间文件。再次运行桌面冒烟测试前需要重建应用。
-- `bun run clean:dist` 删除已知发行物，`bun run clean:cache` 清理本项目的运行时下载和编译缓存。
-- `bun run clean:all` 合并上述三组。清理范围仅限仓库内[列明的路径](scripts/clean.mjs)，不清空整个 dist 或系统缓存。
-
-Tauri 桌面端开发另需 Rust 和系统依赖。三种发行包和验收步骤见[桌面端](docs/desktop-tauri.md)。可选的 Relay 见[运行方式](docs/README.md#运行方式)。项目成员权限、模型命令沙箱和人工终端的边界各不相同，多人使用前请先看[网关与执行](docs/gateway.md#谁可以做什么)。
+[开发与测试](docs/development.md) · [架构地图](docs/README.md) · [桌面构建](docs/desktop-tauri.md) · [提交问题](https://github.com/arklee/argonium/issues)
