@@ -1,9 +1,59 @@
 import { type AgentClient, createEmptySessionState, predictionReply } from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { requestPrediction } from "./prompt-prediction";
+import { requestPrediction, savedPrediction } from "./prompt-prediction";
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+function stubStorage() {
+	const data = new Map<string, string>();
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => data.get(key) ?? null,
+		setItem: (key: string, value: string) => data.set(key, value),
+		removeItem: (key: string) => data.delete(key),
+	});
+	return data;
+}
+
+it("restores only the matching reply after switching sessions and forgets an explicit dismissal", () => {
+	stubStorage();
+	const first = savedPrediction("account", "a", "reply-1");
+	first.write("看看测试？");
+	savedPrediction("account", "b", "reply-1").write("看看文档？");
+	expect(savedPrediction("other-account", "a", "reply-1").read()).toBeUndefined();
+	expect(savedPrediction("account", "a", "reply-2").read()).toBeUndefined();
+	expect(savedPrediction("account", "a", "reply-1").read()).toBe("看看测试？");
+	first.write();
+	expect(savedPrediction("account", "a", "reply-1").read()).toBeUndefined();
+	expect(savedPrediction("account", "b", "reply-1").read()).toBe("看看文档？");
+});
+
+it("keeps only the latest suggestion per session and bounds the local history", () => {
+	stubStorage();
+	const first = savedPrediction("account", "a", "old");
+	const next = savedPrediction("account", "a", "new");
+	first.write("Old");
+	next.write("New");
+	expect(first.read()).toBeUndefined();
+	first.write(); // An older window must not dismiss the new reply.
+	expect(next.read()).toBe("New");
+	for (let i = 0; i < 50; i++) savedPrediction("account", String(i), "id").write("Hint");
+	expect(next.read()).toBeUndefined();
+	expect(savedPrediction("account", "0", "id").read()).toBe("Hint");
+});
+
+it("ignores malformed or unavailable local storage", () => {
+	const data = stubStorage();
+	const slot = savedPrediction("account", "s", "id");
+	data.set("account.hints", "bad JSON");
+	expect(slot.read()).toBeUndefined();
+	slot.write("Hint");
+	expect(slot.read()).toBe("Hint");
+	vi.stubGlobal("localStorage", undefined);
+	expect(slot.read()).toBeUndefined();
+	expect(() => slot.write("Hint")).not.toThrow();
 });
 
 it("only considers the successful final reply of an idle, writable conversation", () => {

@@ -491,8 +491,8 @@ export function Composer({ session }: { session: SessionState }) {
 								!e.metaKey &&
 								(e.key === "Tab" || e.key === "Escape")
 							) {
-								dismissHint();
 								if (e.key === "Tab") editorRef.current?.applyCompletion("", textEdit(0, 0, hint));
+								else dismissHint();
 								return true;
 							}
 							if (e.key === "Enter" && !e.shiftKey) {
