@@ -1,10 +1,12 @@
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
+import { installWindowsSandbox } from "./windows-sandbox.mjs";
 
 // Both the standalone archive and desktop runtime ship exactly the target platform's terminal binary.
 export function bundleGateway(root, out, { platform = process.platform, arch = process.arch, nativeDir } = {}) {
 	mkdirSync(join(out, "gateway"), { recursive: true });
+	if (platform === "win32") installWindowsSandbox(join(out, "gateway"), arch);
 	buildSync({
 		entryPoints: [join(root, "packages/gateway/src/cli.ts")],
 		bundle: true,

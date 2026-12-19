@@ -7,6 +7,7 @@ import { Composer } from "@/components/Composer";
 import { Mark } from "@/components/conversation/Mark";
 import { SessionContent } from "@/components/conversation/SessionContent";
 import { ToolDisplayMenu } from "@/components/conversation/ToolDisplayMenu";
+import { ShareButton } from "@/components/MemberWorkspace";
 import { PendingInteractions } from "@/components/PendingInteractions";
 import { ProjectPicker } from "@/components/ProjectPicker";
 import { ProjectTrustBanner, ProjectTrustIndicator } from "@/components/ProjectTrust";
@@ -98,6 +99,7 @@ function Frame({ session }: { session: SessionState }) {
 					<div className="flex shrink-0 items-center gap-0.5">
 						<HeaderActions sessionId={session.sessionId} position="status" />
 						<ProjectTrustIndicator session={session} />
+						{!session.readOnly && summary && mayWork && <ShareButton key={session.sessionId} session={summary} />}
 						{!session.readOnly && mayWork && (
 							<>
 								<HeaderActions sessionId={session.sessionId} position="controls" />

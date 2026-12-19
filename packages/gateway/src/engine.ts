@@ -50,10 +50,12 @@ import { compactionTokens } from "./context-breakdown.ts";
 import { OWNER_ID } from "./devices.ts";
 import { approvalFileVersion, openPreviews } from "./diffs.ts";
 import { EditUndo } from "./edit-undo.ts";
+import { inspectionTools } from "./exec/inspect.ts";
 import { JobManager } from "./exec/jobs.ts";
 import { policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
+import { windowsShell } from "./exec/windows.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
 import { changesFiles, FILE_VERSIONS, fileDenial, fileOperation } from "./file-operations.ts";
 import {
@@ -70,7 +72,7 @@ import {
 import { editingGuidance, offersEditor, resolveHarness } from "./model-harness.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { PATCH, planPatch } from "./patch.ts";
-import { needsApproval, suggestRule, wantsOut } from "./permissions.ts";
+import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions.ts";
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
@@ -119,6 +121,7 @@ export interface SessionRecord {
 	modifiedAt: number;
 	lastPromptAt?: number;
 	archived?: boolean;
+	shared?: boolean;
 	pinnedAt?: number;
 	deleted?: boolean;
 	/** The person who started it (devices.ts). Absent on sessions from before people existed. */
@@ -170,7 +173,7 @@ const Selection = defineDoc<{
 });
 
 export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" | "invalid";
-export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
+export type ApprovalDecision = "allow" | "allow_session" | "allow_project" | "allow_always" | "deny";
 
 export interface Engine {
 	readonly services: AiServices;
@@ -197,7 +200,12 @@ export interface Engine {
 	/** Show another of the session's branches (one of `branches`, or the conversation the first branch left). */
 	showBranch(id: string, conversationId: number | string): Promise<SessionRecord>;
 	/** One short model answer outside any conversation (session titles). Undefined when the model cannot be reached. */
-	ask(model: ModelChoice, systemPrompt: string, text: string): Promise<string | undefined>;
+	ask(
+		model: ModelChoice,
+		systemPrompt: string,
+		text: string,
+		options?: { signal: AbortSignal; context: string },
+	): Promise<string | undefined>;
 	/** Configure the next run. Automatic changes never override an explicitly pinned draft. */
 	setModel(id: string, model: ModelChoice, level: string, mode: "temporary" | "normal" | "draft"): Promise<void>;
 	defaultFor(user: string): ModelChoice;
@@ -206,6 +214,7 @@ export interface Engine {
 	/** The mode a session's tool calls are checked against. */
 	permissionMode(id: string): PermissionMode;
 	/** Change a session's mode; calls already waiting that the new mode lets through run. */
+	changeSessionRule(id: string, rule: PermissionRule, add: boolean): Promise<void>;
 	setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
 	conversation(id: string): Promise<Conversation | undefined>;
 	/** Interrupt a specific run for one queued input. */
@@ -302,15 +311,29 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
+	const shellPath = () =>
+		process.platform === "win32"
+			? windowsShell(settings.pi.shellPath?.trim(), settings.argon.windowsShell)
+			: settings.pi.shellPath?.trim() || undefined;
+	const readOnlyShell = sandbox.support.readOnlyShell === true;
 	const restricted = (sessionId: string, conversationId: unknown) =>
 		modeOf(sessionId) === "read-only" ||
 		index[sessionId]?.children?.some(
 			(child) => child.readOnly && String(child.conversationId) === String(conversationId),
 		) === true;
+	const hostApproval = (call: { name: string; arguments: unknown }) =>
+		process.platform === "win32" && call.name === "bash" && (!sandbox.enforces || wantsOut(call));
 	const mustAsk = (sessionId: string, call: { name: string; arguments: unknown }, cwd?: string) => {
 		const record = index[sessionId];
-		const rules = [...settings.argon.permissions.rules, ...(record?.grants ?? [])];
-		return needsApproval(call, modeOf(sessionId), cwd ?? record?.cwd ?? config.defaultCwd, rules, sandbox.enforces);
+		if (hostApproval(call) && modeOf(sessionId) !== "full-access") return true;
+		const root = cwd ?? record?.cwd ?? config.defaultCwd;
+		// A shared command prefix saved during fallback must never authorize leaving a working sandbox.
+		const sessionRules = record?.grants ?? [];
+		const rules =
+			sandbox.enforces && wantsOut(call)
+				? sessionRules
+				: [...settings.argon.permissions.rules, ...settings.projectRules(root), ...sessionRules];
+		return needsApproval(call, modeOf(sessionId), root, rules, sandbox.enforces);
 	};
 
 	const localAgents = config.providerEnv.ARGONIUM_EXTERNAL_AGENTS === "off" ? [] : discoverLocalAgents();
@@ -434,7 +457,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			}
 			let worktree: Worktree | undefined;
 			let note: string | undefined;
-			if (options.worktree) {
+			if (options.worktree && modeOf(sessionId) !== "read-only") {
 				try {
 					worktree = createWorktree(index[sessionId]!.cwd, options.worktree);
 				} catch (error) {
@@ -605,7 +628,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			...(wanted.origin ? { origin: wanted.origin } : {}),
 			...(wanted.maxTurns ? { maxTurns: wanted.maxTurns } : {}),
 			// Only one that may change files has use for a worktree.
-			...((wanted.worktree || type.isolation === "worktree") && !type.readOnly && !index[sessionId]?.planMode
+			...((wanted.worktree || type.isolation === "worktree") &&
+			!type.readOnly &&
+			modeOf(sessionId) !== "read-only" &&
+			!index[sessionId]?.planMode
 				? { worktree: true }
 				: {}),
 			background: wanted.background,
@@ -779,6 +805,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const id = sessionOfConversation(api.conversationId);
 					const limited = restricted(id, api.conversationId);
 					const planning = !!index[id]?.planMode;
+					const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
 					const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
 					const visible = editorFilter(api.conversationId, current);
 					const search = !limited && (await services.route("search", current));
@@ -787,13 +814,35 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					return {
 						messages: messages.map((message) => {
 							if (message.role !== "system" || !message.toolsAdded) return message;
-							const toolsAdded = message.toolsAdded.filter((tool) => {
-								if (!visible(tool)) return false;
-								if (tool.name === "web_search") return !!search;
-								if (tool.name === "url_context") return !!search && search.fetch;
-								if (tool.name === "codex_imagegen") return !!image;
-								return true;
-							});
+							const toolsAdded = message.toolsAdded
+								.filter((tool) => {
+									if (!visible(tool)) return false;
+									if (tool.name === "web_search") return !!search;
+									if (tool.name === "url_context") return !!search && search.fetch;
+									if (tool.name === "codex_imagegen") return !!image;
+									if (!limited && !planning) return true;
+									if (tool.name === "bash") return readOnlyShell;
+									if (tool.name === JOB_INPUT) return false;
+									return true;
+								})
+								.map((tool) => {
+									if (tool.name !== "bash" || (!limited && !planning && !powershell)) return tool;
+									if (!limited && !planning)
+										return {
+											...tool,
+											description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command"),
+										};
+									const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
+									delete properties.unsandboxed;
+									delete properties.justification;
+									return {
+										...tool,
+										description: powershell
+											? "Run a read-only Windows PowerShell command without network access."
+											: "Run a read-only Bash command without network access.",
+										parameters: { ...tool.parameters, properties },
+									};
+								});
 							return { ...message, toolsAdded };
 						}),
 					};
@@ -902,6 +951,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						}
 					}
 
+					// A tool can still arrive from a script, a previous request or a persisted approval.
+					// Enforce the current ceiling independently of the model's tool list and remembered grants.
 					const limited = restricted(sessionId, api.conversationId);
 					if (serviceTools.includes(call.name)) {
 						const image = call.name === "codex_imagegen";
@@ -914,6 +965,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 							return { block: "This AI service is disabled or unavailable in this mode." };
 						}
 					}
+					if ((limited || index[sessionId]?.planMode) && call.name === "bash" && (!readOnlyShell || wantsOut(call))) {
+						settle();
+						return { block: "Read-only commands require an isolated sandbox and cannot run outside it." };
+					}
+
 					if (call.name === JOB_INPUT) {
 						const job = jobs.get((call.arguments as { job_id: string }).job_id);
 						if (
@@ -978,10 +1034,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						settle();
 						return undefined;
 					}
-					const out = sandbox.enforces && wantsOut(call);
+					const out = hostApproval(call) || (sandbox.enforces && wantsOut(call));
 					const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
 					return park({
-						suggestedRule: suggestRule(call),
+						suggestedRule: hostApproval(call) || cwd !== index[sessionId]?.cwd ? undefined : suggestRule(call),
 						...(files && { files }),
 						...(diffs ? { diffs } : {}),
 						...(out ? { unsandboxed: true } : {}),
@@ -1040,6 +1096,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		tools: [
 			createReadTool(),
 			...createServiceTools(services),
+			...(readOnlyShell
+				? []
+				: inspectionTools((conversationId) =>
+						policyFor({ mode: "read-only", cwd: cwdOf(conversationId), home: config.home }),
+					)),
 			createWriteTool(),
 			edits.tool(cwdOf),
 			createPatchTool(cwdOf, edits),
@@ -1054,12 +1115,16 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 						sessionId,
 						cwd,
 						planning,
-						policy: policyFor({ mode: planning ? "read-only" : modeOf(sessionId), cwd, home: config.home }),
+						policy: policyFor({
+							mode: planning || restricted(sessionId, conversationId) ? "read-only" : modeOf(sessionId),
+							cwd,
+							home: config.home,
+						}),
 					};
 				},
 				// Read per command, so a change in Settings applies to the next one.
 				sandboxed: () => sandbox.enforces,
-				shellPath: () => settings.pi.shellPath?.trim() || undefined,
+				shellPath,
 				commandPrefix: () => settings.pi.shellCommandPrefix,
 			}),
 		],
@@ -1154,6 +1219,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		}, context);
 		index = { ...index, [id]: record };
 	};
+	const changeSessionRule = (id: string, rule: PermissionRule, add: boolean) =>
+		serializeRecord(id, async () => {
+			const current = index[id];
+			if (!current) throw new Error(`No such session: ${id}`);
+			await writeRecord(id, { ...current, grants: changeRules(current.grants ?? [], rule, add) });
+		});
 	const patchRecord = (id: string, patch: Partial<SessionRecord>) =>
 		serializeRecord(id, async () => {
 			const current = index[id];
@@ -1262,9 +1333,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				item.sessionId === sessionId &&
 				!item.ask &&
 				!item.plan &&
-				!mustAsk(sessionId, item)
+				(modeOf(sessionId) === "read-only" ||
+					!mustAsk(sessionId, item, item.subagent ? cwdOf(item.subagent) : undefined))
 			)
-				await signal(item, true);
+				await signal(item, modeOf(sessionId) !== "read-only");
 		}
 	};
 
@@ -1377,7 +1449,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				createdAt: now,
 				modifiedAt: now,
 				...(source.permissionMode ? { permissionMode: source.permissionMode } : {}),
-				...(source.grants ? { grants: source.grants } : {}),
+				// A fork or clone has a new session identity and must ask for its own session grants.
 				...(source.createdBy ? { createdBy: source.createdBy } : {}),
 			};
 			await writeRecord(forkId, record);
@@ -1396,14 +1468,24 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		async showBranch(id, conversationId) {
 			return patchRecord(id, { conversationId });
 		},
-		async ask(choice, systemPrompt, text) {
+		async ask(choice, systemPrompt, text, options) {
 			const model = models.models.getModel(choice.provider, choice.modelId);
 			if (!model) return undefined;
 			try {
 				const reply = await models.models.completeSimple(
 					model,
-					{ systemPrompt, messages: [{ role: "user", content: text, timestamp: Date.now() }] },
-					{ signal: AbortSignal.timeout(30_000) },
+					{
+						systemPrompt,
+						messages: [
+							...(options ? [{ role: "user" as const, content: options.context, timestamp: Date.now() }] : []),
+							{ role: "user", content: text, timestamp: Date.now() },
+						],
+					},
+					{
+						signal: options
+							? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+							: AbortSignal.timeout(30_000),
+					},
 				);
 				if (reply.stopReason === "error" || reply.stopReason === "aborted") return undefined;
 				return (
@@ -1462,6 +1544,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return next.model;
 			}, context);
 		},
+		changeSessionRule,
 		permissionMode: modeOf,
 		async setPermissionMode(id, mode) {
 			const current = index[id];
@@ -1647,11 +1730,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				return "delivered";
 			}
 			const granted = item.suggestedRule;
-			const saving = decision === "allow_session" || decision === "allow_always";
+			const shared = decision === "allow_project" || decision === "allow_always";
+			const saving = decision === "allow_session" || shared;
 			if (
-				!["allow", "deny", "allow_session", "allow_always"].includes(decision) ||
+				!["allow", "deny", "allow_session", "allow_project", "allow_always"].includes(decision) ||
 				(saving && !granted) ||
-				(decision === "allow_always" && item.unsandboxed) ||
+				(shared && item.unsandboxed) ||
 				(rule && (rule.tool !== granted?.tool || rule.command !== granted?.command))
 			)
 				throw new RequestError("bad_request", "Invalid approval scope for this request.");
@@ -1661,8 +1745,9 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const result = await signal(item, decision !== "deny");
 			if (result !== "delivered" || !saving || !granted) return result;
 			const current = index[item.sessionId];
-			if (decision === "allow_always") settings.addRule(granted);
-			else if (current) await patchRecord(item.sessionId, { grants: [...(current.grants ?? []), granted] });
+			if (!current) return result;
+			if (shared) settings.changeRule(granted, true, decision === "allow_project" ? current.cwd : undefined);
+			else await changeSessionRule(item.sessionId, granted, true);
 			await releaseAllowed(item.sessionId);
 			return result;
 		},

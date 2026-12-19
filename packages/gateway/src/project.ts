@@ -441,6 +441,8 @@ export function projectSession(
 			toolCallId: job.callId,
 			startedAt: job.startedAt,
 			endedAt: job.endedAt,
+			permissionMode: job.permissionMode,
+			sandboxed: job.sandboxed,
 			tty: !!job.tty,
 			background: job.background,
 			status,

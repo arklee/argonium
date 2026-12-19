@@ -327,6 +327,7 @@ export class SessionRegistry {
 			const session = await this.loaded.get(id)?.catch(() => undefined);
 			summaries.push({
 				sessionId: id,
+				...(record.shared ? { shared: true } : {}),
 				sessionPath: sessionPathOf(id),
 				cwd: record.cwd,
 				...(record.name === undefined ? {} : { name: record.name }),

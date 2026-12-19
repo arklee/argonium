@@ -150,10 +150,10 @@ export function createShellTools(host: ShellHost) {
 			const { sessionId, cwd } = session;
 			// Asked for and approved (the gate let the call through): this one command runs under no restriction.
 			const policy: ExecPolicy =
-				!session.planning && (args as { unsandboxed?: boolean }).unsandboxed
+				session.policy.mode !== "read-only" && !session.planning && (args as { unsandboxed?: boolean }).unsandboxed
 					? { ...session.policy, mode: "full-access" }
 					: session.policy;
-			const prefix = session.planning ? undefined : host.commandPrefix()?.trim();
+			const prefix = session.policy.mode === "read-only" || session.planning ? undefined : host.commandPrefix()?.trim();
 			const job = host.jobs.start({
 				sessionId,
 				command: prefix ? `${prefix}\n${args.command}` : args.command,
@@ -188,7 +188,9 @@ export function createShellTools(host: ShellHost) {
 					const exitCode = now.end.kind === "exited" ? now.end.exitCode : null;
 					const verdict = now.sandboxed ? sandboxVerdict(api.retainedOutput().text, exitCode) : undefined;
 					if (verdict === "denied")
-						say(session.planning ? "[sandbox: Plan Mode only allows read-only commands.]" : DENIED_NOTE);
+						say(
+							policy.mode === "read-only" ? "[sandbox: This command is restricted to read-only access.]" : DENIED_NOTE,
+						);
 					if (verdict === "runner") say(RUNNER_NOTE);
 					return {
 						isError: now.end.kind !== "exited" || exitCode !== 0,

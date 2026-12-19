@@ -4,12 +4,20 @@ import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DiffStat } from "@/components/DiffView";
 import { Button } from "@/components/ui/button";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuLabel,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { agentColor, agentColorText } from "@/lib/agent-color";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useRemoteEnvironmentName } from "@/stores/desktop";
-import { useIsAdmin } from "@/stores/users";
+import { useIsAdmin, useIsCreator } from "@/stores/users";
 import { displayFor, rendererFor, type ToolView } from "@/tools";
 import { AskCard } from "./AskCard";
 import { PlanApprovalCard } from "./PlanApprovalCard";
@@ -39,11 +47,15 @@ export function InteractionCard({
 	const badgeBg = agentColor(subagentRecord?.agentColor);
 	const sessionCwd = useApp((s) => s.sessionStates[sessionId]?.cwd);
 
+	const fallback = useApp((s) => s.environment?.sandbox?.supported === false);
+	const onHost =
+		interaction.kind === "tool_approval" &&
+		(interaction.unsandboxed || (fallback && ["bash", "powershell"].includes(interaction.toolName)));
 	const secondsLeft = useCountdown(interaction);
 	const frame = (title: string, body: ReactNode, actions: ReactNode) => (
 		<div className="p-3 @min-[28rem]/request:px-4">
 			<div className="mb-2.5 flex items-start gap-2 text-sm font-semibold">
-				{interaction.kind === "tool_approval" && (interaction.unsandboxed || interaction.requestedMode) && (
+				{interaction.kind === "tool_approval" && (onHost || interaction.requestedMode) && (
 					<ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
 				)}
 				<span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{title}</span>
@@ -95,7 +107,7 @@ export function InteractionCard({
 				view.display.kind === "file_change" && view.display.files.length === 1
 					? view.display.files[0]?.path
 					: undefined;
-			const title = interaction.unsandboxed
+			const title = onHost
 				? t("approval.unsandboxedQuestion", { tool: interaction.toolName })
 				: interaction.requestedMode
 					? t("approval.escalatedQuestion", { tool: interaction.toolName, mode: interaction.requestedMode })
@@ -113,7 +125,7 @@ export function InteractionCard({
 			return frame(
 				title,
 				<>
-					{interaction.unsandboxed && (
+					{onHost && (
 						<p className="mb-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
 							{t("approval.unsandboxedDescription")}
 						</p>
@@ -146,7 +158,7 @@ export function InteractionCard({
 						)}
 					</div>
 				</>,
-				<ApprovalActions interaction={interaction} onRespond={onRespond} />,
+				<ApprovalActions key={interaction.id} cwd={sessionCwd} interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "network_access": {
@@ -157,7 +169,7 @@ export function InteractionCard({
 			return frame(
 				t("approval.networkQuestion", { host }),
 				<p className="text-sm text-muted-foreground">{t("approval.networkDescription")}</p>,
-				<ApprovalActions interaction={interaction} onRespond={onRespond} />,
+				<ApprovalActions key={interaction.id} cwd={sessionCwd} interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "confirm":
@@ -260,15 +272,19 @@ function useCountdown(interaction: Interaction): number | undefined {
 }
 
 function ApprovalActions({
+	cwd,
 	interaction,
 	onRespond,
 }: {
+	cwd?: string;
 	interaction: Extract<Interaction, { kind: "tool_approval" | "network_access" }>;
 	onRespond: (response: InteractionResponse) => void;
 }) {
 	const { t } = useTranslation();
 	const admin = useIsAdmin();
-	const [more, setMore] = useState(false);
+	const creator = useIsCreator();
+	const scoped = useApp((s) => s.hasCapability("permissions.scopes"));
+	const [selected, select] = useState("allow");
 	const tool = interaction.kind === "tool_approval" ? interaction : undefined;
 	const rule = tool?.suggestedRule;
 	const scope =
@@ -279,54 +295,113 @@ function ApprovalActions({
 				: rule
 					? t("approval.toolScope", { tool: rule.tool })
 					: (tool?.sessionGrantLabel ?? t("approval.allowSession", { tool: interaction.toolName }));
-	const permanent =
-		admin && (interaction.kind === "network_access" || (!!rule && !tool?.unsandboxed && !tool?.requestedMode));
+	const shared = interaction.kind === "network_access" || (!!rule && !tool?.unsandboxed && !tool?.requestedMode);
+	const options = [
+		{ decision: "allow", label: t("approval.once"), hint: t("access.noRule") },
+		{ decision: "allow_session", label: t("approval.session"), hint: t("access.sessionHint") },
+		...(shared && scoped && rule && cwd
+			? [
+					{
+						decision: "allow_project",
+						label: t("access.allowProject"),
+						hint: t("access.projectHint"),
+						disabled: !admin,
+					} as const,
+				]
+			: []),
+		...(shared
+			? [
+					{
+						decision: "allow_always",
+						label: t("access.allowGateway"),
+						hint: t("access.gatewayHint"),
+						disabled: !creator,
+					} as const,
+				]
+			: []),
+	] as const;
+	const choice =
+		(!tool?.onceOnly && options.find((x) => x.decision === selected && !("disabled" in x && x.disabled))) || options[0];
+	const persistent = choice.decision === "allow_project" || choice.decision === "allow_always";
 	return (
 		<div className="w-full min-w-0 space-y-2">
-			<div className="flex flex-wrap items-center gap-1.5">
+			{choice.decision !== "allow" && (
+				<div
+					className={cn(
+						"flex gap-2 rounded-lg border p-2.5 text-xs leading-5",
+						persistent ? "border-amber-500/30 bg-amber-500/5" : "bg-muted/30",
+					)}
+				>
+					<ShieldCheck className="mt-0.5 size-4 shrink-0" />
+					<div className="min-w-0 [overflow-wrap:anywhere]">
+						<p className="font-medium">{scope}</p>
+						{rule?.command && <p>{t("access.prefixHint")}</p>}
+						<p className="text-muted-foreground">{choice.hint}</p>
+						{choice.decision === "allow_project" && <p className="font-mono">{cwd}</p>}
+					</div>
+				</div>
+			)}
+			<div className="flex flex-wrap items-center gap-1.5 max-sm:[&_button]:h-10">
 				<Button variant="ghost" size="sm" onClick={() => onRespond({ decision: "deny" })}>
 					{t("approval.deny")}
 				</Button>
 				<div className="flex-1" />
-				{!tool?.onceOnly && (
-					<Button variant="outline" size="sm" aria-expanded={more} onClick={() => setMore(!more)}>
-						{t("approval.more")}
-						<ChevronDown className={cn("size-3.5", more && "rotate-180")} />
-					</Button>
-				)}
-				<Button size="sm" onClick={() => onRespond({ decision: "allow" })}>
-					{t("approval.once")}
-				</Button>
-			</div>
-			{!tool?.onceOnly && (
-				<div hidden={!more} className="space-y-2 rounded-lg border bg-muted/30 p-2.5">
-					<div className="flex items-start gap-1.5 text-xs leading-5">
-						<ShieldCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-						<span className="min-w-0 break-words" title={tool?.sessionGrantLabel}>
-							{scope}
-						</span>
-					</div>
-					<div className="flex flex-wrap justify-end gap-2">
-						<Button size="sm" variant="outline" onClick={() => onRespond({ decision: "allow_session" })}>
-							{t("approval.session")}
-						</Button>
-						{permanent && (
-							<Button
-								size="sm"
-								variant="outline"
-								onClick={() => onRespond({ decision: "allow_always", ...(rule ? { rule } : {}) })}
-							>
-								{t("approval.permanent")}
-							</Button>
+				{tool?.onceOnly && <span className="text-xs text-muted-foreground">{t("access.onceOnly")}</span>}
+				<div className="flex items-center">
+					<Button
+						size="sm"
+						className={cn(
+							!tool?.onceOnly && "rounded-r-none",
+							persistent && "bg-amber-700 text-white hover:bg-amber-800",
 						)}
-					</div>
-					{permanent && (
-						<p className="text-xs leading-5 text-muted-foreground">
-							{t(tool ? "approval.ruleDescription" : "approval.hostRuleDescription")}
-						</p>
+						onClick={() => onRespond({ decision: choice.decision, ...(persistent && rule ? { rule } : {}) })}
+					>
+						{choice.label}
+					</Button>
+					{!tool?.onceOnly && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button
+									size="sm"
+									className={cn(
+										"rounded-l-none border-l border-primary-foreground/30 px-2 max-sm:min-w-10",
+										persistent && "bg-amber-700 text-white hover:bg-amber-800",
+									)}
+									aria-label={t("access.scope")}
+									title={t("access.scope")}
+								>
+									<ChevronDown />
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end" className="w-72 max-w-[calc(100vw-1.5rem)]">
+								<DropdownMenuLabel className="text-xs text-muted-foreground">{t("access.scope")}</DropdownMenuLabel>
+								<DropdownMenuRadioGroup value={choice.decision} onValueChange={select}>
+									{options.map((option) => {
+										const disabled = "disabled" in option && option.disabled;
+										return (
+											<DropdownMenuRadioItem
+												key={option.decision}
+												value={option.decision}
+												disabled={disabled}
+												className="py-2"
+											>
+												<div>
+													{option.label}
+													<p className="mt-0.5 text-xs text-muted-foreground">
+														{disabled
+															? t(option.decision === "allow_always" ? "collab.ownerOnly" : "access.admin")
+															: option.hint}
+													</p>
+												</div>
+											</DropdownMenuRadioItem>
+										);
+									})}
+								</DropdownMenuRadioGroup>
+							</DropdownMenuContent>
+						</DropdownMenu>
 					)}
 				</div>
-			)}
+			</div>
 		</div>
 	);
 }

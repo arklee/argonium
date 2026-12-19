@@ -4,9 +4,17 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ArgonSettings, ModelRef, PermissionRule, PiSettings, ThinkingLevel } from "@argonium/shared";
 import type { GatewayConfig } from "./config.ts";
+import { isPowerShell, windowsShell } from "./exec/windows.ts";
+import { changeRules } from "./permissions.ts";
+
+// Key by the gateway's session root. Never load authorizations from project-controlled files.
+function projectKey(cwd: string) {
+	const path = resolve(cwd);
+	return process.platform === "win32" ? path.toLowerCase() : path;
+}
 
 export type ModelDefaults = Pick<PiSettings, "defaultModel" | "defaultThinkingLevel">;
 type Preferences = ModelDefaults & { levels?: Record<string, ThinkingLevel> };
@@ -22,13 +30,14 @@ export interface SettingsStore {
 	readonly pi: PiSettings;
 	readonly argon: ArgonSettings;
 	update(change: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> }): void;
-	/** Remember an "always allow" answer. */
-	addRule(rule: PermissionRule): void;
+	projectRules(cwd: string): PermissionRule[];
+	changeRule(rule: PermissionRule, add: boolean, cwd?: string): void;
 }
 
 export function openSettings(config: GatewayConfig): SettingsStore {
 	const file = join(config.home, "settings.json");
 	const stored: {
+		projectRules?: Record<string, PermissionRule[]>;
 		preferences?: Record<string, Preferences>;
 		pi?: Partial<PiSettings>;
 		argon?: Partial<ArgonSettings>;
@@ -107,6 +116,14 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 			return {
 				...argonDefaults,
 				...stored.argon,
+				...(process.platform === "win32"
+					? {
+							windowsShell: stored.argon?.windowsShell ?? "auto",
+							windowsShellResolved: isPowerShell(windowsShell(this.pi.shellPath?.trim(), stored.argon?.windowsShell))
+								? ("powershell" as const)
+								: ("bash" as const),
+						}
+					: {}),
 				permissions: { ...argonDefaults.permissions, ...stored.argon?.permissions },
 			};
 		},
@@ -121,13 +138,29 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 				return next as Partial<T>;
 			};
 			if (change.pi) stored.pi = merge(stored.pi, change.pi);
-			if (change.argon) stored.argon = merge(stored.argon, change.argon);
+			if (change.argon) {
+				stored.argon = merge(stored.argon, change.argon);
+				delete stored.argon.windowsShellResolved;
+			}
 			save();
 		},
-		addRule(rule) {
-			const { permissions } = this.argon;
-			if (permissions.rules.some((other) => other.tool === rule.tool && other.command === rule.command)) return;
-			stored.argon = { ...stored.argon, permissions: { ...permissions, rules: [...permissions.rules, rule] } };
+		projectRules(cwd) {
+			return stored.projectRules?.[projectKey(cwd)] ?? [];
+		},
+		changeRule(rule, add, cwd) {
+			if (cwd) {
+				const key = projectKey(cwd);
+				const rules = changeRules(this.projectRules(cwd), rule, add);
+				stored.projectRules ??= {};
+				if (rules.length) stored.projectRules[key] = rules;
+				else delete stored.projectRules[key];
+			} else {
+				const { permissions } = this.argon;
+				stored.argon = {
+					...stored.argon,
+					permissions: { ...permissions, rules: changeRules(permissions.rules, rule, add) },
+				};
+			}
 			save();
 		},
 	};

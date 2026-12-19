@@ -24,3 +24,23 @@ Windows 版使用 C#、WinForms 和 WebView2，复用 [Mac 版](desktop-mac.md) 
 | `npm run smoke:windows` | 在 Windows 对本机架构产物做隔离测试。可追加 `-- <解压后的程序目录>` |
 
 [测试脚本](../scripts/native-smoke.mjs) 使用临时目录和动态端口，检查渲染、WebSocket 认证、远端权限、模拟通知点击、网关复用与退出。重启测试只绑定回环地址。已在 Windows 11 ARM64 上测试两个架构，x64 使用兼容模式。尚需验证原生 x64 硬件、多屏缩放和真实系统通知。当前为未签名的本地预览包。
+
+## 命令沙箱
+
+Windows 网关使用 [Microsoft Execution Containers](https://learn.microsoft.com/en-us/windows/apps/develop/mxc/platform-support) 的 ProcessContainer。是否可用取决于网关所在机器，连接远端时与桌面客户端的系统无关。
+
+- 打包时，[安装脚本](../scripts/windows-sandbox.mjs)校验固定版本的 SDK 归档，提取对应架构的 `wxc-exec.exe` 和许可证。源码开发在仓库根目录运行 `node scripts/windows-sandbox.mjs` 后重启网关。无须在用户机器上安装完整 SDK。
+- [启动自检](../packages/gateway/src/exec/windows.ts)检查可执行文件摘要、PSEC、拒绝路径能力，随后在独立临时目录测试读取与拒写。没有系统支持或自检失败时不使用 MXC，具体原因见握手的 `environment.sandbox.reason`。
+- 优先使用已配置的 Git Bash 或常见安装位置的 Git Bash，缺失时自动选择 Windows PowerShell。可在设置中手动选择。命令仍使用 `bash` 工具名。普通命令和交互命令交给同一个执行器。只读模式拒绝命令联网和文件写入，工作区可写模式允许出站联网。每次调用有独立的容器 ID。
+- 无 MXC 时，只读使用文件检索工具，不启动命令。工作区可写模式的每条命令都需单次批准，明示在宿主机执行。完全访问模式仍直接执行。人工终端和外部代理独立于这套沙箱。
+
+### 独立验证
+
+[Windows 网关测试](../packages/gateway/scripts/verify-windows.ts)使用临时目录、回环连接和模拟模型。把测试客户端构建到待测运行时的 `gateway` 目录，在 Windows 中使用该运行时的 Node 执行。可在最后追加 Git Bash 的绝对路径。
+
+```sh
+npx esbuild packages/gateway/scripts/verify-windows.ts --bundle --platform=node --format=esm --outfile=packages/desktop-windows/dist/win-arm64/runtime/gateway/check.mjs
+packages/desktop-windows/dist/win-arm64/runtime/node.exe packages/desktop-windows/dist/win-arm64/runtime/gateway/check.mjs
+```
+
+2026-12-19 在 Windows 11 ARM64 26100.4349 上，官方探测报告 PSEC 不可用。ARM64 和兼容模式 x64 已验证回退，覆盖 PowerShell，ARM64 另测 Git Bash。仍需在支持 PSEC 的系统实测 MXC 内的文件、网络、子进程和交互式终端约束。

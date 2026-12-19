@@ -10,7 +10,7 @@
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { deviceKeyOf, pairingIdOf, pairingKeyOf } from "@argonium/shared";
 
 /** The person every device paired before people existed belongs to, and the gateway's own token signs in as. */
@@ -20,24 +20,55 @@ export interface User {
 	id: string;
 	name: string;
 	createdAt: number;
-	/** May do everything: providers, settings, people, every project. The owner always is one. */
+	/** Project administrator. Only OWNER_ID may manage people and gateway-wide policy. */
 	admin?: boolean;
-	/** The project folders this person works in; elsewhere they can only look (access.ts). */
+	/** Exact roots for shared transcripts. Legacy project grants migrate to view-only. */
+	askProjects?: string[];
 	projects?: string[];
 	/** The owner's name is still the guess made at first start: nobody has set the administrator up yet. */
 	unnamed?: boolean;
 }
 
 export interface NewUser {
+	askProjects?: string[];
 	name: string;
 	admin?: boolean;
 	projects?: string[];
 }
 
-/**
- * The people who use this gateway. Each has devices; what they do (sessions, messages) carries their id. Everyone can
- * do everything for now: this records who, it does not limit what.
- */
+export type AccessChange = Omit<NewUser, "name">;
+export function validAccess(change: AccessChange) {
+	return (
+		(change.admin === undefined || typeof change.admin === "boolean") &&
+		[change.projects, change.askProjects].every(
+			(paths) =>
+				paths === undefined ||
+				(Array.isArray(paths) &&
+					paths.every((path) => typeof path === "string" && isAbsolute(path) && !path.includes("\0"))),
+		)
+	);
+}
+
+export function projectKey(path: string) {
+	const key = resolve(path);
+	return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
+function assignAccess(user: User, change: AccessChange) {
+	if (!validAccess(change)) throw new Error("Invalid project access");
+	if (change.admin !== undefined && change.admin !== !!user.admin) {
+		user.admin = change.admin;
+		user.projects = [];
+		user.askProjects = [];
+	}
+	const projects = [...new Set(change.projects ?? user.projects ?? [])];
+	const allowed = new Set(projects.map(projectKey));
+	user.projects = projects;
+	// Older clients cannot express a question grant. Replacing their project list can only narrow access.
+	const ask = change.askProjects ?? (change.projects ? [] : (user.askProjects ?? []));
+	user.askProjects = [...new Set(ask.filter((p) => allowed.has(projectKey(p))))];
+}
+
 export class UserStore {
 	private users: User[];
 	private readonly file: string;
@@ -64,14 +95,13 @@ export class UserStore {
 		return this.users.find((user) => user.id === id);
 	}
 
-	add({ name, admin, projects }: NewUser): User {
+	add({ name, ...access }: NewUser): User {
 		const user: User = {
 			id: randomBytes(5).toString("hex"),
 			name: cleanName(name),
 			createdAt: Date.now(),
-			...(admin ? { admin: true } : {}),
-			projects: [...new Set(projects ?? [])],
 		};
+		assignAccess(user, access);
 		this.users.push(user);
 		this.save();
 		return user;
@@ -87,11 +117,10 @@ export class UserStore {
 	}
 
 	/** Change what a person may do. The owner stays an administrator. */
-	update(id: string, change: { admin?: boolean; projects?: string[] }): boolean {
+	update(id: string, change: AccessChange): boolean {
 		const user = this.get(id);
-		if (!user) return false;
-		if (change.admin !== undefined && id !== OWNER_ID) user.admin = change.admin;
-		if (change.projects) user.projects = [...new Set(change.projects)];
+		if (!user || id === OWNER_ID) return false;
+		assignAccess(user, change);
 		this.save();
 		return true;
 	}
@@ -171,7 +200,7 @@ export class DeviceStore {
 		const match = /^dev_([a-z0-9]+)\.([A-Za-z0-9_-]+)$/.exec(token);
 		if (!match) return undefined;
 		const device = this.get(match[1]!);
-		if (!device) return undefined;
+		if (!device || !this.users.get(this.userOf(device))) return undefined;
 		const offered = Buffer.from(deviceKeyOf(match[2]!), "hex");
 		const stored = Buffer.from(device.key, "hex");
 		return offered.length === stored.length && timingSafeEqual(offered, stored) ? device : undefined;
@@ -188,7 +217,7 @@ export class DeviceStore {
 
 	/** Whose a device is. */
 	userOf(device: Device): string {
-		return device.userId && this.users.get(device.userId) ? device.userId : OWNER_ID;
+		return device.userId === undefined ? OWNER_ID : device.userId;
 	}
 
 	/**
@@ -236,11 +265,8 @@ export class DeviceStore {
 		if (!pairing || pairing.expiresAt < Date.now()) return undefined;
 		this.pairings.delete(pairing.code);
 		this.pairings.delete(pairing.linkCode);
-		const userId = pairing.newUser
-			? this.users.add(pairing.newUser).id
-			: pairing.userId && this.users.get(pairing.userId)
-				? pairing.userId
-				: OWNER_ID;
+		if (pairing.userId !== undefined && !this.users.get(pairing.userId)) return undefined;
+		const userId = pairing.newUser ? this.users.add(pairing.newUser).id : (pairing.userId ?? OWNER_ID);
 		const id = randomBytes(6).toString("hex");
 		const secret = randomBytes(32).toString("base64url");
 		const device: Device = {

@@ -72,6 +72,7 @@ interface AppState {
 	 * "No folder"; with neither available, asks for a project.
 	 */
 	newSession(target?: string): Promise<void>;
+	memberView: boolean;
 	connection: ConnectionState | undefined;
 	environment: EnvironmentInfo | undefined;
 	gatewayUrl?: string;
@@ -364,6 +365,7 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 		await s.createSession(target).catch(() => undefined);
 	},
+	memberView: false,
 	connection: undefined,
 	environment: undefined,
 	sessions: [],
@@ -574,7 +576,31 @@ export const useApp = create<AppState>((set, get) => ({
 					connection.status === "connected"
 						? sessionListRefresh(async () => (await c.request("sessions.list", {})).sessions, applyList)
 						: undefined;
-				set({ connection });
+				const member = connection.status === "connected" && connection.capabilities.includes("collaboration.member");
+				if (member) {
+					navigationEpoch++;
+					listRefresh?.dispose();
+					listRefresh = undefined;
+					useSidePanel.getState().forgetViews();
+					clearTranscriptCache();
+					useSettings.getState().reset();
+					set({
+						connection,
+						memberView: true,
+						environment: connection.environment,
+						gatewayUrl: config.url,
+						activeSessionId: undefined,
+						sessionStates: {},
+						sessions: [],
+						projects: [],
+						composerDrafts: {},
+						editorWrites: {},
+						search: "",
+					});
+					void useUsers.getState().refresh(c);
+					return;
+				}
+				set({ connection, ...(connection.status === "connected" ? { memberView: false } : {}) });
 				if (connection.status === "connected") {
 					if (lastInstanceId !== undefined && connection.instanceId !== lastInstanceId)
 						useSidePanel.getState().forgetViews();
@@ -640,9 +666,11 @@ export const useApp = create<AppState>((set, get) => ({
 		mirror?.dispose();
 		client?.close();
 		useSettings.getState().reset();
+		useUsers.getState().clear();
 		client = undefined;
 		mirror = undefined;
 		set({
+			memberView: false,
 			connection: undefined,
 			openingSession: false,
 			environment: undefined,

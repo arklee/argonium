@@ -2,25 +2,23 @@ import type { Methods, UserInfo } from "@argonium/shared";
 import { Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Group, Row } from "@/components/settings/parts";
+import { Choice, Group, Row } from "@/components/settings/parts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { displayPath } from "@/lib/format";
 import { getClient, useApp } from "@/stores/app";
-import { useIsAdmin, useUsers } from "@/stores/users";
+import { useIsCreator, useUsers } from "@/stores/users";
 
 type Pairing = Methods["devices.createPairing"]["result"];
 
-/**
- * The people on this gateway. An administrator invites someone with a pairing code that makes them when it is used,
- * and says which projects they work in; everywhere else they can only look.
- */
+/** Only the gateway creator edits invitations, roles and the audience of shared conversations. */
 export function PeopleSection() {
 	const { t } = useTranslation();
 	const users = useUsers((s) => s.users);
 	const refresh = useUsers((s) => s.refresh);
-	const admin = useIsAdmin();
+	const roles = useApp((s) => s.hasCapability("collaboration.roles"));
+	const admin = useIsCreator() && roles;
 	const [error, setError] = useState<string>();
 
 	useEffect(() => {
@@ -43,7 +41,11 @@ export function PeopleSection() {
 	return (
 		<>
 			{error && <p className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
-			{!admin && <p className="mb-6 text-[13px] text-muted-foreground">{t("settings.people.memberNote")}</p>}
+			{!admin && (
+				<p className="mb-6 text-[13px] text-muted-foreground">
+					{t(roles ? "settings.people.memberNote" : "collab.legacy")}
+				</p>
+			)}
 			{admin && <Invite onError={setError} />}
 			<Group title={t("settings.people.listTitle")}>
 				{users.map((user) => (
@@ -54,7 +56,15 @@ export function PeopleSection() {
 	);
 }
 
-function ProjectChecks({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
+function ProjectChecks({
+	value,
+	ask,
+	onChange,
+}: {
+	value: string[];
+	ask: string[];
+	onChange: (next: string[], ask: string[]) => void;
+}) {
 	const { t } = useTranslation();
 	const projects = useApp((s) => s.projects);
 	const home = useApp((s) => s.environment?.homeDir);
@@ -63,21 +73,28 @@ function ProjectChecks({ value, onChange }: { value: string[]; onChange: (next: 
 	if (folders.length === 0)
 		return <p className="text-[13px] text-muted-foreground">{t("settings.people.noProjects")}</p>;
 	return (
-		<div className="flex flex-col gap-1.5">
+		<div className="divide-y rounded-xl border px-3">
 			{folders.map((folder) => (
-				<label key={folder} className="flex items-center gap-2.5 text-[13px]">
-					<input
-						type="checkbox"
-						className="size-3.5 accent-foreground"
-						checked={value.includes(folder)}
-						onChange={(event) =>
-							onChange(event.target.checked ? [...value, folder] : value.filter((other) => other !== folder))
-						}
-					/>
-					<span className="truncate" title={folder}>
+				<div key={folder} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+					<span className="min-w-0 flex-1 basis-24 truncate text-[13px]" title={folder}>
 						{displayPath(folder, home)}
 					</span>
-				</label>
+					<Choice
+						ariaLabel={folder}
+						value={ask.includes(folder) ? "ask" : value.includes(folder) ? "view" : "none"}
+						options={[
+							{ value: "none", label: t("collab.none") },
+							{ value: "view", label: t("collab.view") },
+							{ value: "ask", label: t("collab.ask") },
+						]}
+						onChange={(level) =>
+							onChange(
+								[...value.filter((v) => v !== folder), ...(level === "none" ? [] : [folder])],
+								[...ask.filter((v) => v !== folder), ...(level === "ask" ? [folder] : [])],
+							)
+						}
+					/>
+				</div>
 			))}
 		</div>
 	);
@@ -98,7 +115,9 @@ function Person({
 	const editable = admin || user.current;
 	const role = user.admin
 		? t(user.owner ? "settings.people.owner" : "settings.people.admin")
-		: t("settings.people.projectCount", { count: user.projects.length });
+		: admin
+			? `${t("collab.member")} · ${t("settings.people.projectCount", { count: user.projects.length })}`
+			: t("collab.member");
 	return (
 		<div className="py-2.5">
 			<div className="flex items-center gap-3">
@@ -163,7 +182,15 @@ function Person({
 									checked={user.admin === true}
 									disabled={user.current}
 									onCheckedChange={(checked) =>
-										void run(() => getClient().request("users.update", { userId: user.id, admin: checked }))
+										window.confirm(t(checked ? "collab.promote" : "collab.demote", { name: user.name })) &&
+										void run(() =>
+											getClient().request("users.update", {
+												userId: user.id,
+												admin: checked,
+												projects: [],
+												askProjects: [],
+											}),
+										)
 									}
 								/>
 							</div>
@@ -172,8 +199,9 @@ function Person({
 									<div className="mb-2 text-[13px]">{t("settings.people.projects")}</div>
 									<ProjectChecks
 										value={user.projects}
-										onChange={(projects) =>
-											void run(() => getClient().request("users.update", { userId: user.id, projects }))
+										ask={user.askProjects ?? []}
+										onChange={(projects, askProjects) =>
+											void run(() => getClient().request("users.update", { userId: user.id, projects, askProjects }))
 										}
 									/>
 									<p className="mt-2 text-xs text-muted-foreground">{t("settings.people.projectsHint")}</p>
@@ -192,7 +220,16 @@ function Invite({ onError }: { onError: (message: string | undefined) => void })
 	const [name, setName] = useState("");
 	const [admin, setAdmin] = useState(false);
 	const [projects, setProjects] = useState<string[]>([]);
-	const [pairing, setPairing] = useState<Pairing & { name: string }>();
+	const [ask, setAsk] = useState<string[]>([]);
+	const [pairing, setPairing] = useState<
+		Pairing & { name: string; admin: boolean; projects: string[]; ask: string[] }
+	>();
+	const [generating, setGenerating] = useState(false);
+	useEffect(() => {
+		if (!pairing) return;
+		const timer = setTimeout(() => setPairing(undefined), Math.max(0, pairing.expiresAt - Date.now()));
+		return () => clearTimeout(timer);
+	}, [pairing]);
 	const servedByGateway = /^https?:$/.test(window.location.protocol) && !import.meta.env.DEV;
 	const link = !pairing
 		? undefined
@@ -203,52 +240,106 @@ function Invite({ onError }: { onError: (message: string | undefined) => void })
 				: undefined;
 	return (
 		<Group title={t("settings.people.inviteTitle")}>
-			<Row label={t("settings.people.name")}>
-				<Input
-					value={name}
-					maxLength={40}
-					placeholder={t("settings.people.namePlaceholder")}
-					onChange={(event) => setName(event.target.value)}
-					className="h-8 w-56"
-				/>
-			</Row>
-			<Row label={t("settings.people.adminSwitch")} description={t("settings.people.adminHint")}>
-				<Switch checked={admin} onCheckedChange={setAdmin} />
-			</Row>
-			{!admin && (
-				<div className="py-3.5">
-					<div className="mb-2 text-[14px]">{t("settings.people.projects")}</div>
-					<ProjectChecks value={projects} onChange={setProjects} />
-					<p className="mt-2 text-[13px] text-muted-foreground">{t("settings.people.projectsHint")}</p>
-				</div>
-			)}
-			<div className="py-3.5">
-				<Button
-					size="sm"
-					disabled={!name.trim()}
-					onClick={async () => {
-						try {
-							const result = await getClient().request("devices.createPairing", {
-								newUser: { name: name.trim(), admin, projects: admin ? [] : projects },
-							});
-							setPairing({ ...result, name: name.trim() });
-							setName("");
-							onError(undefined);
-						} catch (cause) {
-							onError(cause instanceof Error ? cause.message : String(cause));
-						}
-					}}
-				>
-					{t("settings.people.invite")}
-				</Button>
-				{pairing && (
-					<div className="mt-4 space-y-2 text-sm">
-						<p className="text-[13px] text-muted-foreground">{t("settings.people.codeFor", { name: pairing.name })}</p>
-						<div className="font-mono text-2xl tracking-[0.3em] select-all">{pairing.code}</div>
-						{link && <p className="font-mono text-xs break-all text-muted-foreground select-all">{link}</p>}
+			{pairing ? (
+				<div className="space-y-3 py-4 text-sm">
+					<div className="rounded-xl border bg-muted/30 p-3">
+						<div className="flex items-center justify-between gap-3">
+							<strong className="truncate">{pairing.name}</strong>
+							<span className="shrink-0 rounded-lg bg-background px-2 py-1 text-xs">
+								{t(pairing.admin ? "settings.people.admin" : "collab.member")}
+							</span>
+						</div>
+						{pairing.admin ? (
+							<p className="mt-2 text-xs leading-5 text-amber-700 dark:text-amber-400">
+								{t("settings.people.adminHint")}
+							</p>
+						) : pairing.projects.length === 0 ? (
+							<p className="mt-2 text-xs text-muted-foreground">{t("collab.noGrants")}</p>
+						) : (
+							pairing.projects.map((path) => (
+								<div key={path} className="mt-2 flex items-center justify-between gap-2 text-xs">
+									<span className="break-all text-muted-foreground">{path}</span>
+									<span className="shrink-0">{t(pairing.ask.includes(path) ? "collab.ask" : "collab.view")}</span>
+								</div>
+							))
+						)}
 					</div>
-				)}
-			</div>
+					<p className="text-[13px] text-muted-foreground">{t("settings.people.codeFor", { name: pairing.name })}</p>
+					<div className="font-mono text-2xl tracking-[0.3em] select-all">{pairing.code}</div>
+					{link && <p className="font-mono text-xs break-all text-muted-foreground select-all">{link}</p>}
+					<Button size="sm" variant="outline" onClick={() => setPairing(undefined)}>
+						{t("settings.people.done")}
+					</Button>
+				</div>
+			) : (
+				<>
+					<Row label={t("settings.people.name")}>
+						<Input
+							value={name}
+							maxLength={40}
+							placeholder={t("settings.people.namePlaceholder")}
+							onChange={(event) => setName(event.target.value)}
+							className="h-8 w-40 sm:w-56"
+						/>
+					</Row>
+					<Row label={t("collab.role")} description={admin ? t("settings.people.adminHint") : t("collab.memberHint")}>
+						<Choice
+							ariaLabel={t("collab.role")}
+							value={admin ? "admin" : "member"}
+							options={[
+								{ value: "member", label: t("collab.member") },
+								{ value: "admin", label: t("settings.people.admin") },
+							]}
+							onChange={(role) => setAdmin(role === "admin")}
+						/>
+					</Row>
+					{!admin && (
+						<div className="py-3.5">
+							<div className="mb-2 text-[14px]">{t("settings.people.projects")}</div>
+							<ProjectChecks
+								value={projects}
+								ask={ask}
+								onChange={(p, a) => {
+									setProjects(p);
+									setAsk(a);
+								}}
+							/>
+							<p className="mt-2 text-[13px] text-muted-foreground">{t("settings.people.projectsHint")}</p>
+						</div>
+					)}
+					<div className="py-3.5">
+						<Button
+							size="sm"
+							disabled={generating || !name.trim()}
+							onClick={async () => {
+								try {
+									setGenerating(true);
+									const result = await getClient().request("devices.createPairing", {
+										newUser: {
+											name: name.trim(),
+											admin,
+											projects: admin ? [] : projects,
+											askProjects: admin ? [] : ask,
+										},
+									});
+									setPairing({ ...result, name: name.trim(), admin, projects: admin ? [] : projects, ask });
+									setName("");
+									setAdmin(false);
+									setProjects([]);
+									setAsk([]);
+									onError(undefined);
+								} catch (cause) {
+									onError(cause instanceof Error ? cause.message : String(cause));
+								} finally {
+									setGenerating(false);
+								}
+							}}
+						>
+							{t("settings.people.invite")}
+						</Button>
+					</div>
+				</>
+			)}
 		</Group>
 	);
 }

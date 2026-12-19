@@ -24,7 +24,7 @@ import { canonical } from "../src/diff.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "argonium-verify-"));
 const approvalDir = mkdtempSync(join(tmpdir(), "argonium-verify-approval-"));
-const PORT = 7993;
+const PORT = Number(process.env.ARGONIUM_VERIFY_PORT ?? 7993);
 const TOKEN = "verify-token";
 
 let gateway: ChildProcess | undefined;
@@ -386,6 +386,10 @@ async function verifyJobs() {
 	check("任务：跨会话不可读取任务日志", inaccessible);
 	const input = (chars: string) => call("job_input", { job_id: jobId, chars: `${chars}\n` });
 	await mode("read-only");
+	check(
+		"任务：收紧权限后仍标明进程启动时的权限",
+		a.state.jobs?.find((j) => j.id === jobId)?.permissionMode === "full-access",
+	);
 	await a.prompt(input("forbidden"), "deny-input");
 	await a.until(
 		"input denied",
@@ -748,6 +752,25 @@ async function main() {
 			f.state.permissionMode === "full-access",
 		other.state.permissionMode,
 	);
+	await other.prompt('!!write {"path":"refused.txt","content":"x"}', "strict-write");
+	await settled(other, 2);
+	await other.prompt("!echo forbidden > refused.txt", "strict-shell");
+	await settled(other, 4);
+	await other.prompt("??prompt", "strict-tools");
+	await settled(other, 5);
+	const offeredReadOnly =
+		other
+			.lastAnswer()
+			.match(/tools:(\S*)/)?.[1]
+			?.split(",") ?? [];
+	check(
+		"无沙箱只读：隐藏命令和写入工具，直接调用也拒绝，不允许提权",
+		offeredReadOnly.includes("read") &&
+			!offeredReadOnly.some((name) => ["bash", "write", "edit", "job_input"].includes(name)) &&
+			!existsSync(join(home, "refused.txt")) &&
+			other.state.pendingInteractions.length === 0,
+		other.lastAnswer(),
+	);
 	await other.client.request("sessions.setPermissionMode", {
 		sessionId: other.state.sessionId,
 		mode: "workspace-write",
@@ -762,7 +785,7 @@ async function main() {
 		() => true,
 	);
 	if (staleWrite) await other.respond("deny");
-	await settled(other, 2);
+	await settled(other, 7);
 	check(
 		"文件审批期间同路径出现新文件，旧请求不能覆盖它",
 		staleWrite && readFileSync(changingFile, "utf8") === "user change",
@@ -770,7 +793,7 @@ async function main() {
 	await other.prompt(writeRequest, "write-reviewed");
 	await other.until("updated file approval", () => other.state.pendingInteractions.length === 1);
 	await other.respond("allow");
-	await settled(other, 4);
+	await settled(other, 9);
 	check("重新审阅同路径写入后可以单次批准", readFileSync(changingFile, "utf8") === "approved");
 	other.client.close();
 	await req("settings.update", { argon: { permissions: { defaultMode: "workspace-write", rules: [] } } });
@@ -789,6 +812,58 @@ async function main() {
 		withImage.kind === "user" && withImage.imageCount === 1 && images[0]?.data === png,
 	);
 
+	const projectA = new Mirror("scope-a"),
+		projectB = new Mirror("scope-b"),
+		outside = new Mirror("scope-other");
+	const folder = mkdtempSync(join(home, "scope-"));
+	await projectA.create(folder);
+	await projectB.create(folder);
+	await outside.create(home);
+	const scopeId = projectA.state.sessionId;
+	const approvePrefix = async (m: Mirror, decision: "allow_project" | "allow_always", count: number) => {
+		await m.until("scope approval", () => m.state.pendingInteractions.length === 1);
+		await req("interactions.respond", {
+			sessionId: m.state.sessionId,
+			interactionId: m.state.pendingInteractions[0]!.id,
+			response: { decision },
+		});
+		await settled(m, count);
+	};
+	await projectA.prompt("!echo shared once", "scope-1");
+	await approvePrefix(projectA, "allow_project", 2);
+	await projectB.prompt("!echo shared twice", "scope-2");
+	await settled(projectB, 2);
+	const permissions = await req("sessions.permissionRules", { sessionId: projectB.state.sessionId });
+	check(
+		"同项目新会话可复用项目规则",
+		permissions.project[0]?.command === "echo shared" && projectB.lastAnswer().includes("shared twice"),
+	);
+	await outside.prompt("!echo shared elsewhere", "scope-3");
+	await approvePrefix(outside, "allow_always", 2);
+	const afterRevoke = await req("sessions.revokePermission", {
+		sessionId: scopeId,
+		scope: "project",
+		rule: permissions.project[0]!,
+	});
+	check(
+		"跨目录需要重新审批，同名规则按范围独立撤销",
+		afterRevoke.project.length === 0 && afterRevoke.gateway[0]?.command === "echo shared",
+	);
+	await req("settings.update", { defaultPermissionMode: "workspace-write" });
+	await projectA.prompt("!echo shared global", "scope-4");
+	await settled(projectA, 4);
+	await req("sessions.revokePermission", { scope: "gateway", rule: afterRevoke.gateway[0]! });
+	await projectA.prompt("!echo shared revoked", "scope-5");
+	await projectA.until("revoked", () => projectA.state.pendingInteractions.length === 1);
+	check("全网关撤销后恢复询问", projectA.state.pendingInteractions.length === 1);
+	await req("interactions.respond", {
+		sessionId: scopeId,
+		interactionId: projectA.state.pendingInteractions[0]!.id,
+		response: { decision: "deny" },
+	});
+	await settled(projectA, 6);
+	for (const mirror of [projectA, projectB, outside]) mirror.client.close();
+
 	const users = () => f.state.items.filter((item) => item.kind === "user");
 	const secondUser = users()[1]!;
 	const forked = await req("sessions.fork", { sessionId: sid, itemId: secondUser.id });
@@ -803,6 +878,17 @@ async function main() {
 			forkView.state.items.filter((item) => item.kind === "user").length === 1 &&
 			cloneView.state.items.length === f.state.items.length,
 		`fork ${forkView.state.items.length} 项，clone ${cloneView.state.items.length} 项`,
+	);
+	const clonedRules = await req("sessions.permissionRules", { sessionId: cloneView.state.sessionId });
+	const sessionRules = await req("sessions.permissionRules", { sessionId: sid });
+	const revoked = await req("sessions.revokePermission", {
+		sessionId: sid,
+		scope: "session",
+		rule: sessionRules.session[0]!,
+	});
+	check(
+		"会话授权不会复制到新会话，可单独撤销",
+		clonedRules.session.length === 0 && sessionRules.session.length === 1 && revoked.session.length === 0,
 	);
 	await forkView.prompt("fork 后继续", "fork-1");
 	await settled(forkView, 3);
@@ -1103,10 +1189,10 @@ async function main() {
 	await nextAnswer();
 	const wrotePlan = lastTool();
 	check(
-		"计划模式：改文件和有副作用的命令被拦截，只读命令与计划文件可用",
+		"无沙箱规划：禁止命令与项目写入，允许保存计划",
 		blockedWrite?.status === "error" &&
 			blockedBash?.status === "error" &&
-			allowedRead?.status === "done" &&
+			allowedRead?.status === "error" &&
 			noPlan?.status === "error" &&
 			wrotePlan?.status === "done" &&
 			!existsSync(join(home, "blocked.txt")) &&
@@ -1201,7 +1287,7 @@ async function main() {
 	await h.prompt(agent(call("write", { path: "sub.txt", content: "x" }), { subagent_type: "explore" }), "h-14");
 	await nextAnswer();
 	const explore = lastTool();
-	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "read-only" });
+	await h.client.request("sessions.setPermissionMode", { sessionId: hid, mode: "workspace-write" });
 	await h.prompt(agent("!touch sub2.txt"), "h-15");
 	await h.until("subagent approval", () => h.state.pendingInteractions.length === 1);
 	const subApproval = h.state.pendingInteractions[0]!;
@@ -1247,7 +1333,8 @@ async function main() {
 		own.includes("subagent-rules:false") &&
 			toolsOf(own).includes("Agent") &&
 			childs.includes("subagent-rules:true read-only:true") &&
-			toolsOf(childs).includes("bash") &&
+			toolsOf(childs).includes("read") &&
+			!toolsOf(childs).includes("bash") &&
 			!toolsOf(childs).some((name) =>
 				["Agent", "get_subagent_result", "stop_subagent", "ask", "exit_plan_mode"].includes(name),
 			),
@@ -1288,7 +1375,7 @@ async function main() {
 		"子代理类型：项目里的 Markdown 定义生效（提示词、工具、只读），模型能看到类型列表；可保存和删除自己的类型",
 		/types:general-purpose,explore,reviewer\b/.test(ownNow) &&
 			ownNow.includes("marker:none") &&
-			reviewer.includes("subagent-rules:true read-only:true tools:read,bash ") &&
+			reviewer.includes("subagent-rules:true read-only:true tools:read ") &&
 			reviewer.includes("marker:MARKER-REVIEWER") &&
 			reviewerWrite.includes("only reads") &&
 			!existsSync(join(home, "reviewed.txt")) &&
@@ -1859,6 +1946,33 @@ async function main() {
 		const project = mkdtempSync(join(tmpdir(), "argonium-verify-project-"));
 		mkdirSync(outside);
 		try {
+			const escape = new Mirror("shared-scope-escape");
+			await escape.create(project);
+			const escapeId = escape.state.sessionId;
+			const saved = (await escape.client.request("settings.get", {})).argon.permissions;
+			await escape.client.request("settings.update", {
+				argon: { permissions: { ...saved, rules: [...saved.rules, { tool: "bash", command: "echo shared" }] } },
+			});
+			await escape.prompt(call("bash", { command: "echo shared host", unsandboxed: true }), "shared-host");
+			await escape.until("shared rules do not bypass sandbox", () => escape.state.pendingInteractions.length === 1);
+			const rejected = await escape.client
+				.request("interactions.respond", {
+					sessionId: escapeId,
+					interactionId: escape.state.pendingInteractions[0]!.id,
+					response: { decision: "allow_project" },
+				})
+				.then(
+					() => false,
+					() => true,
+				);
+			check(
+				"网关规则不能授权出沙箱，出沙箱请求不能保存为项目规则",
+				rejected && escape.state.pendingInteractions.length === 1,
+			);
+			await escape.respond("deny");
+			await settled(escape, 2);
+			await escape.client.request("settings.update", { argon: { permissions: saved } });
+			escape.client.close();
 			await s.create(project);
 			const outputs = () => Object.values(s.state.tools).map((tool) => tool.output ?? "");
 			await s.prompt(call("bash", { command: "echo in > in.txt && cat in.txt" }), "s-1");
@@ -1928,6 +2042,24 @@ async function main() {
 					!/argonium\.sqlite/.test(outputs().at(-1) ?? ""),
 				short(outputs().slice(-3).join(" | ")),
 			);
+			if (environment.sandbox.readOnlyShell) {
+				await s.client.request("sessions.setPlanMode", { sessionId: s.state.sessionId, active: false });
+				await s.client.request("sessions.setPermissionMode", { sessionId: s.state.sessionId, mode: "read-only" });
+				await s.prompt("!cat in.txt", "ro-read");
+				await settled(s, 20);
+				await s.prompt("!echo blocked > blocked.txt", "ro-write");
+				await settled(s, 22);
+				await s.prompt(call("bash", { command: "echo no > blocked.txt", unsandboxed: true }), "ro-out");
+				await settled(s, 24);
+				check(
+					"只读保留 Bash，工作区写入与出沙箱申请均被拒绝",
+					outputs().at(-3)?.includes("[exit code: 0]") === true &&
+						!existsSync(join(project, "blocked.txt")) &&
+						outputs().at(-1)?.includes("cannot run outside") === true &&
+						!s.state.pendingInteractions.length,
+					short(outputs().slice(-3).join(" | ")),
+				);
+			}
 		} finally {
 			rmSync(outside, { recursive: true, force: true });
 			rmSync(project, { recursive: true, force: true });

@@ -2,6 +2,7 @@ import type { PermissionMode, PresetInfo } from "@argonium/shared";
 import { FolderPlus, Sparkles } from "lucide-react";
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useDefaultPermission, usePermissionModes } from "@/components/PermissionMode";
 import {
 	type AgentConfigDraft,
 	draftFields,
@@ -623,7 +624,8 @@ function PresetContent({
 function PermissionsStep() {
 	const { t } = useTranslation();
 	const argon = useSettings((s) => s.settings?.argon);
-	const updateArgon = useSettings((s) => s.updateArgon);
+	const { change, dialog } = useDefaultPermission();
+	const { modes } = usePermissionModes();
 	if (!argon) return null;
 	const mode = argon.permissions.defaultMode;
 	const option = (value: PermissionMode) => (
@@ -631,23 +633,24 @@ function PermissionsStep() {
 			key={value}
 			type="button"
 			aria-pressed={mode === value}
-			onClick={() => void updateArgon({ permissions: { ...argon.permissions, defaultMode: value } })}
+			onClick={() => change(value)}
 			className={cn(
 				"flex flex-col items-start gap-1 rounded-lg border p-4 text-left transition-colors",
 				mode === value ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/40",
 			)}
 		>
 			<span className="text-sm font-medium">{t(`onboarding.permissions.${value}.label`)}</span>
-			<span className="text-xs text-muted-foreground">{t(`onboarding.permissions.${value}.description`)}</span>
+			<span className="text-xs text-muted-foreground">{modes[value].detail}</span>
 		</button>
 	);
 	return (
 		<div className="space-y-4">
+			{dialog}
 			<div className="grid gap-2 sm:grid-cols-3">
 				{(["read-only", "workspace-write", "full-access"] as const).map(option)}
 			</div>
 			<p className="rounded-lg bg-muted/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-				{t("onboarding.permissions.sandbox")}
+				{t("access.defaultHint")}
 			</p>
 		</div>
 	);

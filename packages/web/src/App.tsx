@@ -8,6 +8,7 @@ import { ConnectionFailed, connectionErrorText } from "@/components/ConnectionFa
 import { ConnectScreen } from "@/components/ConnectScreen";
 import { DesktopUpdateDialog } from "@/components/DesktopUpdateDialog";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
+import { MemberWorkspace } from "@/components/MemberWorkspace";
 import { Onboarding } from "@/components/Onboarding";
 import { RemoteStatusCard, useRemoteCardVisible } from "@/components/RemoteStatus";
 import { RenderBoundary } from "@/components/RenderBoundary";
@@ -91,6 +92,7 @@ function AppCrashFallback({ error }: { error: Error }) {
 }
 
 function Shell() {
+	const member = useApp((s) => s.memberView);
 	const drawer = useSidebar((s) => s.narrow && !s.collapsed);
 	const needsSetup = useUsers((state) => state.users.some((user) => user.current && user.owner && user.needsSetup));
 	// A pairing link wins over a stored connection: it means "connect this device to that gateway".
@@ -163,6 +165,8 @@ function Shell() {
 		);
 	}
 
+	if (member)
+		return connection?.status === "connected" ? <MemberWorkspace key={connection.instanceId} /> : <StatusBanner />;
 	return (
 		<div className="flex h-full">
 			<KeyboardShortcuts />

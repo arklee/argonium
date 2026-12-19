@@ -33,7 +33,7 @@
 
 [待处理区](../packages/web/src/components/PendingInteractions.tsx)位于输入框上方。点标题收起或展开，多个请求用左右箭头切换。草稿和对话输入分开。切换会话或切换请求时，[问答和计划反馈草稿](../packages/web/src/stores/interaction-drafts.ts)留在当前页面内存里，刷新页面会丢失。已处理的请求不能再次提交。
 
-1. **审批。** 核对[文件路径与差异或命令与工作目录](../packages/web/src/components/InteractionCard.tsx)，选择「拒绝」或「允许一次」。展开「更多授权」可查看规则实际覆盖的调用，再决定是否在本会话允许。只有管理员可保存网关级规则。若只允许单次审批，卡片隐藏更多选项。
+1. **审批。** 核对[文件路径与差异或命令与工作目录](../packages/web/src/components/InteractionCard.tsx)，选择「拒绝」或「允许一次」。使用下拉菜单查看可选授权范围。创建者和管理员可保存项目授权，网关级规则仅创建者可以保存。若只允许单次审批，卡片隐藏更多选项。
 2. **问答。** [ask](../packages/web/src/components/AskCard.tsx) 按题显示单选、多选或自由输入。选项题也能填写自己的答案和补充说明。点题号回看，全部答完才能提交。焦点在卡片内时可按数字选项、Enter 继续。在文本框用 ⌘/Ctrl + Enter 继续，普通 Enter 保留给输入。历史里的[已回答摘要](../packages/web/src/components/transcript/InteractionSummary.tsx)可展开核对各题和备注。
 3. **规划。** 输入区开启「规划模式」后，助手可调查和编写计划。提交的[计划卡片](../packages/web/src/components/PlanApprovalCard.tsx)先在对话里展示。点「审阅计划」在右栏读原文，点「展开审阅」扩大阅读区域，宽度足够时显示标题目录。窄屏可点「对话」返回。每个会话复用一个计划标签，和上一阶段的代码审阅分开。
 4. **决定。** 「提出修改」可填写意见并退回。对话和侧栏共享这份草稿。「开始实施」在当前会话继续。「新会话实施」直接启动，通知里的「打开」只负责切到新会话。已处理的标签保留提交时的文本和处理结果。点「打开文件」看磁盘上的文件，若版本已变，需退回修改后再审阅。[网关检查与沙箱范围](gateway.md#规划模式的边界)
@@ -80,7 +80,7 @@
 
 1. **列表和正文分开更新。** [app store](../packages/web/src/stores/app.ts) 的 `sessions` 放摘要，`sessionStates` 放镜像发布的状态引用，`activeSessionId` 选中当前视图。[Sidebar](../packages/web/src/components/Sidebar.tsx) 能从摘要判断未打开会话是否等待输入。点开时使用 `attach` 或 `open`，新建时优先复用同一目标的空闲空会话。
 2. **镜像逐条，界面可以合并。** 对已有会话的运行中更新，`pendingStates` 按会话只保留最近一次，用动画帧或 100 毫秒计时器刷新。新建、移除和非运行状态走即时路径。[SessionMirror](../packages/shared/src/session-store.ts) 在此之前已经处理序号、补齐缺口并应用事件。
-3. **订阅到会话，显示到行。** `Shell` 订阅有没有活动会话，`ActiveChat` 订阅活动状态。[ChatView](../packages/web/src/components/ChatView.tsx) 组合顶栏、等待交互、输入框与侧栏。仅流式正文或工具变化时可以跳过外框更新，[SessionContent](../packages/web/src/components/conversation/SessionContent.tsx) 让正文和插槽独立取得最新会话。[users store](../packages/web/src/stores/users.ts) 的项目权限和子代理视图的 `session.readOnly` 是两个判断。
+3. **订阅到会话，显示到行。** `Shell` 订阅有没有活动会话，`ActiveChat` 订阅活动状态。[ChatView](../packages/web/src/components/ChatView.tsx) 组合顶栏、等待交互、输入框与侧栏。仅流式正文或工具变化时可以跳过外框更新，[SessionContent](../packages/web/src/components/conversation/SessionContent.tsx) 让正文和插槽独立取得最新会话。成员连接进入独立的 [共享对话视图](../packages/web/src/components/MemberWorkspace.tsx)，通过专用接口获取正文和个人问答。开发会话的只读模式和成员身份分别判断。
 4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。[待处理区](#审批问答与计划审阅)与消息输入框可以同时使用。
 5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
 

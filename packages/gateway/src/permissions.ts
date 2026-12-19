@@ -16,7 +16,7 @@ import type { PermissionMode, PermissionRule } from "@argonium/shared";
 import { changesFiles, fileOperation, insideWorkspace } from "./file-operations.ts";
 
 // The job tools act only on what the session itself started.
-const READ_ONLY_TOOLS = new Set(["read", "job_output", "job_list", "job_kill"]);
+const READ_ONLY_TOOLS = new Set(["read", "ls", "find", "grep", "job_output", "job_list", "job_kill"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
 export interface ToolCallCheck {
@@ -237,6 +237,12 @@ export function suggestRule(call: ToolCallCheck): PermissionRule | undefined {
 	if (!words) return undefined;
 	const prefix = words.slice(0, words[1] && /^[a-z][\w:-]*$/i.test(words[1]) ? 2 : 1).join(" ");
 	return { tool: call.name, command: prefix };
+}
+
+export function changeRules(rules: PermissionRule[], rule: PermissionRule, add: boolean) {
+	const matches = (other: PermissionRule) => rule.tool === other.tool && rule.command === other.command;
+	if (add) return rules.some(matches) ? rules : [...rules, rule];
+	return rules.filter((other) => !matches(other));
 }
 
 export function grantLabel(rule: PermissionRule): string {

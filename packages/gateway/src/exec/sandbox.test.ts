@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +36,24 @@ const run = async (command: string, mode: Parameters<typeof policy>[0] = "worksp
 	return { code: now.end?.kind === "exited" ? now.end.exitCode : -1, output: jobs.read(job.id)?.text ?? "", now };
 };
 
-describe.skipIf(!sandbox.enforces)("commands are held to the policy", () => {
+test.skipIf(!sandbox.support.readOnlyShell || process.platform === "win32")(
+	"read-only Bash cannot open a loopback connection",
+	async () => {
+		const server = createServer((socket) => socket.end());
+		await new Promise<void>((resolve, reject) => server.on("error", reject).listen(0, "127.0.0.1", resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === "string") throw new Error("Missing loopback address");
+			const connect = `node -e 'require("node:net").connect(${address.port},"127.0.0.1").on("error",()=>process.exit(42))'`;
+			expect((await run(connect, "workspace-write")).code).toBe(0);
+			expect((await run(connect, "read-only")).code).toBe(42);
+		} finally {
+			server.close();
+		}
+	},
+);
+
+describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are held to the policy", () => {
 	test("the project, temporary folders and nothing else can be changed", async () => {
 		expect(
 			(
@@ -73,7 +91,7 @@ describe.skipIf(!sandbox.enforces)("commands are held to the policy", () => {
 		expect((await run("echo ok > .git/description")).code).toBe(0);
 	});
 
-	test("read-only changes nothing; full access is not confined", async () => {
+	test.skipIf(!sandbox.support.readOnlyShell)("read-only changes nothing; full access is not confined", async () => {
 		expect((await run("echo x > readonly.txt", "read-only")).code).not.toBe(0);
 		expect(existsSync(join(project, "readonly.txt"))).toBe(false);
 		expect((await run("cat inside.txt", "read-only")).output).toBe("a\n");

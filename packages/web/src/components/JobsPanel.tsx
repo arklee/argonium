@@ -9,6 +9,7 @@ import {
 	CircleStop,
 	ListTodo,
 	Loader2,
+	ShieldAlert,
 	Square,
 	SquareTerminal,
 } from "lucide-react";
@@ -89,6 +90,46 @@ export function JobDock({ session }: { session: SessionState }) {
 	const one = live.length === 1 ? live[0] : undefined;
 	const agents = session.subagents?.filter((r) => isActiveSubagent(r.status)).length ?? 0;
 	if (!live.length) return null;
+	const wider = live.filter(
+		(j) =>
+			j.permissionMode &&
+			(session.permissionMode === "read-only"
+				? j.permissionMode !== "read-only"
+				: session.permissionMode === "workspace-write" && j.permissionMode === "full-access"),
+	);
+	if (wider.length)
+		return (
+			<div className="mb-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+				<button
+					type="button"
+					className="flex w-full items-center gap-2 text-left font-medium text-amber-800 dark:text-amber-300"
+					onClick={() => useSidePanel.getState().show("jobs")}
+				>
+					<ShieldAlert className="size-4 shrink-0" />
+					<span role="status">{t("access.olderJobs", { count: wider.length })}</span>
+					<ChevronRight className="ml-auto size-3.5 shrink-0" />
+				</button>
+				<div className="mt-1 max-h-24 overflow-y-auto">
+					{wider.map((job) => (
+						<div key={job.id} className="flex items-center gap-2">
+							<button
+								type="button"
+								className="min-w-0 flex-1 truncate text-left font-mono hover:underline"
+								title={job.command}
+								onClick={() => openLog(session.sessionId, job)}
+							>
+								{job.command}
+							</button>
+							<span className="text-muted-foreground">
+								{t(job.permissionMode === "full-access" ? "chat.fullAccess" : "chat.workspaceWrite")}
+							</span>
+							<Controls sessionId={session.sessionId} job={job} compact />
+						</div>
+					))}
+				</div>
+			</div>
+		);
+
 	return (
 		<div className="mb-2 flex min-w-0 items-center gap-1 rounded-xl border bg-muted/30 px-2 py-1 text-xs">
 			<button

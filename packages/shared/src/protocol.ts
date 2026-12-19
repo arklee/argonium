@@ -120,6 +120,9 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   (`AGENTS.md`, skills, prompt templates) across global and project scopes (`resources.*`).
  */
 export type Capability =
+	| "collaboration.roles"
+	| "collaboration.owner"
+	| "collaboration.member"
 	| "aiServices"
 	// Features a gateway may not have at all; their settings pages show only when advertised.
 	| "presets"
@@ -293,9 +296,11 @@ export interface ProxyStatus {
  */
 export interface SandboxSupport {
 	supported: boolean;
-	mechanism?: "seatbelt" | "bwrap" | "windows-acl";
+	mechanism?: "seatbelt" | "bwrap" | "windows-acl" | "mxc";
 	enforcement?: "full" | "partial";
 	networkIsolation?: boolean;
+	/** Includes network isolation for read-only commands even when workspace commands can connect. */
+	readOnlyShell?: boolean;
 	reason?: string;
 }
 
@@ -356,6 +361,8 @@ export function normalizePermissionMode(value: unknown): PermissionMode | undefi
 }
 
 export interface SessionSummary {
+	/** Only conversations explicitly shared by a developer appear in the member view. */
+	shared?: boolean;
 	sessionId: string;
 	/** Backend-side path of the session file. Opaque to clients. */
 	sessionPath: string;
@@ -588,8 +595,12 @@ export type InteractionResponse =
 	| { cancelled: true }
 	| { value: string }
 	| { confirmed: boolean }
-	/** allow_always: also save a rule (`rule`, or the suggestion in the request) to Argon settings. */
-	| { decision: "allow" | "allow_session" | "allow_always" | "deny"; reason?: string; rule?: PermissionRule }
+	/** Remember only the rule suggested by the gateway, in the selected scope. */
+	| {
+			decision: "allow" | "allow_session" | "allow_project" | "allow_always" | "deny";
+			reason?: string;
+			rule?: PermissionRule;
+	  }
 	/**
 	 * Answer to `plan_approval`: implement here (leaves Plan Mode), implement in a fresh session (leaves
 	 * Plan Mode here and starts a new session seeded with the plan), or keep planning with `feedback`.
@@ -1512,6 +1523,9 @@ export interface ResourceTextResult {
 	editable: boolean;
 }
 
+export type PermissionScope = "session" | "project" | "gateway";
+export type PermissionRules = Record<PermissionScope, PermissionRule[]>;
+
 /** A persisted "always allow" rule. `command` (bash only) matches commands equal to it or starting with it plus a space. */
 export interface PermissionRule {
 	tool: string;
@@ -1785,7 +1799,7 @@ export interface ArgonSettings {
 	 * Shell that runs the model's commands on a Windows backend (the `bash` / `powershell` tool slot and
 	 * `exec_command`); ignored on other platforms. `auto` (the default): Git Bash when pi finds one (or
 	 * `shellPath` is set), else PowerShell. With `powershell`, `shellPath` does not apply to model commands.
-	 * Read when a session's tools are set up; running sessions keep their shell until reloaded. Absent from
+	 * Read for each new command. Already running commands keep their shell. Absent from
 	 * older backends, which always use bash.
 	 */
 	windowsShell?: WindowsShellSetting;
@@ -2064,6 +2078,9 @@ export interface GoalState {
 
 /** Session shell jobs. Output is fetched separately and never advances the agent's cursor. */
 export interface SessionJob {
+	/** Effective policy at launch. Changing the session cannot retroactively confine a process. */
+	permissionMode?: PermissionMode;
+	sandboxed?: boolean;
 	id: string;
 	command: string;
 	cwd: string;
@@ -2329,6 +2346,7 @@ export type GlobalEvent =
 	| { type: "sessions_changed" }
 	/** People were added, renamed, removed, or what they may do changed (re-query users.list). */
 	| { type: "users_changed" }
+	| { type: "shared_changed" }
 	| { type: "session_unloaded"; sessionId: string }
 	| { type: "projects_changed" }
 	/** An mcp.json or the MCP defaults changed (re-read with mcp.config.get / settings.get). */
@@ -3057,6 +3075,14 @@ export interface Methods {
 		params: { sessionId: string; level: ThinkingLevel };
 		result: Record<string, never>;
 	};
+	"sessions.permissionRules": {
+		params: { sessionId?: string };
+		result: PermissionRules;
+	};
+	"sessions.revokePermission": {
+		params: { sessionId?: string; scope: PermissionScope; rule: PermissionRule };
+		result: PermissionRules;
+	};
 	"sessions.setPermissionMode": {
 		params: { sessionId: string; mode: PermissionMode };
 		result: Record<string, never>;
@@ -3351,7 +3377,7 @@ export interface Methods {
 	};
 	/** Changes apply to sessions started afterwards (loaded sessions keep their settings until reopened). */
 	"settings.update": {
-		params: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> };
+		params: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings>; defaultPermissionMode?: PermissionMode };
 		result: Record<string, never>;
 	};
 	/**
@@ -3474,9 +3500,13 @@ export interface Methods {
 	"devices.createPairing": {
 		/**
 		 * Whose the new device will be: `userId` someone already here (default: the caller), `newUser` a person made
-		 * when the code is used. Only an administrator may pair for anyone but themselves.
+		 * when the code is used. Only the creator may pair for anyone but themselves.
 		 */
-		params: { name?: string; userId?: string; newUser?: { name: string; admin?: boolean; projects?: string[] } };
+		params: {
+			name?: string;
+			userId?: string;
+			newUser?: { name: string; admin?: boolean; projects?: string[]; askProjects?: string[] };
+		};
 		result: {
 			/** Short, to type. Works on a direct connection only. */
 			code: string;
@@ -3490,12 +3520,21 @@ export interface Methods {
 	/** Revoking closes the device's connections; its token stops working at once. */
 	"devices.revoke": { params: { deviceId: string }; result: Record<string, never> };
 	/** The people who use this gateway (capability "users"). */
+	"collaboration.list": { params: Record<string, never>; result: { sessions: SharedConversation[] } };
+	"collaboration.read": { params: { sessionId: string }; result: SharedTranscript };
+	"collaboration.ask": { params: { sessionId: string; question: string }; result: { answers: SharedMessage[] } };
+	"collaboration.clear": { params: { sessionId: string }; result: Record<string, never> };
+	"sessions.sharePreview": { params: { sessionId: string }; result: { messages: SharedMessage[] } };
+	"sessions.setShared": { params: { sessionId: string; shared: boolean }; result: Record<string, never> };
 	"users.list": { params: Record<string, never>; result: { users: UserInfo[] } };
-	/** Administrators, or anyone for themselves. */
+	/** Creator, or anyone for themselves. */
 	"users.rename": { params: { userId: string; name: string }; result: Record<string, never> };
-	/** Administrators only. `projects` replaces the list of folders the person works in. */
-	"users.update": { params: { userId: string; admin?: boolean; projects?: string[] }; result: Record<string, never> };
-	/** Administrators only. Revokes every device of theirs; the owner cannot be removed. */
+	/** Creator only. Project access is scoped to shared conversations. */
+	"users.update": {
+		params: { userId: string; admin?: boolean; projects?: string[]; askProjects?: string[] };
+		result: Record<string, never>;
+	};
+	/** Creator only. Revokes every device of theirs; the owner cannot be removed. */
 	"users.remove": { params: { userId: string }; result: Record<string, never> };
 	"interactions.respond": {
 		params: { sessionId: string; interactionId: string; response: InteractionResponse };
@@ -3508,7 +3547,25 @@ export interface Methods {
 	};
 }
 
+export type CollaborationRole = "owner" | "admin" | "member";
+export interface SharedConversation {
+	sessionId: string;
+	project: string;
+	title: string;
+	canAsk: boolean;
+}
+export interface SharedMessage {
+	role: "user" | "assistant";
+	text: string;
+}
+export interface SharedTranscript extends SharedConversation {
+	messages: SharedMessage[];
+	answers: SharedMessage[];
+}
 export interface UserInfo {
+	role?: CollaborationRole;
+	/** Subset of projects where members can ask questions about shared text. */
+	askProjects?: string[];
 	id: string;
 	name: string;
 	createdAt: number;
@@ -3521,9 +3578,9 @@ export interface UserInfo {
 	owner?: boolean;
 	/** The owner has not been given a name yet: a client signed in as them should ask for one (users.rename). */
 	needsSetup?: boolean;
-	/** May do everything. Anyone else works in `projects` and can only look at the rest. */
+	/** Project administrator or creator. See role for the distinction. */
 	admin?: boolean;
-	/** Project folders this person works in (sessions and files under them). */
+	/** Project roots with explicitly shared conversations. */
 	projects: string[];
 }
 

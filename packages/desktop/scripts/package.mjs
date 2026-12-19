@@ -12,6 +12,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeF
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { installWindowsSandbox } from "../../../scripts/windows-sandbox.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = join(here, "..");
@@ -55,6 +56,7 @@ rmSync(join(resources, "default_app.asar"), { force: true });
 
 const app = join(resources, "app");
 mkdirSync(join(app, "gateway"), { recursive: true });
+if (process.platform === "win32") installWindowsSandbox(join(app, "gateway"), process.arch);
 cpSync(join(desktop, "src"), join(app, "src"), { recursive: true });
 cpSync(join(root, "packages/web/dist"), join(app, "web"), { recursive: true });
 writeFileSync(

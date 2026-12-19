@@ -79,6 +79,7 @@ import { useSlot } from "@/slots/hooks";
 import type { SlotIcon } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
+import { PermissionSettings } from "./PermissionSettings";
 
 /**
  * The dialog's own sections. Slot sections (decisions D28) sort among them by `order`, which also
@@ -152,16 +153,21 @@ function useSections(): ShownSection[] {
 	const { t } = useTranslation();
 	const slots = useSlot("settings.section", "global");
 	const capabilities = useApp((s) => (s.connection?.status === "connected" ? s.connection.capabilities : undefined));
-	const fixed = FIXED_SECTIONS.filter((x) => !x.requires || capabilities?.includes(x.requires)).map((x) => ({
-		order: x.order,
-		group: groupOf(x.order),
-		id: x.id,
-		icon: x.icon,
-		title: t(`settings.${x.id}.title`),
-		description: t(`settings.${x.id}.description`),
-		component: x.component,
-	}));
-	const added = slots
+	const restricted = capabilities?.includes("collaboration.roles") && !capabilities.includes("collaboration.owner");
+	const fixed = FIXED_SECTIONS.filter(
+		(x) => !restricted || ["appearance", "permissions", "archived", "people", "devices", "about"].includes(x.id),
+	)
+		.filter((x) => !x.requires || capabilities?.includes(x.requires))
+		.map((x) => ({
+			order: x.order,
+			group: groupOf(x.order),
+			id: x.id,
+			icon: x.icon,
+			title: t(`settings.${x.id}.title`),
+			description: t(`settings.${x.id}.description`),
+			component: x.component,
+		}));
+	const added = (restricted ? [] : slots)
 		.filter((x) => !FIXED_SECTIONS.some((f) => f.id === (x.id as FixedSectionId)))
 		.filter((x) => x.id !== "mcp" || capabilities?.includes("mcp"))
 		.map((x) => ({
@@ -1153,6 +1159,11 @@ function HostList({
 const sameRule = (a: PermissionRule, b: PermissionRule) => a.tool === b.tool && a.command === b.command;
 
 function PermissionsSection() {
+	const scoped = useApp((s) => s.hasCapability("permissions.scopes"));
+	return scoped ? <PermissionSettings /> : <LegacyPermissionsSection />;
+}
+
+function LegacyPermissionsSection() {
 	const { t } = useTranslation();
 	const argon = useSettings((s) => s.settings?.argon);
 	const updateArgon = useSettings((s) => s.updateArgon);

@@ -1,11 +1,14 @@
-import type { SessionState } from "@argonium/shared";
-import { Shield, ShieldAlert, ShieldCheck } from "lucide-react";
+import type { PermissionMode, SessionState } from "@argonium/shared";
+import { Settings2, Shield, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ModelCombobox } from "@/components/ModelCombobox";
+import { FullAccessDialog, usePermissionModes } from "@/components/PermissionMode";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
@@ -25,6 +28,7 @@ import { thinkingPreferenceLabel } from "@/lib/format";
 import { canSaveMax, selectableLevels } from "@/lib/thinking-options";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
+import { useSettings } from "@/stores/settings";
 
 /** Shared look of the composer toolbar's pickers. */
 export const toolbarButton =
@@ -82,84 +86,90 @@ export function ThinkingPicker({ session }: { session: SessionState }) {
 export function PermissionPicker({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
 	const setPermissionMode = useApp((s) => s.setPermissionMode);
-	const sandbox = useApp((s) => s.environment?.sandbox);
+	const { modes, sandbox } = usePermissionModes();
+	const [confirmFor, setConfirmFor] = useState<string>();
+	const scoped = useApp((s) => s.hasCapability("permissions.scopes"));
 	const mode = session.permissionMode;
-	const modeLabel =
-		mode === "read-only"
-			? t("chat.readOnly")
-			: mode === "full-access"
-				? t("chat.fullAccess")
-				: t("chat.workspaceWrite");
-	const sandboxSubtitle = !sandbox
-		? t("chat.workspaceWriteDescription")
-		: !sandbox.supported
-			? t("chat.sandboxUnavailableFallback")
-			: sandbox.reason
-				? t("chat.sandboxFailed", { reason: sandbox.reason })
-				: sandbox.enforcement === "partial" && !sandbox.networkIsolation
-					? t("chat.sandboxPartial")
-					: t("chat.workspaceWriteDescription");
+	const modeLabel = modes[mode].label;
 	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger asChild>
-				<Button
-					variant="ghost"
-					size="sm"
-					className={toolbarButton}
-					title={`${t("chat.permissionMode")}: ${modeLabel}`}
-					aria-label={modeLabel}
-				>
-					{mode === "read-only" ? (
-						<Shield />
-					) : mode === "full-access" ? (
-						<ShieldAlert className="text-amber-600 dark:text-amber-400" />
-					) : (
-						<ShieldCheck />
+		<>
+			<DropdownMenu>
+				<DropdownMenuTrigger asChild>
+					<Button
+						variant="ghost"
+						size="sm"
+						className={cn(
+							toolbarButton,
+							mode === "full-access" && "bg-amber-500/10 text-amber-800 ring-1 ring-amber-500/30 dark:text-amber-300",
+						)}
+						title={`${modeLabel} · ${modes[mode].status}\n${modes[mode].detail}`}
+						aria-label={modeLabel}
+					>
+						{mode === "read-only" ? (
+							<Shield />
+						) : mode === "full-access" ? (
+							<ShieldAlert className="text-amber-600 dark:text-amber-400" />
+						) : (
+							<ShieldCheck className={cn(sandbox && !sandbox.supported && "text-amber-600 dark:text-amber-400")} />
+						)}
+						<span className="@max-[28rem]/toolbar:hidden">{modeLabel}</span>
+						<span className="hidden @min-[18rem]/toolbar:@max-[28rem]/toolbar:inline">
+							{mode === "workspace-write"
+								? t("chat.writeShort")
+								: mode === "full-access"
+									? t("chat.fullShort")
+									: modeLabel}
+						</span>
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="end" className="w-80 max-w-[calc(100vw-1.5rem)]">
+					<DropdownMenuLabel className="text-xs text-muted-foreground">{t("access.current")}</DropdownMenuLabel>
+					{session.planMode?.active && (
+						<p className="px-2 py-1 text-xs text-muted-foreground">{t("access.planning")}</p>
 					)}
-					<span className="@max-[28rem]/toolbar:hidden">{modeLabel}</span>
-					<span className="hidden @min-[18rem]/toolbar:@max-[28rem]/toolbar:inline">
-						{mode === "workspace-write"
-							? t("chat.writeShort")
-							: mode === "full-access"
-								? t("chat.fullShort")
-								: modeLabel}
-					</span>
-				</Button>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-72">
-				<DropdownMenuLabel>{t("chat.permissionMode")}</DropdownMenuLabel>
-				<DropdownMenuSeparator />
-				<DropdownMenuRadioGroup
-					value={mode}
-					onValueChange={(v) => void setPermissionMode(v as SessionState["permissionMode"])}
-				>
-					<DropdownMenuRadioItem value="read-only">
-						<div>
-							<div>{t("chat.readOnly")}</div>
-							<div className="text-xs text-muted-foreground">{t("chat.readOnlyDescription")}</div>
-						</div>
-					</DropdownMenuRadioItem>
-					<DropdownMenuRadioItem value="workspace-write">
-						<div>
-							<div>{t("chat.workspaceWrite")}</div>
-							<div
-								className={cn(
-									"text-xs text-muted-foreground",
-									sandbox?.supported && sandbox.reason && "text-destructive",
-								)}
-							>
-								{sandboxSubtitle}
-							</div>
-						</div>
-					</DropdownMenuRadioItem>
-					<DropdownMenuRadioItem value="full-access">
-						<div>
-							<div className="text-amber-600 dark:text-amber-400">{t("chat.fullAccess")}</div>
-							<div className="text-xs text-muted-foreground">{t("chat.fullAccessDescription")}</div>
-						</div>
-					</DropdownMenuRadioItem>
-				</DropdownMenuRadioGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
+					<DropdownMenuRadioGroup
+						value={mode}
+						onValueChange={(next) => {
+							if (next === mode) return;
+							if (next === "full-access") setConfirmFor(session.sessionId);
+							else void setPermissionMode(next as PermissionMode);
+						}}
+					>
+						{(Object.keys(modes) as PermissionMode[]).map((value) => {
+							const item = modes[value];
+							return (
+								<DropdownMenuRadioItem value={value} key={value} className="items-start py-2">
+									<div className="flex-1 space-y-1">
+										<div className="flex items-center justify-between gap-2">
+											<span
+												className={cn("font-medium", value === "full-access" && "text-amber-700 dark:text-amber-400")}
+											>
+												{item.label}
+											</span>
+											<span className="text-[11px] text-muted-foreground">{item.status}</span>
+										</div>
+										<p className="text-xs leading-5 text-muted-foreground">{item.detail}</p>
+									</div>
+								</DropdownMenuRadioItem>
+							);
+						})}
+					</DropdownMenuRadioGroup>
+					{scoped && (
+						<>
+							<DropdownMenuSeparator />
+							<DropdownMenuItem onSelect={() => useSettings.getState().show("permissions", session.cwd, "global")}>
+								<Settings2 />
+								{t("access.manage")}
+							</DropdownMenuItem>
+						</>
+					)}
+				</DropdownMenuContent>
+			</DropdownMenu>
+			<FullAccessDialog
+				open={confirmFor === session.sessionId}
+				close={() => setConfirmFor(undefined)}
+				confirm={() => void setPermissionMode("full-access")}
+			/>
+		</>
 	);
 }

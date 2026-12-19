@@ -20,8 +20,7 @@ export interface ExecPolicy {
 	writeDeny: string[];
 	/** Never readable, whatever else is granted: the gateway's own data and the user's keys. */
 	readDeny: string[];
-	/** Not restricted yet. */
-	network: "open";
+	network: "open" | "deny";
 }
 
 /** Keys and tokens other programs keep under the home directory. */
@@ -81,9 +80,7 @@ export function policyFor(session: { mode: PermissionMode; cwd: string; home: st
 					cwd,
 					// A worktree keeps its history in the repository it was made from; a commit writes there.
 					...(git && !within(git, cwd) ? [git] : []),
-					tmpdir(),
-					"/tmp",
-					"/private/tmp",
+					...(process.platform === "win32" ? [] : [tmpdir(), "/tmp", "/private/tmp"]),
 					...CACHES.map((path) => join(userHome, path)),
 				]);
 	return {
@@ -97,7 +94,7 @@ export function policyFor(session: { mode: PermissionMode; cwd: string; home: st
 		readDeny: unique([session.home, ...SECRETS.map((path) => join(userHome, path))]).filter(
 			(deny) => !within(cwd, deny),
 		),
-		network: "open",
+		network: session.mode === "read-only" ? "deny" : "open",
 	};
 }
 

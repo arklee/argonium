@@ -15,6 +15,7 @@ import type { ExecPolicy } from "./policy.ts";
 import { processIdentity, recoverGroup, signalGroup } from "./process-group.ts";
 import { loadTerminalSpawn, type TerminalSpawn } from "./pty.ts";
 import type { Sandbox } from "./sandbox.ts";
+import { commandEnvironment, windowsCommand, windowsShell } from "./windows.ts";
 
 /** Kept in memory per job; the whole output is in the job's log file. */
 const RING_BYTES = 256 * 1024;
@@ -56,6 +57,7 @@ export interface JobInfo {
 	/** Bytes of output so far. */
 	bytes: number;
 	/** The operating system holds it to the policy it was started under. */
+	permissionMode?: ExecPolicy["mode"];
 	sandboxed: boolean;
 	/** The tool call that started it, for clients to show it there. */
 	callId?: string;
@@ -167,6 +169,7 @@ export class JobManager {
 			background: false,
 			logPath: join(this.dir, `${id}.log`),
 			bytes: 0,
+			permissionMode: options.policy.mode,
 			sandboxed: false,
 			...(options.callId ? { callId: options.callId } : {}),
 			ring: Buffer.alloc(0),
@@ -178,8 +181,21 @@ export class JobManager {
 		this.jobs.set(id, job);
 		try {
 			// The policy is fixed here: a mode changed later does not reach a process that is already running.
-			const shell = [options.shellPath || "/bin/bash", "-c", options.command];
-			const confined = this.sandbox?.confine(shell, options.policy) ?? { argv: shell, sandboxed: false };
+			const shell =
+				process.platform === "win32"
+					? windowsCommand(windowsShell(options.shellPath), options.command)
+					: [options.shellPath || "/bin/bash", "-c", options.command];
+			const readOnly = options.policy.mode === "read-only";
+			const clean = readOnly || (process.platform === "win32" && options.policy.mode !== "full-access");
+			const baseEnv = {
+				...(clean ? commandEnvironment() : process.env),
+				...(options.tty ? { TERM: "xterm-256color" } : NON_INTERACTIVE_ENV),
+				...options.env,
+			};
+			const confined = this.sandbox?.confine(shell, options.policy, baseEnv) ?? { argv: shell, sandboxed: false };
+			if (readOnly && (!confined.sandboxed || !this.sandbox?.support.readOnlyShell))
+				throw new Error("Read-only commands require an OS sandbox with network isolation.");
+			const env = confined.env ?? baseEnv;
 			job.sandboxed = confined.sandboxed;
 			const [program, ...args] = confined.argv;
 			// Its own process group, so the whole tree can be stopped at once.
@@ -195,7 +211,7 @@ export class JobManager {
 				if (!startPty) throw new Error("PTY unavailable. Retry without tty for a non-interactive command.");
 				const pty = startPty(program!, args, {
 					cwd: options.cwd,
-					env: { ...process.env, ...options.env, TERM: "xterm-256color" },
+					env,
 					cols: 100,
 					rows: 30,
 					name: "xterm-256color",
@@ -214,7 +230,8 @@ export class JobManager {
 			} else {
 				const child = spawn(program!, args, {
 					cwd: options.cwd,
-					env: { ...process.env, ...NON_INTERACTIVE_ENV, ...options.env },
+					env,
+					windowsHide: true,
 					stdio: ["ignore", "pipe", "pipe"],
 					detached: process.platform !== "win32",
 				});
@@ -490,6 +507,7 @@ const infoOf = (job: Job): JobInfo => ({
 	background: job.background,
 	logPath: job.logPath,
 	bytes: job.bytes,
+	permissionMode: job.permissionMode,
 	sandboxed: job.sandboxed,
 	...(job.callId ? { callId: job.callId } : {}),
 });

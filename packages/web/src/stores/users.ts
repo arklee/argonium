@@ -29,8 +29,14 @@ export const useMe = () => useUsers((s) => s.users.find((user) => user.current))
 /** A gateway without people, or one that has not answered yet, treats everyone as an administrator. */
 export const useIsAdmin = () => useUsers((s) => !s.loaded || s.users.find((user) => user.current)?.admin === true);
 
+export function useIsCreator() {
+	const me = useMe();
+	return me?.role ? me.role === "owner" : !!me?.admin;
+}
+
 export function canWorkIn(me: UserInfo | undefined, loaded: boolean, folder: string): boolean {
 	if (!loaded || !me || me.admin) return true;
+	if (me.role === "member") return false;
 	const separator = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
 	return me.projects.some(
 		(project) => folder === project || folder.startsWith(project.endsWith(separator) ? project : project + separator),

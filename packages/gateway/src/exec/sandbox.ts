@@ -1,17 +1,14 @@
 /**
- * Holding a command to its policy, by the operating system: Seatbelt on macOS, Bubblewrap on Linux. Applied where a
- * process is launched and nowhere else, so everything it starts inherits it and it holds for the process's life.
- *
- * Where there is no working backend nothing is enforced, and says so: the approval gate then asks as it did before
- * (permissions.ts). A backend that is there but fails to start a command fails that command; nothing is ever rerun
- * outside the sandbox without the user being asked.
+ * Enforce command policy at launch via Seatbelt, Bubblewrap or Microsoft Execution Containers.
+ * Read-only requires network isolation. Workspace mode can fall back to tool approvals when no backend is
+ * available. Once selected, a failed backend never retries the command on the host.
  */
-
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import type { SandboxSupport } from "@argonium/shared";
 import type { ExecPolicy } from "./policy.ts";
 import { within } from "./policy.ts";
+import { windowsSandbox } from "./windows.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -20,7 +17,11 @@ export interface Sandbox {
 	/** Whether commands are held to their policy at all. */
 	enforces: boolean;
 	/** The command as it should be started under `policy`; itself when the policy asks for nothing. */
-	confine(argv: readonly string[], policy: ExecPolicy): { argv: string[]; sandboxed: boolean };
+	confine(
+		argv: readonly string[],
+		policy: ExecPolicy,
+		env?: NodeJS.ProcessEnv,
+	): { argv: string[]; sandboxed: boolean; env?: NodeJS.ProcessEnv };
 }
 
 const NONE = (reason: string): Sandbox => ({
@@ -38,6 +39,9 @@ export function seatbeltProfile(policy: ExecPolicy): string {
 		"(version 1)",
 		"(allow default)",
 		"(deny file-write*)",
+		...(policy.network === "deny"
+			? ["(deny network*)", "(deny signal (target others))(allow signal (target same-sandbox))"]
+			: []),
 		...["/dev/null", "/dev/tty", "/dev/dtracehelper"].map((path) => `(allow file-write* (literal ${quoted(path)}))`),
 		...policy.writableRoots.map((root) => `(allow file-write* (subpath ${quoted(root)}))`),
 		...policy.writeDeny.map((path) => `(deny file-write* (subpath ${quoted(path)}))`),
@@ -56,6 +60,7 @@ const kindOf = (path: string) => {
 
 export function bwrapArgs(policy: ExecPolicy): string[] {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"];
+	if (policy.network === "deny") args.push("--unshare-net", "--unshare-pid");
 	for (const root of policy.writableRoots) if (kindOf(root) === "dir") args.push("--bind", root, root);
 	for (const path of policy.writeDeny) {
 		// Only what exists can be mounted over; a missing folder below a writable root is made read-only once it is there
@@ -79,13 +84,31 @@ function probe(program: string, args: string[]): string | undefined {
 
 export function openSandbox(setting: "auto" | "off" = "auto", platform: string = process.platform): Sandbox {
 	if (setting === "off") return NONE("The sandbox is turned off (ARGONIUM_SANDBOX=off).");
+	if (platform === "win32") {
+		try {
+			return windowsSandbox();
+		} catch (error) {
+			return NONE(error instanceof Error ? error.message : String(error));
+		}
+	}
 	if (platform === "darwin") {
 		if (!existsSync(SANDBOX_EXEC)) return NONE(`${SANDBOX_EXEC} is missing.`);
 		// Fails when the gateway itself runs inside a sandbox: one cannot be started from within another.
 		const failure = probe(SANDBOX_EXEC, ["-p", "(version 1)(allow default)", "--", "/usr/bin/true"]);
 		if (failure) return NONE(`macOS Seatbelt cannot be used here: ${failure}`);
 		return {
-			support: { supported: true, mechanism: "seatbelt", enforcement: "full", networkIsolation: false },
+			support: {
+				supported: true,
+				mechanism: "seatbelt",
+				readOnlyShell: !probe(SANDBOX_EXEC, [
+					"-p",
+					"(version 1)(allow default)(deny network*)(deny signal (target others))(allow signal (target same-sandbox))",
+					"--",
+					"/usr/bin/true",
+				]),
+				enforcement: "full",
+				networkIsolation: false,
+			},
 			enforces: true,
 			confine: (argv, policy) =>
 				policy.mode === "full-access"
@@ -98,7 +121,23 @@ export function openSandbox(setting: "auto" | "off" = "auto", platform: string =
 		if (failure) return NONE(`Bubblewrap (bwrap) cannot be used here: ${failure}. Install it to sandbox commands.`);
 		return {
 			// A protected folder that does not exist yet cannot be covered, hence "partial".
-			support: { supported: true, mechanism: "bwrap", enforcement: "partial", networkIsolation: false },
+			support: {
+				supported: true,
+				mechanism: "bwrap",
+				readOnlyShell: !probe("bwrap", [
+					"--ro-bind",
+					"/",
+					"/",
+					"--unshare-net",
+					"--unshare-pid",
+					"--proc",
+					"/proc",
+					"--",
+					"/bin/true",
+				]),
+				enforcement: "partial",
+				networkIsolation: false,
+			},
 			enforces: true,
 			confine: (argv, policy) =>
 				policy.mode === "full-access"
@@ -110,7 +149,7 @@ export function openSandbox(setting: "auto" | "off" = "auto", platform: string =
 }
 
 /** What a sandbox's own refusals look like in a command's output. Ordinary permission errors look the same. */
-const DENIALS = /operation not permitted|read-only file system|permission denied/i;
+const DENIALS = /operation not permitted|read-only file system|permission denied|access is denied/i;
 /** The sandbox itself could not start the command. */
 const RUNNER_FAILURES = /^(sandbox-exec: |bwrap: )/m;
 

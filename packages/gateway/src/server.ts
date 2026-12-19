@@ -24,6 +24,7 @@ import {
 	type SessionEventEnvelope,
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
+import { accessVersion, isAdmin, roleOf } from "./access.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { AttemptLimiter, type DeviceStore, OWNER_ID } from "./devices.ts";
 
@@ -99,6 +100,7 @@ export function createGatewayServer(options: {
 	const { config, devices } = options;
 	const instanceId = randomUUID();
 	const clients = new Map<Transport, ClientConnection>();
+	const versions = new WeakMap<ClientConnection, string>();
 	const limiter = new AttemptLimiter();
 
 	const json = (response: ServerResponse, status: number, body: unknown) => {
@@ -226,6 +228,9 @@ export function createGatewayServer(options: {
 					transport.close(4426, "protocol mismatch");
 					return;
 				}
+				const user = devices.users.get(device ? devices.userOf(device) : OWNER_ID);
+				if (!user) return refuse("Unknown user");
+				const role = roleOf(user);
 				if (device) devices.touch(device.id);
 				client = {
 					id: randomUUID(),
@@ -234,21 +239,37 @@ export function createGatewayServer(options: {
 					...(device ? { deviceId: device.id } : {}),
 					userId: device ? devices.userOf(device) : OWNER_ID,
 					via: transport.via,
-					send: (pushed) => sendFrame(transport, pushed),
+					send: (pushed) => {
+						if (clients.has(transport)) sendFrame(transport, pushed);
+					},
 					onClose: (listener) => void closeListeners.push(listener),
 				};
 				clients.set(transport, client);
+				versions.set(client, accessVersion(user)!);
 				sendFrame(transport, {
 					kind: "welcome",
 					protocolVersion: PROTOCOL_VERSION,
 					minProtocolVersion: MIN_PROTOCOL_VERSION,
-					environment: options.environment,
+					environment:
+						role === "member"
+							? { ...options.environment, hostname: "", homeDir: "", sandbox: { supported: false } }
+							: options.environment,
 					instanceId,
-					capabilities: options.capabilities.filter((c) => c !== "aiServices" || client!.userId === OWNER_ID),
+					capabilities:
+						role === "member"
+							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member"]
+							: [
+									...options.capabilities.filter(
+										(c) => role === "owner" || !["aiServices", "onboarding", "subagents.customize"].includes(c),
+									),
+									"collaboration.roles",
+									...(role === "owner" ? ["collaboration.owner"] : []),
+								],
 					user: { id: client.userId },
 				});
 				return;
 			}
+			if (!clients.has(transport)) return;
 			if (frame.kind === "ping") {
 				sendFrame(transport, { kind: "pong", nonce: frame.nonce });
 				return;
@@ -256,8 +277,11 @@ export function createGatewayServer(options: {
 			if (frame.kind !== "request") return;
 			const { id, method, params } = frame;
 			options.handle(method, params ?? {}, client).then(
-				(result) => sendFrame(transport, { kind: "response", id, ok: true, result }),
+				(result) => {
+					if (clients.has(transport)) sendFrame(transport, { kind: "response", id, ok: true, result });
+				},
 				(error: unknown) => {
+					if (!clients.has(transport)) return;
 					const known = error instanceof RequestError;
 					if (!known) log(`request ${method} failed:`, error);
 					sendFrame(transport, {
@@ -266,7 +290,12 @@ export function createGatewayServer(options: {
 						ok: false,
 						error: {
 							code: known ? error.code : "internal",
-							message: error instanceof Error ? error.message : String(error),
+							message:
+								!known && !isAdmin(devices.users.get(client!.userId))
+									? "Request failed"
+									: error instanceof Error
+										? error.message
+										: String(error),
 						},
 					});
 				},
@@ -281,13 +310,21 @@ export function createGatewayServer(options: {
 	}
 
 	devices.users.onChanged(() => {
-		for (const transport of clients.keys())
-			sendFrame(transport, { kind: "global_event", event: { type: "users_changed" } });
+		for (const [transport, client] of clients) {
+			const user = devices.users.get(client.userId);
+			if (versions.get(client) !== accessVersion(user)) {
+				// Invalidate attachments, terminal sends and outstanding responses before reconnect.
+				clients.delete(transport);
+				client.attached.clear();
+				transport.close(4001, "access changed");
+			} else sendFrame(transport, { kind: "global_event", event: { type: "users_changed" } });
+		}
 	});
 
 	devices.onRevoked((deviceId) => {
 		for (const [transport, client] of clients) {
 			if (client.deviceId !== deviceId) continue;
+			clients.delete(transport);
 			sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message: "This device was revoked." } });
 			transport.close(4401, "revoked");
 		}
@@ -299,11 +336,16 @@ export function createGatewayServer(options: {
 		connections: () => [...clients.values()],
 		broadcastSessionEvent(envelope) {
 			for (const [transport, client] of clients) {
-				if (client.attached.has(envelope.sessionId)) sendFrame(transport, { kind: "session_event", envelope });
+				if (client.attached.has(envelope.sessionId) && isAdmin(devices.users.get(client.userId)))
+					sendFrame(transport, { kind: "session_event", envelope });
 			}
 		},
 		broadcastGlobalEvent(event) {
-			for (const transport of clients.keys()) sendFrame(transport, { kind: "global_event", event });
+			for (const [transport, client] of clients) {
+				if (!isAdmin(devices.users.get(client.userId))) continue;
+				if (event.type === "auth_flow" && client.userId !== OWNER_ID) continue;
+				sendFrame(transport, { kind: "global_event", event });
+			}
 		},
 		listen: () => new Promise((resolve) => http.listen(config.port, config.host, resolve)),
 		async close() {

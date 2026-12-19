@@ -14,11 +14,12 @@ import type {
 	ProjectPrefs,
 } from "@argonium/shared";
 import { isKnownThinkingLevel } from "@argonium/shared";
-import { accessTo, isAdmin } from "./access.ts";
+import { accessTo, isAdmin, roleOf } from "./access.ts";
 import { agentInfo, agentsDirOf, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
+import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
-import { type DeviceStore, OWNER_ID } from "./devices.ts";
+import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { audioHandlers } from "./services/voice.ts";
@@ -32,6 +33,7 @@ export type Handlers = {
 export const CAPABILITIES: string[] = [
 	"aiServices",
 	"audio.transcribe",
+	"permissions.scopes",
 	"heartbeat",
 	"devices",
 	"users",
@@ -140,6 +142,19 @@ export function createHandler(options: {
 	};
 	const { prefs, save } = openPrefs(config);
 	const empty = {} as Record<string, never>;
+	const ruleContext = (id?: string) => {
+		const record = id === undefined ? undefined : engine.sessions()[id];
+		if (id !== undefined && !record?.cwd) throw new RequestError("bad_request", "Unknown session");
+		return record;
+	};
+	const permissionRules = (id?: string) => {
+		const record = ruleContext(id);
+		return {
+			session: record?.grants ?? [],
+			project: record ? engine.settings.projectRules(record.cwd) : [],
+			gateway: engine.settings.argon.permissions.rules,
+		};
+	};
 	const settingsOf = () => engine.settings;
 
 	const attach = (client: ClientConnection, sessionId: string) => void client.attached.add(sessionId);
@@ -149,7 +164,9 @@ export function createHandler(options: {
 		customize: engine.customAgents(),
 		agentsDir: agentsDirOf(config.home),
 	});
+	const sharing = collaboration(engine, registry, devices.users, options.connections);
 	const handlers: Handlers = {
+		...sharing.handlers,
 		...audioHandlers(engine.services),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {
@@ -245,7 +262,23 @@ export function createHandler(options: {
 			await registry.setThinkingLevel(sessionId, level, client.userId);
 			return empty;
 		},
+		"sessions.permissionRules": ({ sessionId }) => permissionRules(sessionId),
+		"sessions.revokePermission": async ({ sessionId, scope, rule }) => {
+			const record = ruleContext(sessionId);
+			if (!rule || typeof rule.tool !== "string" || (rule.command !== undefined && typeof rule.command !== "string"))
+				throw new RequestError("bad_request", "Invalid permission rule");
+			if (scope === "session" && sessionId && record) {
+				const session = await registry.open(sessionId);
+				await engine.changeSessionRule(sessionId, rule, false);
+				session.setRecord(engine.sessions()[sessionId]!);
+			} else if (scope === "project" && record) engine.settings.changeRule(rule, false, record.cwd);
+			else if (scope === "gateway") engine.settings.changeRule(rule, false);
+			else throw new RequestError("bad_request", "Invalid permission scope");
+			return permissionRules(sessionId);
+		},
 		"sessions.setPermissionMode": async ({ sessionId, mode }) => {
+			if (!["read-only", "workspace-write", "full-access"].includes(mode))
+				throw new RequestError("bad_request", "Invalid permission mode");
 			await registry.setPermissionMode(sessionId, mode);
 			return empty;
 		},
@@ -292,9 +325,16 @@ export function createHandler(options: {
 			return empty;
 		},
 		"sessions.setArchived": async ({ sessionPath, archived }) => {
-			await registry.update(sessionIdOfPath(sessionPath), (record) => {
+			const id = sessionIdOfPath(sessionPath);
+			let removed = false;
+			await registry.update(id, (record) => {
 				record.archived = archived;
+				if (archived && record.shared) {
+					delete record.shared;
+					removed = true;
+				}
 			});
+			if (removed) sharing.changed(id, true);
 			return empty;
 		},
 		"sessions.setPinned": async ({ sessionPath, pinned }) => {
@@ -305,7 +345,10 @@ export function createHandler(options: {
 			return empty;
 		},
 		"sessions.delete": async ({ sessionPath }) => {
-			await registry.remove(sessionIdOfPath(sessionPath));
+			const id = sessionIdOfPath(sessionPath);
+			const shared = engine.sessions()[id]?.shared;
+			await registry.remove(id);
+			if (shared) sharing.changed(id, true);
 			return empty;
 		},
 		// The client runs /compact, /name and /new itself; there are no other commands until extensions exist.
@@ -321,20 +364,32 @@ export function createHandler(options: {
 
 		// ---- devices ---------------------------------------------------------------------------------------------
 		"devices.list": (_params, client) => ({
-			devices: devices.list().map((device) => {
-				const live = options.connections().find((connection) => connection.deviceId === device.id);
-				return {
-					id: device.id,
-					name: device.name,
-					createdAt: device.createdAt,
-					...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt }),
-					userId: devices.userOf(device),
-					...(client.deviceId === device.id ? { current: true } : {}),
-					...(live ? { connected: live.via } : {}),
-				};
-			}),
+			devices: devices
+				.list()
+				.filter((d) => client.userId === OWNER_ID || devices.userOf(d) === client.userId)
+				.map((device) => {
+					const live = options.connections().find((connection) => connection.deviceId === device.id);
+					return {
+						id: device.id,
+						name: device.name,
+						createdAt: device.createdAt,
+						...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt }),
+						userId: devices.userOf(device),
+						...(client.deviceId === device.id ? { current: true } : {}),
+						...(live ? { connected: live.via } : {}),
+					};
+				}),
 		}),
 		"devices.createPairing": ({ name, userId, newUser }, client) => {
+			if (
+				newUser !== undefined &&
+				(!newUser ||
+					typeof newUser.name !== "string" ||
+					!newUser.name.trim() ||
+					!validAccess(newUser) ||
+					userId !== undefined)
+			)
+				throw new RequestError("bad_request", "Invalid invitation.");
 			if (userId !== undefined && !devices.users.get(userId))
 				throw new RequestError("not_found", `No such user: ${userId}`);
 			return {
@@ -347,18 +402,23 @@ export function createHandler(options: {
 			const all = devices.list();
 			const live = new Set(options.connections().map((connection) => connection.userId));
 			return {
-				users: devices.users.list().map((user) => ({
-					id: user.id,
-					name: user.name,
-					createdAt: user.createdAt,
-					deviceCount: all.filter((device) => devices.userOf(device) === user.id).length,
-					...(live.has(user.id) ? { online: true } : {}),
-					...(client.userId === user.id ? { current: true } : {}),
-					...(user.id === OWNER_ID ? { owner: true } : {}),
-					...(user.admin ? { admin: true } : {}),
-					...(user.unnamed ? { needsSetup: true } : {}),
-					projects: user.projects ?? [],
-				})),
+				users: devices.users
+					.list()
+					.filter((u) => u.id === client.userId || isAdmin(devices.users.get(client.userId)))
+					.map((user) => ({
+						role: roleOf(user),
+						id: user.id,
+						name: user.name,
+						createdAt: user.createdAt,
+						deviceCount: all.filter((device) => devices.userOf(device) === user.id).length,
+						...(live.has(user.id) ? { online: true } : {}),
+						...(client.userId === user.id ? { current: true } : {}),
+						...(user.id === OWNER_ID ? { owner: true } : {}),
+						...(user.admin ? { admin: true } : {}),
+						...(user.unnamed ? { needsSetup: true } : {}),
+						projects: client.userId === OWNER_ID ? (user.projects ?? []) : [],
+						...(client.userId === OWNER_ID ? { askProjects: user.askProjects ?? [] } : {}),
+					})),
 			};
 		},
 		"users.rename": ({ userId, name }) => {
@@ -366,8 +426,10 @@ export function createHandler(options: {
 			if (!devices.users.rename(userId, name)) throw new RequestError("not_found", `No such user: ${userId}`);
 			return empty;
 		},
-		"users.update": ({ userId, admin, projects }) => {
-			if (!devices.users.update(userId, { admin, projects }))
+		"users.update": ({ userId, admin, projects, askProjects }) => {
+			if (userId === OWNER_ID || !validAccess({ admin, projects, askProjects }))
+				throw new RequestError("bad_request", "Invalid role or project access.");
+			if (!devices.users.update(userId, { admin, projects, askProjects }))
 				throw new RequestError("not_found", `No such user: ${userId}`);
 			return empty;
 		},
@@ -436,7 +498,12 @@ export function createHandler(options: {
 			resources: [],
 			argon: settingsOf().argon,
 		}),
-		"settings.update": async ({ pi, argon }) => {
+		"settings.update": async ({ pi, argon, defaultPermissionMode }) => {
+			if (defaultPermissionMode !== undefined) {
+				if (!["read-only", "workspace-write", "full-access"].includes(defaultPermissionMode))
+					throw new RequestError("bad_request", "Invalid permission mode");
+				argon = { ...argon, permissions: { ...engine.settings.argon.permissions, defaultMode: defaultPermissionMode } };
+			}
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
 			engine.recheckExternalApprovals();
 			// A new default permission mode shows in every session that follows it.
@@ -447,7 +514,7 @@ export function createHandler(options: {
 		"providers.list": async (_, client) => {
 			const providers = await engine.models.providers();
 			// Custom headers may contain credentials. Only administrators can edit connections.
-			if (!isAdmin(devices.users.get(client.userId))) for (const provider of providers) delete provider.config;
+			if (client.userId !== OWNER_ID) for (const provider of providers) delete provider.config;
 			return { providers };
 		},
 		"providers.types": () => ({ types: engine.models.types() }),
@@ -549,17 +616,10 @@ export function createHandler(options: {
 		...options.workspace,
 	};
 
-	const terminals = () => {
-		const list = options.workspace["terminal.list"] as ((params: object, client?: unknown) => unknown) | undefined;
-		return (list?.({}) as { terminals?: { terminalId: string; cwd: string }[] } | undefined)?.terminals ?? [];
-	};
-
 	return async (method, params, client) => {
 		const handler = handlers[method] as ((params: unknown, client: ClientConnection) => unknown) | undefined;
 		if (!handler) throw new RequestError("not_found", `Not supported by this gateway: ${method}`);
 		const access = accessTo(devices.users.get(client.userId), method, (params ?? {}) as Record<string, unknown>, {
-			sessionFolder: (sessionId) => engine.sessions()[sessionId]?.cwd,
-			terminalFolder: (terminalId) => terminals().find((terminal) => terminal.terminalId === terminalId)?.cwd,
 			deviceUser: (deviceId) => {
 				const device = devices.get(deviceId);
 				return device && devices.userOf(device);
@@ -568,9 +628,9 @@ export function createHandler(options: {
 		if (!access.allow)
 			throw new RequestError(
 				"forbidden",
-				access.reason === "admin"
-					? "Only an administrator can do this."
-					: "You can look at this project, but not change it. Ask an administrator for access.",
+				access.reason === "owner"
+					? "Only the gateway creator can do this."
+					: "Members can only access shared conversations.",
 			);
 		try {
 			return await handler(params, client);
