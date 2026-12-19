@@ -36,6 +36,7 @@ import {
 	USER_ENTRY,
 } from "./project.ts";
 import { RequestError } from "./server.ts";
+import { generateSessionTitle } from "./session-title.ts";
 import { perParent, subagentSessionId } from "./subagents.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
 
@@ -59,7 +60,7 @@ export class LoadedSession {
 		private readonly engine: Engine,
 		private readonly emit: (envelope: SessionEventEnvelope) => void,
 		private readonly statsChanged: (session: LoadedSession) => void,
-		private readonly settled: (session: LoadedSession) => void,
+		private readonly firstPrompt: (session: LoadedSession, text: string) => void,
 	) {}
 
 	static async load(
@@ -69,9 +70,9 @@ export class LoadedSession {
 		engine: Engine,
 		emit: (envelope: SessionEventEnvelope) => void,
 		statsChanged: (session: LoadedSession) => void,
-		settled: (session: LoadedSession) => void,
+		firstPrompt: (session: LoadedSession, text: string) => void,
 	) {
-		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, settled);
+		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, firstPrompt);
 		session.stop = await engine.watch(conversation, (view) => session.onView(conversation, view));
 		return session;
 	}
@@ -206,8 +207,8 @@ export class LoadedSession {
 			this.checkStats();
 			return;
 		}
-		const wasRunning = this.running;
-		const { events, exact } = eventsBetween(this.state, target, lastRunAborted(this.view));
+		const previous = this.state;
+		const { events, exact } = eventsBetween(previous, target, lastRunAborted(this.view));
 		if (!exact && process.env.ARGONIUM_LOG_RESETS) log(`session ${this.id}: change sent as a reset`);
 		for (const event of events) {
 			this.state = applySessionEvent(this.state, event);
@@ -217,7 +218,11 @@ export class LoadedSession {
 			this.emit(envelope);
 		}
 		this.checkStats();
-		if (wasRunning && !this.running && this.state.lastRunOutcome === "completed") this.settled(this);
+		// Only the transition to a first committed prompt, not a snapshot, resend or streaming update.
+		if (!this.record.messageCount && !previous.items.some((item) => item.kind === "user")) {
+			const first = this.state.items.find((item) => item.kind === "user");
+			if (first?.text.trim()) this.firstPrompt(this, first.text);
+		}
 	}
 
 	/** The index's message count and first message follow the transcript, so a resent prompt never counts twice. */
@@ -360,7 +365,7 @@ export class SessionRegistry {
 							stored.firstMessage = first;
 						}).catch(() => undefined);
 					},
-					(loaded) => void this.nameAfterFirstAnswer(loaded).catch(() => undefined),
+					(loaded, text) => void this.nameFromFirstPrompt(loaded, text).catch(() => undefined),
 				);
 			})();
 			this.loaded.set(id, session);
@@ -630,15 +635,12 @@ export class SessionRegistry {
 		for (const loading of this.loaded.values()) (await loading.catch(() => undefined))?.refresh();
 	}
 
-	/**
-	 * Name a session after its first exchange, with the session's own model. A name the user chose is never replaced,
-	 * and a session is asked about once.
-	 */
-	private async nameAfterFirstAnswer(session: LoadedSession) {
+	private async nameFromFirstPrompt(session: LoadedSession, text: string) {
 		const record = this.engine.sessions()[session.id];
 		const model = session.state.model;
 		if (
 			!record ||
+			record.deleted ||
 			record.parent ||
 			record.name !== undefined ||
 			record.autoNamed ||
@@ -646,30 +648,18 @@ export class SessionRegistry {
 			model.provider === "faux"
 		)
 			return;
-		const question = session.userMessages().first;
-		if (!question) return;
-		// Marked first, so a failed or slow request is not repeated after every later run.
+		const name = await generateSessionTitle(this.engine.ask, { provider: model.provider, modelId: model.id }, text);
 		await this.update(session.id, (stored) => {
+			// A manual rename (including clearing the name) or a branch change wins over a late title.
+			if (
+				stored.deleted ||
+				stored.autoNamed ||
+				stored.name !== undefined ||
+				stored.conversationId !== record.conversationId
+			)
+				return;
 			stored.autoNamed = true;
-		});
-		const answer = session.state.items.find((item) => item.kind === "assistant");
-		const reply =
-			answer?.kind === "assistant"
-				? answer.blocks.map((block) => (block.type === "text" ? block.text : "")).join("")
-				: "";
-		const title = await this.engine.ask(
-			{ provider: model.provider, modelId: model.id },
-			"You name conversations. Answer with a title of at most six words for the conversation below, in the language the user wrote in. No quotes, no trailing punctuation, nothing else.",
-			`User:\n${question}\n\nAssistant:\n${reply.slice(0, 600)}`,
-		);
-		const name = title
-			?.split("\n")[0]
-			?.replace(/^["'“”「]+|["'“”」.。]+$/g, "")
-			.trim()
-			.slice(0, 80);
-		if (!name) return;
-		await this.update(session.id, (stored) => {
-			if (stored.name === undefined) stored.name = name;
+			if (name) stored.name = name;
 		});
 	}
 

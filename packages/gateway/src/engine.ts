@@ -137,7 +137,7 @@ export interface SessionRecord {
 	mcpChoices?: Record<string, ServerChoice>;
 	/** The user stopped a reply: background jobs that end are noted, without starting a reply (sessions.ts). */
 	jobsQuiet?: boolean;
-	/** The name was made up from the first exchange; the user has not chosen one. */
+	/** Automatic naming is finished or disabled by a manual rename. */
 	autoNamed?: boolean;
 	/** Conversations of this session's subagents; their tool calls answer to this session's permissions. */
 	children?: { conversationId: number | string; readOnly: boolean; tools?: string[]; cwd?: string }[];
@@ -205,12 +205,12 @@ export interface Engine {
 	rewindSession(id: string, at: string | undefined, view: DurableView, ordinal: number): Promise<SessionRecord>;
 	/** Show another of the session's branches (one of `branches`, or the conversation the first branch left). */
 	showBranch(id: string, conversationId: number | string): Promise<SessionRecord>;
-	/** One short model answer outside any conversation (session titles). Undefined when the model cannot be reached. */
+	/** One short model answer outside any conversation, without tools. */
 	ask(
 		model: ModelChoice,
 		systemPrompt: string,
 		text: string,
-		options?: { signal: AbortSignal; context: string },
+		options?: { signal: AbortSignal; context?: string; maxTokens?: number; maxRetries?: number },
 	): Promise<string | undefined>;
 	/** Configure the next run. Automatic changes never override an explicitly pinned draft. */
 	setModel(id: string, model: ModelChoice, level: string, mode: "temporary" | "normal" | "draft"): Promise<void>;
@@ -1587,17 +1587,20 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					{
 						systemPrompt,
 						messages: [
-							...(options ? [{ role: "user" as const, content: options.context, timestamp: Date.now() }] : []),
+							...(options?.context ? [{ role: "user" as const, content: options.context, timestamp: Date.now() }] : []),
 							{ role: "user", content: text, timestamp: Date.now() },
 						],
 					},
 					{
+						maxTokens: options?.maxTokens,
+						maxRetries: options?.maxRetries,
 						signal: options
 							? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
 							: AbortSignal.timeout(30_000),
 					},
 				);
 				if (reply.stopReason === "error" || reply.stopReason === "aborted") return undefined;
+				if (options?.maxTokens && reply.stopReason !== "stop") return undefined;
 				return (
 					reply.content
 						.map((block) => (block.type === "text" ? block.text : ""))

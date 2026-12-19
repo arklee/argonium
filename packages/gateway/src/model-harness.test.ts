@@ -62,6 +62,10 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		const provider = "test-local";
 		const fake = fauxProvider({ provider, models: [{ id: modelId }, { id: "other" }], tokensPerSecond: 10000 });
 		engine.models.models.setProvider(fake.provider);
+		// Reserve the scripted responses for the tool loop, not the parallel title request.
+		await registry.update(chat.id, (record) => {
+			record.name = "Tool loop";
+		});
 		await engine.setModel(chat.id, { modelId, provider }, "off", "temporary");
 		const article = join(cwd, "file.txt");
 		writeFileSync(article, "before\n");
