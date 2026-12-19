@@ -32,8 +32,8 @@ import { cn } from "@/lib/utils";
 
 function SchemeSwatch({ scheme }: { scheme: ColorScheme }) {
 	const [bg, sidebar, primary, fg] = scheme.preview;
-	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#ffffff17" : "#e5e5e5");
-	const card = scheme.tokens?.card ?? bg;
+	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#2a2a2d" : "#e5e5e7");
+	const card = scheme.tokens?.card ?? (scheme.polarity === "dark" ? "#202020" : "#ffffff");
 	const accent = scheme.tokens?.ring ?? primary;
 	return (
 		<div className="flex h-11 w-full overflow-hidden rounded-md border" style={{ borderColor: border }}>
@@ -43,7 +43,7 @@ function SchemeSwatch({ scheme }: { scheme: ColorScheme }) {
 				<span className="mt-auto h-1.5 w-1.5 rounded-full" style={{ backgroundColor: accent }} />
 			</div>
 			<div className="flex flex-1 flex-col justify-between p-1.5" style={{ backgroundColor: bg }}>
-				<div className="rounded px-1.5 py-1" style={{ backgroundColor: card }}>
+				<div className="rounded px-1.5 py-1" style={{ backgroundColor: card, boxShadow: `inset 0 0 0 1px ${border}` }}>
 					<div className="flex flex-col gap-1">
 						<span className="h-1 w-3/4 rounded-full opacity-80" style={{ backgroundColor: fg }} />
 						<span className="h-1 w-1/2 rounded-full opacity-35" style={{ backgroundColor: fg }} />

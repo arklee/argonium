@@ -8,9 +8,9 @@ import type { SchemePolarity, SchemeTokens } from "./color-schemes";
  * keeps a scheme's identity (its background hue, its accent hue) while tuning polarity
  * differently:
  *
- * - surfaces keep the background hue with chroma capped low, separated by lightness steps. The
- *   sidebar sits on the same side of the page as in the default schemes (lighter in dark mode,
- *   darker in light mode). Dark backgrounds are clamped to L = 0.14–0.26, so mid-gray palettes
+ * - surfaces keep the background hue with chroma capped low, separated by lightness steps. Dark
+ *   sidebars sit slightly darker than the main canvas, while light sidebars also step slightly
+ *   darker than the page. Dark backgrounds are clamped to L = 0.14–0.26, so mid-gray palettes
  *   (Nord, Dracula, One Dark…) get deeper but stay distinguishable;
  * - dark schemes use translucent borders and a primary that keeps visible accent chroma, so
  *   buttons, selections and links carry the scheme's accent color;
@@ -148,7 +148,7 @@ function enforceContrast(
 
 /** Lightness steps relative to the background. */
 const LADDER = {
-	dark: { card: 0.036, muted: 0.068, sidebar: 0.03, sidebarAccent: 0.09, border: 0.08, input: 0.105 },
+	dark: { card: 0.036, muted: 0.068, sidebar: -0.025, sidebarAccent: 0.05, border: 0.08, input: 0.105 },
 	light: { card: 0.022, muted: -0.03, sidebar: -0.03, sidebarAccent: -0.08, border: -0.062, input: -0.062 },
 } as const;
 
@@ -216,6 +216,14 @@ export function deriveSchemeTokens(seed: SchemeSeed): SchemeTokens {
 		4.5,
 	);
 
+	const fileLink = enforceContrast(
+		dark ? Math.max(accentSeed.l, 0.72) : Math.min(accentSeed.l, 0.48),
+		dark ? 1 : -1,
+		(l) => oklchToHex({ l, c: Math.min(accentSeed.c, dark ? 0.14 : 0.16), h: accentSeed.h }),
+		[background, card],
+		4.5,
+	);
+
 	return {
 		background,
 		foreground,
@@ -225,6 +233,7 @@ export function deriveSchemeTokens(seed: SchemeSeed): SchemeTokens {
 		popoverForeground: foreground,
 		primary,
 		primaryForeground,
+		fileLink,
 		secondary: muted,
 		secondaryForeground: foreground,
 		muted,

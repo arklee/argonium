@@ -294,6 +294,7 @@ function validateAndFillTokens(raw: Record<string, unknown>): SchemeTokens | und
 		popoverForeground: valid.get("popoverForeground") ?? cardFg,
 		primary,
 		primaryForeground: primaryFg,
+		fileLink: valid.get("fileLink") ?? valid.get("ring") ?? primary,
 		secondary,
 		secondaryForeground: secondaryFg,
 		muted,

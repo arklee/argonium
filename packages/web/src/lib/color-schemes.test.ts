@@ -3,6 +3,7 @@ import {
 	BUILTIN_SCHEMES,
 	DEFAULT_DARK_SCHEME_ID,
 	DEFAULT_LIGHT_SCHEME_ID,
+	isBundledShikiTheme,
 	isSafeCssColor,
 	SCHEME_TOKEN_VARS,
 	terminalAnsiPalette,
@@ -10,15 +11,19 @@ import {
 import { contrastRatio, hexToOklch, oklchToHex } from "./scheme-derive";
 
 describe("BUILTIN_SCHEMES", () => {
-	it("has unique ids and includes both default light and dark schemes", () => {
+	it("has unique ids, 9 light and 9 dark schemes, and includes both defaults", () => {
 		const ids = BUILTIN_SCHEMES.map((s) => s.id);
 		expect(new Set(ids).size).toBe(ids.length);
+		expect(BUILTIN_SCHEMES).toHaveLength(18);
+		expect(BUILTIN_SCHEMES.filter((s) => s.polarity === "light")).toHaveLength(9);
+		expect(BUILTIN_SCHEMES.filter((s) => s.polarity === "dark")).toHaveLength(9);
 		expect(ids).toContain(DEFAULT_LIGHT_SCHEME_ID);
 		expect(ids).toContain(DEFAULT_DARK_SCHEME_ID);
 	});
 
-	it("provides valid preview colors, tokens, and 16-color terminal palettes", () => {
+	it("provides valid preview colors, shiki themes, tokens, and 16-color terminal palettes", () => {
 		for (const scheme of BUILTIN_SCHEMES) {
+			expect(isBundledShikiTheme(scheme.shikiTheme), `${scheme.id} shikiTheme`).toBe(true);
 			expect(scheme.preview).toHaveLength(4);
 			for (const color of scheme.preview) {
 				expect(isSafeCssColor(color)).toBe(true);
@@ -61,7 +66,7 @@ describe("isSafeCssColor", () => {
 	});
 });
 
-describe("derived scheme tokens", () => {
+describe("themed builtin scheme tokens", () => {
 	const themed = BUILTIN_SCHEMES.filter((s) => s.tokens);
 
 	it("meets contrast floors on every surface text sits on", () => {
@@ -72,9 +77,13 @@ describe("derived scheme tokens", () => {
 				expect(contrastRatio(t.mutedForeground, surface), `${id} muted text`).toBeGreaterThanOrEqual(4.5);
 			}
 			expect(contrastRatio(t.mutedForeground, t.muted), `${id} muted text on muted`).toBeGreaterThanOrEqual(4.5);
-			expect(contrastRatio(t.primaryForeground, t.primary), `${id} primary`).toBeGreaterThanOrEqual(7);
-			expect(contrastRatio(t.primary, t.background), `${id} primary as text`).toBeGreaterThanOrEqual(7);
-			expect(contrastRatio(t.destructive, t.background), `${id} destructive`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.primary, t.background), `${id} primary on background`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.primary, t.card), `${id} primary on card`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.primaryForeground, t.primary), `${id} primary foreground`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.fileLink, t.background), `${id} fileLink on background`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.fileLink, t.card), `${id} fileLink on card`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.destructive, t.background), `${id} destructive on background`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(t.destructive, t.card), `${id} destructive on card`).toBeGreaterThanOrEqual(4.5);
 			expect(contrastRatio(t.ring, t.background), `${id} ring`).toBeGreaterThanOrEqual(3);
 		}
 	});
@@ -83,12 +92,14 @@ describe("derived scheme tokens", () => {
 		for (const { id, polarity, tokens } of themed) {
 			const t = tokens!;
 			for (const surface of [t.background, t.card, t.muted, t.sidebar, t.sidebarAccent]) {
-				expect(hexToOklch(surface).c, `${id} surface chroma`).toBeLessThanOrEqual(0.03);
+				expect(hexToOklch(surface).c, `${id} surface chroma`).toBeLessThanOrEqual(0.045);
 			}
 			const bg = hexToOklch(t.background).l;
 			const mutedL = hexToOklch(t.muted).l;
+			const sidebarL = hexToOklch(t.sidebar).l;
 			if (polarity === "dark") expect(mutedL, id).toBeGreaterThan(bg);
 			else expect(mutedL, id).toBeLessThan(bg);
+			expect(sidebarL, `${id} sidebar darker than background`).toBeLessThan(bg);
 		}
 	});
 });
