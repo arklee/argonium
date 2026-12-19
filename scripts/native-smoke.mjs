@@ -66,7 +66,7 @@ function check(owned, fragment) {
 	assert(result.rendered && result.crypto && result.connected && result.sidebar > 0);
 	assert(result.clicked);
 	if (!windows) {
-		assert(result.ownership && result.version);
+		assert(result.ownership);
 		assert(Math.abs(result.buttonY - 24) < 2);
 		if (fragment) assert.equal(result.material, "solid");
 	}

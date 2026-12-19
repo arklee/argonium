@@ -17,12 +17,11 @@ vi.mock("react-i18next", async (importOriginal) => ({
 }));
 
 const namespace = "demo.plugin";
-const declaration = { moduleHash: "v1", contributes: [] };
-const capabilities = ["ui.extensions", "ui.extensions.client"];
+const capabilities = ["ui.extensions"];
 const connection = { status: "connected", instanceId: "test", capabilities } as ConnectionState;
 const session = {
 	...createEmptySessionState({ sessionId: "target", cwd: "project" }),
-	extensionClients: { [namespace]: declaration, second: declaration },
+	loadedExtensions: [namespace, "second"],
 };
 const source = "npm:@demo/tools";
 const tool = {
@@ -59,7 +58,7 @@ function setup(id = namespace) {
 	const instance = new Activation(`ext:${id}`, "v1", 0);
 	activations.push(instance);
 	const bindings = new Bindings(instance, { connection } as AgentClient, id);
-	const renderers = createRenderers(bindings, { capabilities, client: { namespace: id, moduleHash: "v1" } });
+	const renderers = createRenderers(bindings, { capabilities, extension: id });
 	return { instance, renderers };
 }
 
@@ -132,7 +131,7 @@ it("only shares the matching nested call, including partial output, with a copy 
 	});
 });
 
-it("declines inferred history, uncertain sources, pi self-rendering, mismatched records and uncloneable arguments", () => {
+it("declines inferred history, uncertain sources, mismatched records and uncloneable arguments", () => {
 	const { instance, renderers } = setup();
 	for (const source of [
 		"builtin",
@@ -155,8 +154,6 @@ it("declines inferred history, uncertain sources, pi self-rendering, mismatched 
 		{ tool: { ...tool, source: "npm:other" } },
 		{ tool: { ...tool, toolCallId: "script/2" } },
 		{ tool: { ...tool, name: "other" } },
-		{ tool: { ...tool, extensionView: { call: ["ANSI"] } } },
-		{ tool: { ...tool, extensionView: { result: ["ANSI"] } } },
 		{ args: () => "not JSON" },
 	])
 		expect(render(toolCard({ ...view, ...override }))).toBe("native");
@@ -196,13 +193,13 @@ it("requires one available registration in the displayed session and ignores for
 		connection,
 		sessionStates: {
 			foreground: { ...session, sessionId: "foreground" },
-			target: { ...session, extensionClients: { [namespace]: { ...declaration, moduleHash: "v2" } } },
+			target: { ...session, loadedExtensions: [] },
 		},
 	});
 	expect(render(toolCard())).toBe("native");
 });
 
-it("limits messages to custom types owned by this namespace and defers to pi's own view", () => {
+it("limits messages to custom types owned by this namespace and defers to pre-rendered lines", () => {
 	const { instance, renderers } = setup();
 	const message = (item: NoticeItem) => render(<MessagePresentation item={item} fallback="native" />);
 	for (const customType of ["other:note", "Extension", "demo.plugin2:note"])

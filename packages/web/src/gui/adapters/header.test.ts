@@ -118,20 +118,18 @@ it("keeps a session exposure override separate from the project server default",
 	]);
 });
 
-it("routes toggles and diagnostics to the displayed session, defaults only to the selected settings project", async () => {
+it("routes toggles to the displayed session, defaults only to the selected settings project", async () => {
 	const { request, actions, global, bindings } = setup();
 	const update = vi.fn(async () => {});
 	useSettings.setState({ cwd: "settings-project", updateArgonProject: update });
 	const config = bindMcpConfig({ bindings, scope: global }, "settings-project", global.signal);
 	await actions.mcp("shared", "enable");
-	await actions.clear();
 	useApp.setState({ activeSessionId: undefined, sessionStates: {} });
 	await config.setEnabled("shared", false);
 	await config.load({ scope: "project", cwd: "settings-project" });
 	await config.setProjectDefaults({ shared: true });
 	expect(request.mock.calls).toEqual([
 		["sessions.mcpAction", { sessionId: "a", server: "shared", action: "enable" }],
-		["sessions.clearDiagnostics", { sessionId: "a" }],
 		["mcp.config.setEnabled", { name: "shared", enabled: false }],
 		["mcp.config.getText", { scope: "project", cwd: "settings-project" }],
 	]);
@@ -139,7 +137,7 @@ it("routes toggles and diagnostics to the displayed session, defaults only to th
 	expect(() => config.load({ scope: "project", cwd: "project" })).toThrow("forbidden");
 	useSettings.setState({ cwd: "project" });
 	expect(() => config.setEnabled("shared", true)).toThrow("stale");
-	expect(request).toHaveBeenCalledTimes(4);
+	expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("does not borrow authority across global, session or instance boundaries", async () => {
@@ -154,7 +152,6 @@ it("does not borrow authority across global, session or instance boundaries", as
 	expect(() => config.setEnabled("shared", true)).toThrow("stale");
 	expect(actions.available()).toBe(false);
 	await actions.mcp("shared", "disable");
-	await actions.clear();
 	expect(request).not.toHaveBeenCalled();
 });
 
@@ -165,13 +162,13 @@ it("refuses unavailable, removed, read-only, syncing and disconnected header act
 	useApp.setState({ sessionStates: { a: { ...session, loadedExtensions: [] } } });
 	await actions.mcp("shared", "enable");
 	useApp.setState({ sessionStates: { a: { ...session, readOnly: true } } });
-	await actions.clear();
+	await actions.mcp("shared", "enable");
 	useApp.setState({ sessionStates: { a: session }, syncingSessions: { a: true } });
 	await actions.mcp("shared", "enable");
 	useApp.setState({ syncingSessions: {} });
 	const { connection } = client;
 	Object.assign(client, { connection: { status: "disconnected" } });
-	await actions.clear();
+	await actions.mcp("shared", "enable");
 	expect(request).not.toHaveBeenCalled();
 	expect(error).toHaveBeenCalledTimes(5);
 	Object.assign(client, { connection });
@@ -225,11 +222,12 @@ it("reports a failed settings load for retry, then ignores a stale failure after
 	);
 	const first = refreshSettings();
 	useSettings.setState({ cwd: "b" });
-	request.mockResolvedValueOnce({ project: { cwd: "b" } });
+	const argonProject = { mcpServers: { shared: true } };
+	request.mockResolvedValueOnce({ argonProject });
 	await refreshSettings();
 	fail(new Error("stale"));
 	await first;
 	expect(useSettings.getState().settingsError).toBeUndefined();
-	expect(useSettings.getState().settings?.project?.cwd).toBe("b");
+	expect(useSettings.getState().settings?.argonProject).toEqual(argonProject);
 	expect(notify).not.toHaveBeenCalled();
 });

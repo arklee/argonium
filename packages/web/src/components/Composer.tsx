@@ -3,13 +3,11 @@ import { ArrowUp, Pencil, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { AnsiBlock } from "@/components/AnsiBlock";
 import { AttachmentStrip, useAttachments } from "@/components/Attachments";
 import { ComposerAddMenu } from "@/components/ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
 import { ContextMeter } from "@/components/ContextMeter";
 import { SessionContent } from "@/components/conversation/SessionContent";
-import { ExtensionWidgets } from "@/components/ExtensionWidgets";
 import { JobDock } from "@/components/JobsPanel";
 import { LiveVoiceButton } from "@/components/LiveVoiceButton";
 import { openMcpPanel } from "@/components/McpPanel";
@@ -132,31 +130,6 @@ export function Composer({ session }: { session: SessionState }) {
 			return { composerDrafts };
 		});
 	}, [session.sessionId, draft]);
-	// Extension writes (pi's setEditorText / pasteToEditor). A paste goes in verbatim at the caret, replacing the
-	// selection: no spacer, which would break CJK text.
-	const writes = useApp((s) => s.editorWrites[session.sessionId]);
-	useEffect(() => {
-		if (!writes?.length) return;
-		useApp.setState((s) => {
-			const editorWrites = { ...s.editorWrites };
-			delete editorWrites[session.sessionId];
-			return { editorWrites };
-		});
-		for (const write of writes) {
-			if (write.op === "set") {
-				const folded = collapseLargeBlocks(write.text, 1);
-				editorRef.current?.replaceContent(folded.text, folded.pastes);
-			} else {
-				editorRef.current?.insertText(write.text, { focus: false });
-			}
-		}
-	}, [session.sessionId, writes]);
-	// The backend keeps the latest draft for extensions' getEditorText.
-	const reportEditorText = useApp((s) => s.reportEditorText);
-	useEffect(() => {
-		const timer = setTimeout(() => reportEditorText(session.sessionId, expandedText), 150);
-		return () => clearTimeout(timer);
-	}, [session.sessionId, expandedText, reportEditorText]);
 	const target = useComposerTarget(session.cwd);
 	const addBackendPath = attachments.addBackendPath;
 	useEffect(() => {
@@ -365,7 +338,6 @@ export function Composer({ session }: { session: SessionState }) {
 						</Button>
 					</div>
 				)}
-				<ExtensionWidgets widgets={session.widgets} placement="aboveEditor" className="mb-2" />
 				{visibleStatusSlots.map((entry) => {
 					const Component = entry.component;
 					return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
@@ -557,16 +529,6 @@ export function Composer({ session }: { session: SessionState }) {
 						</div>
 					</div>
 				</div>
-				{session.statusEntries.length > 0 && (
-					<div className="mt-1.5 truncate px-3 text-xs text-muted-foreground">
-						{session.statusEntries.map((s) => s.text).join(" · ")}
-					</div>
-				)}
-				{session.extensionChrome?.footer?.length ? (
-					// pi's setFooter: an extension's own footer, drawn as it would be in the terminal.
-					<AnsiBlock lines={session.extensionChrome.footer} className="mt-1.5" />
-				) : null}
-				<ExtensionWidgets widgets={session.widgets} placement="belowEditor" className="mt-2" />
 			</div>
 		</div>
 	);

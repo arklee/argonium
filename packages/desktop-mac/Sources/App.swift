@@ -209,9 +209,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         syncMaterial()
         let full = view.addItem(withTitle: "切换全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         full.keyEquivalentModifierMask = [.command, .control]
-        if ProcessInfo.processInfo.environment["ARGONIUM_UPDATE_FEED"] != nil {
-            _ = item(view, "检查版本…", #selector(checkVersion))
-        }
         let server = group("网关")
         _ = item(server, "使用本机网关", #selector(useLocal))
         _ = item(server, "连接其他网关…", #selector(useRemote))
@@ -237,12 +234,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         Task {
             do { try await gateway.setSharing(enable) } catch { NSAlert(error: error).runModal() }
-        }
-    }
-
-    @objc private func checkVersion() {
-        Task {
-            do { try await VersionCheck.present() } catch { NSAlert(error: error).runModal() }
         }
     }
 

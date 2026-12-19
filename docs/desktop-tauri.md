@@ -88,5 +88,5 @@ bun run smoke:desktop:mac
 
 - Mac 本地包未做正式分发签名、公证。Windows NSIS、Linux deb 和 AppImage 配置需在相应平台验收，尤其应检查进程树、WebView 的 Origin、中文输入、粘贴与 GPU 渲染。
 - Windows 需实机确认边缘缩放、多显示器 DPI、菜单、最大化和还原。自绘最大化按钮尚未接入 Windows 11 悬停贴靠布局。
-- `ARGONIUM_UPDATE_FEED` 可指定更新提示源，只打开 HTTPS 下载页。通知关闭会注销回跳，已经显示的系统通知可能暂留。系统通知授权、点击回跳和局域网真机连接需要人工验收。
+- 通知关闭会注销回跳，已经显示的系统通知可能暂留。系统通知授权、点击回跳和局域网真机连接需要人工验收。
 - 当前离线包已在 macOS arm64、Ubuntu arm64 和 Windows 11 arm64 上解压验证。Linux x64 已生成，尚未实机验证。

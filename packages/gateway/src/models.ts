@@ -55,6 +55,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { log, nativeRoot } from "./config.ts";
 import { Magpie } from "./magpie/host.ts";
 import { asInstance } from "./provider-instance.ts";
+import { gatewayFetch, proxyProvider } from "./proxy.ts";
 
 export interface ModelChoice {
 	provider: string;
@@ -410,7 +411,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		for (const provider of models.getProviders()) if (!keep.has(provider.id)) models.deleteProvider(provider.id);
 		for (const [id, stored] of wanted) {
 			try {
-				models.setProvider(build(id, stored) as never);
+				models.setProvider(proxyProvider(build(id, stored)) as never);
 			} catch (error) {
 				models.deleteProvider(id);
 				log(`provider ${id} is not usable:`, error instanceof Error ? error.message : error);
@@ -754,7 +755,7 @@ async function listEndpointModels(
 		} else if (api === "google-generative-ai") {
 			if (apiKey) headers.set("x-goog-api-key", apiKey);
 		} else if (apiKey) headers.set("authorization", `Bearer ${apiKey}`);
-		const response = await fetch(`${baseUrl}/models`, {
+		const response = await gatewayFetch(`${baseUrl}/models`, {
 			redirect: "error",
 			headers,
 			signal: AbortSignal.timeout(10_000),

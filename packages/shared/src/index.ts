@@ -3,6 +3,7 @@ export type * from "./desktop-bridge.ts";
 export * from "./file-name.ts";
 export { liveReply, parseLiveEvent } from "./live-events.ts";
 export * from "./notification-validation.ts";
+export * from "./prompt.ts";
 export * from "./protocol.ts";
 export * from "./reducer.ts";
 export * from "./session-store.ts";

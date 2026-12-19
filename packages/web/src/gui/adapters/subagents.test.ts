@@ -20,8 +20,7 @@ import { createSubagentViews, externalItems, legacyControls, legacyItems, native
 import { registerNativeSubagents } from "./subagents";
 
 const namespace = "probe";
-const declaration = { moduleHash: "v1", contributes: [] };
-const external = { target: "session" as const, client: { namespace, moduleHash: "v1" } };
+const external = { target: "session" as const, extension: namespace };
 const owner = { id: "a", cwd: "repo", readOnly: false };
 const target = { kind: "session" as const, owner, display: owner };
 const record: SubagentRecord = {
@@ -42,14 +41,13 @@ const record: SubagentRecord = {
 const session = applySessionEvent(
 	{
 		...createEmptySessionState({ sessionId: owner.id, cwd: owner.cwd }),
-		loadedExtensions: ["builtin:subagent"],
-		extensionClients: { [namespace]: declaration },
+		loadedExtensions: ["builtin:subagent", namespace],
 	},
 	{ type: "subagent_changed", subagent: record },
 );
 
 function setup(isNative = true) {
-	const capabilities = ["subagents", "subagents.async", "subagents.mention", "ui.extensions.client", "ui.extensions"];
+	const capabilities = ["subagents", "subagents.async", "subagents.mention", "ui.extensions"];
 	const connection = { status: "connected", instanceId: "one", capabilities } as ConnectionState;
 	const request = vi.fn(
 		async (method: string, _params: unknown): Promise<unknown> =>
@@ -63,7 +61,7 @@ function setup(isNative = true) {
 	const instance = new Activation(isNative ? "builtin:subagents" : "ext:probe", "v1", 0);
 	const bindings = new Bindings(instance, client, isNative ? undefined : namespace);
 	const policy = isNative ? nativeSubagentOwner : external;
-	const binding = bindings.bind(target, policy, isNative ? undefined : declaration);
+	const binding = bindings.bind(target, policy);
 	const views = createSubagentViews(bindings, policy, "subagents");
 	useApp.setState({
 		connection,
@@ -96,7 +94,7 @@ it("registers one scoped source transactionally, yields to native tools and remo
 	instance.commit();
 	expect(tabs()).toEqual(["subagents"]);
 	expect(tabs(alternate)).toEqual(["subagents:probe"]);
-	expect(tabs({ ...alternate, extensionClients: { probe: { ...declaration, moduleHash: "v2" } } })).toEqual([]);
+	expect(tabs({ ...alternate, loadedExtensions: [] })).toEqual([]);
 	expect(() => gui.subagents!.register(() => [])).toThrow("stale");
 	const unbind = useSidePanel.getState().bindHost({ activeSession: () => session, coversMain: () => false });
 	useSidePanel.getState().expandTab("a", "subagents:probe");

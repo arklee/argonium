@@ -28,7 +28,7 @@ import { thinkingPreferenceLabel } from "@/lib/format";
 import { canSaveMax, selectableLevels } from "@/lib/thinking-options";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
-import { useSettings } from "@/stores/settings";
+import { openSettings } from "@/stores/settings";
 
 /** Shared look of the composer toolbar's pickers. */
 export const toolbarButton =
@@ -42,10 +42,9 @@ export function ModelPicker({ session }: { session: SessionState }) {
 			align="start"
 			compact
 			value={session.model}
-			cwd={session.cwd}
 			allowTemporary={allowTemporary}
 			running={session.status === "running" && allowTemporary}
-			onChange={(model, level, sessionOnly) => void setModel(model, level, sessionOnly)}
+			onChange={setModel}
 			className={`${toolbarButton} min-w-0 max-w-64 gap-1 font-medium text-foreground/85 [&>svg]:size-3.5`}
 		/>
 	);
@@ -158,7 +157,7 @@ export function PermissionPicker({ session }: { session: SessionState }) {
 					{scoped && (
 						<>
 							<DropdownMenuSeparator />
-							<DropdownMenuItem onSelect={() => useSettings.getState().show("permissions", session.cwd, "global")}>
+							<DropdownMenuItem onSelect={() => openSettings("permissions")}>
 								<Settings2 />
 								{t("access.manage")}
 							</DropdownMenuItem>

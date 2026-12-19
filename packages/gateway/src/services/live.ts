@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Handlers } from "../methods.ts";
+import { gatewayFetch } from "../proxy.ts";
 import { RequestError } from "../server.ts";
 import { type AiServices, chatgpt, type Route, type Target } from "./config.ts";
 
@@ -33,7 +34,7 @@ function valid(s: unknown): s is string {
 		!/^m=video /m.test(s)
 	);
 }
-export function liveHandlers(services: AiServices, post: typeof fetch = fetch): Handlers {
+export function liveHandlers(services: AiServices, post: typeof fetch = gatewayFetch): Handlers {
 	async function exchange(t: Target, sdp: string, signal?: AbortSignal) {
 		const codex = !!t.provider && chatgpt(t.provider);
 		const base = codex ? "https://chatgpt.com/backend-api/codex" : "https://api.openai.com/v1";

@@ -1,6 +1,5 @@
 /**
- * Protocol methods the gateway implements. The protocol is Argon's, so its clients run unchanged; methods that are
- * not here answer `not_found`, and the capability list tells clients which optional features to hide.
+ * Protocol methods the gateway implements. Other methods answer `not_found`.
  */
 
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -15,7 +14,7 @@ import type {
 } from "@argonium/shared";
 import { isKnownThinkingLevel } from "@argonium/shared";
 import { accessTo, isAdmin, roleOf } from "./access.ts";
-import { agentInfo, agentsDirOf, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
+import { agentInfo, agentsDirOf, DEFAULT_MAX_TURNS, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
 import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
@@ -24,11 +23,14 @@ import type { Engine } from "./engine.ts";
 import { chatRoot, checkProjectPath } from "./folderless.ts";
 import { magpieHandlers } from "./magpie/handlers.ts";
 import { ONBOARDING_VERSION, onboardingState } from "./onboarding.ts";
+import { promptChange } from "./prompt.ts";
+import { proxyStatus, validateProxy } from "./proxy.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { liveHandlers } from "./services/live.ts";
 import { skydiveHandlers, skydivePlatform } from "./services/skydive.ts";
 import { audioHandlers } from "./services/voice.ts";
 import { type LoadedSession, SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
+import { clientSettings, settingsChange } from "./settings.ts";
 import { GOAL_USAGE } from "./workflow-commands.ts";
 import { GOAL } from "./workflow-state.ts";
 
@@ -39,6 +41,8 @@ export type Handlers = {
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
 	"aiServices",
+	"network.proxy",
+	"settings.prompt",
 	"audio.live",
 	...(skydivePlatform ? ["skydive.offer"] : []),
 	"audio.transcribe",
@@ -118,19 +122,6 @@ export function createHandler(options: {
 					if (pi.defaultModel?.provider === id) engine.settings.update({ pi: { defaultModel: undefined } });
 				},
 			});
-		const patterns = pi.enabledModels ?? [];
-		if (patterns.some((pattern) => pattern.startsWith(`${id}/`)))
-			found.push({
-				label: "Models to cycle through",
-				clear: () =>
-					engine.settings.update({
-						pi: {
-							enabledModels: (engine.settings.pi.enabledModels ?? []).filter(
-								(pattern) => !pattern.startsWith(`${id}/`),
-							),
-						},
-					}),
-			});
 		for (const [type, model] of Object.entries(argon.subagents?.models ?? {})) {
 			if (model?.provider !== id) continue;
 			found.push({
@@ -144,12 +135,6 @@ export function createHandler(options: {
 		for (const kind of engine.services.references(id)) {
 			found.push({ label: `AI service: ${kind}`, clear: () => engine.services.forget(kind, id) });
 		}
-		if (argon.webSearch?.model?.provider === id)
-			found.push({
-				label: "Web search model",
-				clear: () =>
-					engine.settings.update({ argon: { webSearch: { ...engine.settings.argon.webSearch, model: undefined } } }),
-			});
 		return found;
 	};
 	// Saving or removing a provider ends in `models.refresh()`, whose listeners tell clients.
@@ -220,6 +205,7 @@ export function createHandler(options: {
 		agents: engine.agentTypes(cwd, !enabledOnly).map(agentInfo),
 		customize: engine.customAgents(),
 		agentsDir: agentsDirOf(config.home),
+		defaultMaxTurns: DEFAULT_MAX_TURNS,
 	});
 	const sharing = collaboration(engine, registry, devices.users, options.connections);
 	const handlers: Handlers = {
@@ -501,10 +487,6 @@ export function createHandler(options: {
 					: ["resume", "edit", ...(goal.status === "complete" ? [] : ["complete"]), "clear"];
 			return { items: actions.filter((a) => a.startsWith(argumentPrefix)).map((value) => ({ value, label: value })) };
 		},
-		// Diagnostics are read from the conversation each time, and sessions stay loaded: nothing to do for either.
-		"sessions.clearDiagnostics": () => empty,
-		"sessions.unload": () => empty,
-		"sessions.reportEditorText": () => empty,
 		"interactions.respond": async ({ sessionId, interactionId, response }) => ({
 			accepted: await registry.respond(sessionId, interactionId, response),
 		}),
@@ -655,12 +637,22 @@ export function createHandler(options: {
 			broadcast({ type: "mcp_config_changed" });
 			return empty;
 		},
-		"settings.get": ({ cwd }, client) => ({
-			pi: settingsOf().piFor(client.userId),
-			resources: [],
-			argon: settingsOf().argon,
-			...(cwd ? { argonProject: { mcpServers: settingsOf().mcpDefaults(cwd) } } : {}),
-		}),
+		"settings.prompt.get": () => settingsOf().prompt,
+		"settings.prompt.save": (params) => {
+			const change = promptChange.safeParse(params);
+			if (!change.success) throw new RequestError("bad_request", "Invalid prompt or length limit exceeded.");
+			const saved = settingsOf().savePrompt(change.data.revision, change.data.overrides);
+			if (!saved) throw new RequestError("conflict", "The prompt was changed by another client.");
+			return saved;
+		},
+		"settings.get": ({ cwd }, client) => {
+			const owner = client.userId === OWNER_ID;
+			return {
+				...clientSettings(settingsOf(), client.userId, owner),
+				...(owner ? { proxyStatus: proxyStatus(settingsOf().argon.proxy, config.providerEnv) } : {}),
+				...(cwd ? { argonProject: { mcpServers: settingsOf().mcpDefaults(cwd) } } : {}),
+			};
+		},
 		"settings.updateArgonProject": ({ cwd, set, unset }) => {
 			const defaults = set?.mcpServers;
 			if (
@@ -677,16 +669,25 @@ export function createHandler(options: {
 			broadcast({ type: "mcp_config_changed" });
 			return empty;
 		},
-		"settings.update": async ({ pi, argon, defaultPermissionMode }) => {
+		"settings.update": async (params) => {
+			if (!settingsChange.safeParse(params).success)
+				throw new RequestError("bad_request", "Unsupported or invalid gateway setting.");
+			const { pi, defaultPermissionMode } = params;
+			let { argon } = params;
+			if (argon?.proxy != null) {
+				try {
+					argon = { ...argon, proxy: validateProxy(argon.proxy) };
+				} catch (error) {
+					throw new RequestError("bad_request", (error as Error).message);
+				}
+			}
 			if (argon?.folderlessRoot != null && argon.folderlessRoot !== "")
 				chatRoot(config.home, argon.folderlessRoot, engine.sessions());
 			if (defaultPermissionMode !== undefined) {
-				if (!["read-only", "workspace-write", "full-access"].includes(defaultPermissionMode))
-					throw new RequestError("bad_request", "Invalid permission mode");
 				argon = { ...argon, permissions: { ...engine.settings.argon.permissions, defaultMode: defaultPermissionMode } };
 			}
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
-			if (argon?.permissions || defaultPermissionMode) syncResources();
+			if (argon?.permissions !== undefined || defaultPermissionMode) syncResources();
 			await engine.recheckApprovals();
 			// A new default permission mode shows in every session that follows it.
 			await registry.refreshAll();
@@ -808,7 +809,6 @@ export function createHandler(options: {
 			if (!sessionId) throw new RequestError("bad_request", "A session is required.");
 			return { result: await registry.extensionCall(sessionId, namespace, method, params, client.userId) };
 		},
-		"extensions.globalUi": () => ({ clients: {}, states: {} }),
 		...options.workspace,
 	};
 

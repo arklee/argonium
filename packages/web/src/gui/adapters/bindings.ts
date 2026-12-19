@@ -1,8 +1,7 @@
 import type { ExtensionPort, GlobalScope, Scope, SessionRef, SessionScope } from "@argonium/gui-sdk";
-import { type AgentClient, AgentClientError, type ExtensionClientInfo } from "@argonium/shared";
+import { type AgentClient, AgentClientError } from "@argonium/shared";
 import { useEffect, useMemo, useRef } from "react";
-import { useGlobalExtensionUi } from "@/slots/global-ui";
-import { isOwnerAvailable, type SlotOwner, useSlots } from "@/slots/registry";
+import { isOwnerAvailable, type SlotOwner } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { type Activation, GuiError } from "../runtime/lifecycle";
 
@@ -32,22 +31,13 @@ export function asGuiError(error: unknown) {
 function extensionPort(
 	client: AgentClient,
 	namespace: string,
-	sessionId: string | undefined,
+	sessionId: string,
 	signal: AbortSignal,
 	check: () => void,
 ): ExtensionPort {
-	// Do not hand the module references into the reducer or global store.
-	const useSnapshot =
-		sessionId === undefined
-			? () => useGlobalExtensionUi((s) => (Object.hasOwn(s.states, namespace) ? s.states[namespace] : undefined))
-			: () =>
-					useApp((s) => {
-						const states = s.sessionStates[sessionId]?.extensionStates;
-						return states && Object.hasOwn(states, namespace) ? states[namespace] : undefined;
-					});
 	const port: ExtensionPort = {
 		useState() {
-			const value = useSnapshot();
+			const value = useApp((s) => s.sessionStates[sessionId]?.extensionStates?.[namespace]);
 			return useMemo(() => structuredClone(value), [value]);
 		},
 		useEvent(name, listener) {
@@ -63,15 +53,9 @@ function extensionPort(
 						console.warn("[GUI] event listener failed", namespace);
 					}
 				};
-				const stop =
-					sessionId === undefined
-						? client.onGlobalEvent((event) => {
-								if (event.type === "global_extension_event") receive(event);
-							})
-						: client.onSessionEvent((envelope) => {
-								if (envelope.sessionId === sessionId && envelope.event.type === "extension_event")
-									receive(envelope.event);
-							});
+				const stop = client.onSessionEvent((envelope) => {
+					if (envelope.sessionId === sessionId && envelope.event.type === "extension_event") receive(envelope.event);
+				});
 				signal.addEventListener("abort", stop, { once: true });
 				return () => {
 					signal.removeEventListener("abort", stop);
@@ -86,7 +70,7 @@ function extensionPort(
 			if (!client.hasCapability("ui.extensions")) throw new GuiError("unavailable");
 			try {
 				const response = await client.request("extensions.call", {
-					...(sessionId === undefined ? {} : { sessionId }),
+					sessionId,
 					namespace,
 					method,
 					...(params === undefined ? {} : { params }),
@@ -138,7 +122,7 @@ export class Bindings {
 		check("read");
 	}
 
-	bind(target: Target, policy: SlotOwner, declaration?: ExtensionClientInfo) {
+	bind(target: Target, policy: SlotOwner) {
 		const { client, namespace, instance } = this;
 		const controller = new AbortController();
 		const signal = AbortSignal.any([instance.signal, controller.signal]);
@@ -156,26 +140,13 @@ export class Bindings {
 				if (access === "write" && session.readOnly) throw new GuiError("forbidden");
 				if (app.syncingSessions[sessionId]) throw new GuiError("syncing");
 			}
-			const globalClients = useGlobalExtensionUi.getState().clients;
-			if (
-				policy.client &&
-				(session ? session.extensionClients : globalClients)?.[policy.client.namespace] !== declaration
-			)
-				throw new GuiError("stale");
-			if (
-				!isOwnerAvailable(policy, {
-					session,
-					capabilities: connection.capabilities,
-					globalExtensions: useSlots.getState().globalExtensions,
-					globalClients,
-				})
-			)
+			if (!isOwnerAvailable(policy, { session, capabilities: connection.capabilities }))
 				throw new GuiError("unavailable");
 		};
 		const shared = {
 			key: `${instance.id}:${++Bindings.sequence}`,
 			signal,
-			extension: namespace ? extensionPort(client, namespace, sessionId, signal, check) : undefined,
+			extension: namespace && sessionId ? extensionPort(client, namespace, sessionId, signal, check) : undefined,
 		};
 		const scope: Scope =
 			target.kind === "global"

@@ -39,18 +39,18 @@ Claude 的本机索引位于 `~/.claude/projects/<原项目路径编码>/memory/
 | 笔记                        | 当时意图                                                                                         | 当前证据或落差                                                                                                                                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `argonium-direction.md`     | 常驻网关、多端操作、借 Pi Durable 避免自建持久运行时，先做通用能力，不以兼容 Pi 扩展生态为目标。 | 网关已采用 Durable。笔记中的五包清单和“只有两处接触 Durable”已过时。[当前七包](README.md#七个工作区)包括桌面和 Relay，提示词、交互工具、命令工具和会话层也直接使用 Durable 接口或类型。未见独立聊天渠道实现。 |
-| `argonium-local-first.md`   | 由完全分离转向本机优先，完整桌面包也能无窗口运行，另有网关包。                                   | [桌面进程管理](../packages/desktop/src/main.mjs)和两套打包脚本存在。分发在一起仍保留进程和网络协议边界。                                                                                                      |
+| `argonium-local-first.md`   | 由完全分离转向本机优先，完整桌面包也能无窗口运行，另有网关包。                                   | [Tauri 桌面端](desktop-tauri.md)可启动本机网关。分发在一起仍保留进程和网络协议边界。                                                                                                                          |
 | `argonium-multi-user.md`    | 管理员与项目成员，其他项目只读，配对或邀请。真正隔离留到后续。                                   | [人员与权限](gateway.md#谁可以做什么)已实现一部分。模型命令现在有沙箱，成员隔离仍是另一件事。                                                                                                                 |
-| `argonium-ui-not-a-copy.md` | 重新设计设置和网关连接，减少对旧视觉的依赖，远端先启动网关再配对。                               | [连接切换](web.md#窗口如何连上网关)和[对话主体](web.md#体验第二阶段)已有新路径。文件编辑、终端等沿用原有能力。完整设置改版仍待讨论。                                                                          |
+| `argonium-ui-not-a-copy.md` | 重新设计设置和网关连接，减少对旧视觉的依赖，远端先启动网关再配对。                               | [连接切换](web.md#窗口如何连上网关)和[对话主体](web.md#体验第二阶段)已有新路径。文件编辑、终端等沿用原有能力。[设置清理和系统提示词](settings-audit-and-prompt-design.md)已接入。                             |
 
-[Web 清单](../packages/web/package.json)仍写着 Argon 和“以后接入 Electron”，[shared 清单](../packages/shared/package.json)也沿用旧项目名。当前桌面入口可从 [main.mjs](../packages/desktop/src/main.mjs) 的窗口加载代码确认。源码注释中以下路径属于旧 **Argon** 仓库。已在 `~/Code/argon` 的 `d10c509` 工作目录只读核对文件名。这里不用跨仓库相对链接，避免指向 Argonium 中不存在的文件。
+当前桌面入口见 [Tauri](desktop-tauri.md)。旧 [Electron 壳](../packages/desktop/README.md)已退出发行流程。源码注释中以下路径属于旧 **Argon** 仓库。已在 `~/Code/argon` 的 `d10c509` 工作目录只读核对文件名。这里不用跨仓库相对链接，避免指向 Argonium 中不存在的文件。
 
-| 旧仓库线索                                                                                           | 在 Argonium 查什么                                                                                                                       |
-| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLAUDE.md`、`docs/remote.md`、`docs/remote-lifecycle.md`、D52                                       | [协议版本与网关连接](sessions.md#连接和身份)、[本机桥的实际接口](../packages/desktop/src/preload.cjs)。旧 SSH/WSL 生命周期不能直接套用。 |
-| `docs/editor.md`、`docs/git.md`、`docs/gui-plugins.md`、`docs/transcript-redesign.md`、D26、D28、D42 | [Web 装配及工作区](web.md#界面从哪里装配)。旧会话展示稿和本仓库的界面草稿是两份不同材料。                                                |
-| `docs/subagents.md`、`docs/plan-mode.md`、`docs/tui-compat.md`、D47、D50                             | [交互和子代理](gateway.md#一次需要审批的调用)。本仓库没有 `interactions.tuiAction` 处理器。                                              |
-| `docs/sandbox-v2-review.md`、D15、D34、D48、D62                                                      | 仅用来理解[执行草稿](harness-execution-design.md)的问题来源。这里的脚本使用 Pi 的 QuickJS，人工终端和模型命令有不同入口。                |
+| 旧仓库线索                                                                                           | 在 Argonium 查什么                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLAUDE.md`、`docs/remote.md`、`docs/remote-lifecycle.md`、D52                                       | [协议版本与网关连接](sessions.md#连接和身份)、[本机桥的实际接口](../packages/desktop-tauri/host.ts)。旧 SSH/WSL 生命周期不能直接套用。 |
+| `docs/editor.md`、`docs/git.md`、`docs/gui-plugins.md`、`docs/transcript-redesign.md`、D26、D28、D42 | [Web 装配及工作区](web.md#界面从哪里装配)。旧会话展示稿和本仓库的界面草稿是两份不同材料。                                              |
+| `docs/subagents.md`、`docs/plan-mode.md`、`docs/tui-compat.md`、D47、D50                             | [交互和子代理](gateway.md#一次需要审批的调用)。本仓库没有 `interactions.tuiAction` 处理器。                                            |
+| `docs/sandbox-v2-review.md`、D15、D34、D48、D62                                                      | 仅用来理解[执行草稿](harness-execution-design.md)的问题来源。这里的脚本使用 Pi 的 QuickJS，人工终端和模型命令有不同入口。              |
 
 ## 核验记录
 
@@ -137,7 +137,7 @@ Claude 的本机索引位于 `~/.claude/projects/<原项目路径编码>/memory/
 - **同步与重连**看 [client](../packages/shared/test/client.test.ts)、[SessionMirror](../packages/shared/test/session-store.test.ts)、[reducer](../packages/shared/test/reducer.test.ts)、[版本协商](../packages/shared/test/version-negotiation.test.ts)。[分支](../packages/gateway/src/branches.test.ts)和[会话树](../packages/gateway/src/tree.test.ts)另有测试。没有发现专门覆盖 `projectSession` 与 `eventsBetween` 全部组合的单测。[diffs.test.ts](../packages/gateway/src/diffs.test.ts)测的是文件差异。
 - **执行与持久性**看[项目授权](../packages/gateway/src/access.test.ts)、[命令审批](../packages/gateway/src/permissions.test.ts)、[作业](../packages/gateway/src/exec/jobs.test.ts)、[工作树](../packages/gateway/src/worktrees.test.ts)、[终端](../packages/gateway/src/workspace/terminals.test.ts)。本次没有在 Linux 和 Windows 上复跑。
 - **模型**看[实例与迁移](../packages/gateway/src/providers.test.ts)和[请求比对](../packages/gateway/src/provider-instance.test.ts)。本地替身可验证请求形状与跨实例历史转换，未验证实际订阅登录、令牌续期或真实模型质量。
-- **界面**看[会话缓存](../packages/web/src/stores/app-retention.test.ts)、[分组](../packages/web/src/lib/transcript/build.test.ts)、[行投影](../packages/web/src/lib/transcript/rows.test.ts)、[GUI 边界](../packages/gui-sdk/test/boundaries.test.ts)与[模块装配](../packages/web/src/gui/definitions.test.ts)。这些用例没有给出长会话性能和手机交互结论。
+- **界面**看[会话缓存](../packages/web/src/stores/app-retention.test.ts)、[分组](../packages/web/src/lib/transcript/build.test.ts)、[行投影](../packages/web/src/lib/transcript/rows.test.ts)、[GUI 边界](../packages/gui-sdk/test/boundaries.test.ts)与[模块装配](../packages/web/src/gui/runtime/lifecycle.test.ts)。这些用例没有给出长会话性能和手机交互结论。
 
 ## 后续如何维护
 

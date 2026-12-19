@@ -111,47 +111,6 @@ async function attach(initialSeq = 3) {
 }
 
 describe("SessionMirror", () => {
-	it("delivers editor text events once and supports unsubscribe and disposal", async () => {
-		const { client, mirror } = await attach();
-		const state = mirror.get(sessionId);
-		const received: unknown[] = [];
-		const unsubscribe = mirror.onEditorText((id, event) => received.push({ sessionId: id, event }));
-		const set: SessionEventEnvelope = { sessionId, seq: 4, event: { type: "editor_text", op: "set", text: "draft" } };
-		const insert: SessionEventEnvelope = { sessionId, seq: 5, event: { type: "editor_text", op: "insert", text: "!" } };
-		client.emit(set);
-		client.emit(set);
-		client.emit(insert);
-		expect(received).toEqual([
-			{ sessionId, event: set.event },
-			{ sessionId, event: insert.event },
-		]);
-		expect(mirror.get(sessionId)).toBe(state);
-		unsubscribe();
-		client.emit({ ...set, seq: 6 });
-		expect(received).toHaveLength(2);
-		mirror.onEditorText((id, event) => received.push({ sessionId: id, event }));
-		mirror.dispose();
-		client.emit({ ...set, seq: 7 });
-		expect(received).toHaveLength(2);
-	});
-
-	it("delivers editor text through gap replay in sequence order", async () => {
-		const { client, mirror } = await attach();
-		const received: string[] = [];
-		mirror.onEditorText((_, event) => received.push(event.text));
-		const event = (seq: number): SessionEventEnvelope => ({
-			sessionId,
-			seq,
-			event: { type: "editor_text", op: "insert", text: String(seq) },
-		});
-		client.respond("sessions.attach", { events: [event(4), event(5)] });
-		client.emit(event(6));
-		await Promise.resolve();
-		expect(received).toEqual(["4", "5", "6"]);
-		client.emit(event(5));
-		expect(received).toEqual(["4", "5", "6"]);
-	});
-
 	it("applies consecutive events in sequence order", async () => {
 		const { client, mirror } = await attach();
 		const names: Array<string | undefined> = [];

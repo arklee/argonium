@@ -1,12 +1,10 @@
 import type { SessionSummary } from "@argonium/shared";
 import {
 	Archive,
-	ArrowDownToLine,
 	ChevronRight,
 	Folder,
 	FolderOpen,
 	FolderPlus,
-	Loader2,
 	MessageSquare,
 	PanelLeft,
 	Pin,
@@ -20,7 +18,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Mark } from "@/components/conversation/Mark";
-import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { SessionContextMenu, SessionNameInput, useSessionActions } from "@/components/SessionMenu";
@@ -60,7 +57,6 @@ import { shortcutLabels } from "@/lib/shortcuts";
 import { reducedMotion } from "@/lib/smooth-text";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
-import { hasDesktopUpdate, useDesktop } from "@/stores/desktop";
 import { saveProjectLayout, useProjectLayout } from "@/stores/project-layout";
 import { openSettings } from "@/stores/settings";
 import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, useSidebar } from "@/stores/sidebar";
@@ -554,16 +550,6 @@ export function Sidebar() {
 	const savedWidth = useSidebar((s) => s.width);
 	const width = narrow ? "min(20rem,88vw)" : savedWidth;
 	const resizing = useSidebar((s) => s.resizing);
-	const desktopUpdate = useDesktop((s) => s.update);
-	const setUpdateDialogOpen = useDesktop((s) => s.setUpdateDialogOpen);
-	const showUpdateButton = hasDesktopUpdate(desktopUpdate) && desktopUpdate?.status === "available";
-	const updateVersion = desktopUpdate?.latestVersion ?? desktopUpdate?.currentVersion ?? "";
-	const updateTooltip =
-		desktopUpdate?.status === "downloading"
-			? t("sidebar.updateDownloading", { version: updateVersion })
-			: desktopUpdate?.status === "downloaded"
-				? t("sidebar.updateReady", { version: updateVersion })
-				: t("sidebar.updateAvailable", { version: updateVersion });
 
 	return (
 		<>
@@ -887,9 +873,6 @@ export function Sidebar() {
 															>
 																{t("sidebar.groupProject")}
 															</ContextMenuItem>
-															<ContextMenuItem onSelect={() => openSettings("general", group.cwd)}>
-																{t("sidebar.projectSettings")}
-															</ContextMenuItem>
 															<ContextMenuSeparator />
 															<ContextMenuItem
 																onSelect={() => void updateProject({ cwd: group.cwd, pinned: !group.pinned })}
@@ -974,36 +957,8 @@ export function Sidebar() {
 					</Dialog>
 					<DeleteProjectSessionsDialog cwd={deletingCwd} close={() => setDeletingCwd(undefined)} />
 
-					<DesktopUpdateBanner />
 					<div className="flex items-center gap-2 border-t border-sidebar-border/60 px-3 py-2.5 text-xs text-muted-foreground">
 						<EnvironmentSwitcher />
-						{showUpdateButton && (
-							<Tooltip>
-								<TooltipTrigger asChild>
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										className="relative text-foreground"
-										aria-label={updateTooltip}
-										onClick={() => setUpdateDialogOpen(true)}
-									>
-										{desktopUpdate?.status === "downloading" ? (
-											<Loader2 className="animate-spin" />
-										) : (
-											<ArrowDownToLine />
-										)}
-										<span
-											aria-hidden="true"
-											className={cn(
-												"absolute top-0.5 right-0.5 size-1.5 rounded-full",
-												desktopUpdate?.status === "downloaded" ? "bg-emerald-500" : "bg-sky-500",
-											)}
-										/>
-									</Button>
-								</TooltipTrigger>
-								<TooltipContent side="top">{updateTooltip}</TooltipContent>
-							</Tooltip>
-						)}
 						<Button
 							variant="ghost"
 							size="icon-xs"

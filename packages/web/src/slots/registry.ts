@@ -1,28 +1,21 @@
 import type { PetSkinInfo } from "@argonium/gui-sdk";
-import type { Capability, ExtensionClientInfo, ExtensionInfo, SessionState } from "@argonium/shared";
+import type { Capability, SessionState } from "@argonium/shared";
 import type { TFunction } from "i18next";
 import type { ComponentType } from "react";
 import { create } from "zustand";
 import type { WorkspaceCommands } from "@/gui/adapters/workspace-command";
 
-/**
- * GUI slots (decisions D28). Every place an extension may add UI is a named slot; built-in features register
- * into the same slots. An entry belongs to an extension or a backend capability and is shown only while that
- * owner is available, so disabling an extension takes its menus with it.
- */
-
 /** What decides whether an entry is shown; every field given must hold. No owner: always shown. */
 export interface SlotOwner {
 	/** Optional extra availability check for bundled adapters. */
 	when?(context: SlotContext): boolean;
-	/** Extension id as in ExtensionInfo.id, e.g. "builtin:subagent". */
+	/** Built-in id, e.g. "builtin:subagent". */
 	extension?: string;
 	/** Backend capability the entry needs. */
 	capability?: Capability;
 	/** D57: scoped entries never fall back to a different session or the global host. */
 	target?: "session" | "global";
 	capabilities?: readonly string[];
-	client?: { namespace: string; moduleHash: string };
 }
 
 /** Text resolved at render time so it follows the UI language. */
@@ -122,8 +115,6 @@ export type SlotEntry<K extends SlotName> = SlotMap[K] & {
 
 interface Registry {
 	entries: { [K in SlotName]: SlotEntry<K>[] };
-	/** Global extension policy (extensions.list), used where no session is in view. Undefined: not known. */
-	globalExtensions?: ExtensionInfo[];
 }
 
 export const useSlots = create<Registry>(() => ({
@@ -168,41 +159,23 @@ export function registerSlot<K extends SlotName>(slot: K, entry: SlotEntry<K>): 
 	return () => removeSlot(item);
 }
 
-export function setGlobalExtensions(items: ExtensionInfo[] | undefined): void {
-	useSlots.setState({ globalExtensions: items });
-}
-
 /** What availability is judged against. */
 export interface SlotContext {
 	capabilities: readonly string[];
 	/** The session in view, if any. */
-	session?: Pick<SessionState, "loadedExtensions" | "extensionClients" | "builtinSubagentTools" | "yieldedBuiltins">;
-	globalClients?: Record<string, ExtensionClientInfo>;
-	globalExtensions?: readonly ExtensionInfo[];
+	session?: Pick<SessionState, "loadedExtensions" | "builtinSubagentTools">;
 }
 
-/**
- * Whether an owner is available. An extension counts as loaded when the session in view says so; without a
- * session (or from a backend that does not report it) the global policy decides; with neither, it is shown, so
- * older backends keep every menu they had.
- */
 export function isOwnerAvailable(owner: SlotOwner | undefined, ctx: SlotContext): boolean {
 	if (!owner) return true;
 	if (owner.capability && !ctx.capabilities.includes(owner.capability)) return false;
 	if (owner.capabilities?.some((c) => !ctx.capabilities.includes(c))) return false;
 	if (owner.target === "session" && !ctx.session) return false;
-	if (owner.client) {
-		const clients = owner.target === "global" ? ctx.globalClients : ctx.session?.extensionClients;
-		if (clients?.[owner.client.namespace]?.moduleHash !== owner.client.moduleHash) return false;
-	}
 	if (owner.when && !owner.when(ctx)) return false;
 	if (!owner.extension) return true;
 	const id = owner.extension.toLowerCase();
-	if (owner.target !== "global" && ctx.session?.yieldedBuiltins?.some((x) => x.toLowerCase() === id)) return false;
 	const loaded = owner.target === "global" ? undefined : ctx.session?.loadedExtensions;
-	if (loaded) return loaded.some((x) => x.toLowerCase() === id);
-	const global = ctx.globalExtensions?.find((x) => x.id.toLowerCase() === id);
-	return global ? global.enabled : true;
+	return !loaded || loaded.some((x) => x.toLowerCase() === id);
 }
 
 /** Sorted entries of a slot, unfiltered. */

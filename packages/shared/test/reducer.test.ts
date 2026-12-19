@@ -54,11 +54,6 @@ describe("applySessionEvent", () => {
 		expect(state.tools.cmd?.process).toEqual(process);
 	});
 
-	it.each(["set", "insert"] as const)("ignores transient editor text %s events", (op) => {
-		const state = Object.freeze(run([]));
-		expect(applySessionEvent(state, { type: "editor_text", op, text: "你好\ntext" })).toBe(state);
-	});
-
 	it("replays concurrent namespace waits and clears them on resume, end or abort", () => {
 		const update = { type: "tool_updated", toolCallId: "vm", output: "partial" } as const;
 		const waiting = run([
@@ -85,20 +80,6 @@ describe("applySessionEvent", () => {
 		expect(switched.model).toEqual({ provider: "p@a", id: "m" });
 		const cleared = run([{ type: "model_changed" }], switched);
 		expect(cleared.model).toBeUndefined();
-	});
-	it("adds, replaces and removes extension clients immutably", () => {
-		const namespace = "__proto__";
-		const original = { hash: "first", contributes: [] };
-		const replacement = { hash: "second", contributes: [] };
-		const before = run([{ type: "extension_client_changed", namespace, client: original }]);
-		Object.freeze(before);
-		Object.freeze(before.extensionClients);
-		const after = run([{ type: "extension_client_changed", namespace, client: replacement }], before);
-		const cleared = run([{ type: "extension_client_changed", namespace }], after);
-		expect(Object.keys(before.extensionClients ?? {})).toEqual([namespace]);
-		expect(before.extensionClients?.[namespace]).toBe(original);
-		expect(after.extensionClients?.[namespace]).toBe(replacement);
-		expect(cleared.extensionClients).toEqual({});
 	});
 	it("updates extension state immutably and ignores transient extension events", () => {
 		const before = run([{ type: "extension_state_changed", namespace: "one", state: { count: 1 } }]);
@@ -344,33 +325,6 @@ it("takes the available thinking levels from thinking_level_changed when present
 	]);
 });
 
-it("updates only existing interactions immutably", () => {
-	const interaction = {
-		id: "tui",
-		createdAt: 1,
-		kind: "tui",
-		revision: 1,
-		view: { mode: "terminal", columns: 100, lines: ["before"] },
-	} as const;
-	const before = run([
-		{
-			type: "interaction_requested",
-			interaction: { ...interaction, view: { ...interaction.view, lines: ["before"] } },
-		},
-	]);
-	Object.freeze(before);
-	Object.freeze(before.pendingInteractions);
-	Object.freeze(before.pendingInteractions[0]);
-	const updated = { ...before.pendingInteractions[0]!, revision: 2 };
-	const after = applySessionEvent(before, { type: "interaction_updated", interaction: updated });
-	expect(after).not.toBe(before);
-	expect(after.pendingInteractions).toEqual([updated]);
-	expect(before.pendingInteractions[0]).toMatchObject({ revision: 1 });
-	expect(applySessionEvent(before, { type: "interaction_updated", interaction: { ...updated, id: "missing" } })).toBe(
-		before,
-	);
-});
-
 it("replaces tool views before and after tool_started without mutating old states", () => {
 	const initial = run([]);
 	const early = run([{ type: "tool_view", toolCallId: "x", view: { call: ["call"] } }], initial);
@@ -382,18 +336,6 @@ it("replaces tool views before and after tool_started without mutating old state
 	expect(early.tools.x).toMatchObject({ status: "pending", extensionView: { call: ["call"] } });
 	expect(started.tools.x?.extensionView).toEqual({ call: ["call"] });
 	expect(changed.tools.x).toMatchObject({ name: "example", status: "running", extensionView: { result: ["result"] } });
-});
-
-it("sets and removes chrome slots immutably, removing the empty container", () => {
-	const header = run([{ type: "extension_chrome_changed", slot: "header", lines: ["header"] }]);
-	Object.freeze(header.extensionChrome);
-	const both = run([{ type: "extension_chrome_changed", slot: "footer", lines: ["footer"] }], header);
-	const footer = run([{ type: "extension_chrome_changed", slot: "header" }], both);
-	const empty = run([{ type: "extension_chrome_changed", slot: "footer" }], footer);
-	expect(header.extensionChrome).toEqual({ header: ["header"] });
-	expect(both.extensionChrome).toEqual({ header: ["header"], footer: ["footer"] });
-	expect(footer.extensionChrome).toEqual({ footer: ["footer"] });
-	expect(Object.hasOwn(empty, "extensionChrome")).toBe(false);
 });
 
 it("fills holes when a toolCall assistant_delta arrives at a non-zero contentIndex", () => {

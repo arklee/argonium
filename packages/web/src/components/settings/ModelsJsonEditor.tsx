@@ -1,77 +1,16 @@
-/** Raw editors for pi's JSON config files (models.json, auth.json, mcp.json, settings.json). */
-
-import { AgentClientError, type SettingsConfigTarget } from "@argonium/shared";
+import { AgentClientError } from "@argonium/shared";
 import { Loader2, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { getClient } from "@/stores/app";
-
-const MODELS_TEMPLATE = `{
-	"$schema": "https://pi.dev/schemas/models.schema.json",
-	"providers": {}
-}
-`;
 
 interface Loaded {
 	path: string;
 	text: string;
 	version: string;
 	error?: string;
-}
-
-export function ModelsJsonEditor({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
-	return (
-		<JsonFileEditor
-			open={open}
-			onOpenChange={onOpenChange}
-			fileName="models.json"
-			template={MODELS_TEMPLATE}
-			load={() => getClient().request("models.config.get", {})}
-			save={(text, version) => getClient().request("models.config.set", { text, version })}
-		/>
-	);
-}
-
-export function AuthJsonEditor({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) {
-	return (
-		<JsonFileEditor
-			open={open}
-			onOpenChange={onOpenChange}
-			fileName="auth.json"
-			template={"{}\n"}
-			load={() => getClient().request("auth.config.get", {})}
-			save={(text, version) => getClient().request("auth.config.set", { text, version })}
-		/>
-	);
-}
-
-export function SettingsJsonEditor({
-	open,
-	onOpenChange,
-	target,
-	onSaved,
-}: {
-	open: boolean;
-	onOpenChange(open: boolean): void;
-	target: SettingsConfigTarget;
-	onSaved?(): void;
-}) {
-	const { t } = useTranslation();
-	return (
-		<JsonFileEditor
-			open={open}
-			onOpenChange={onOpenChange}
-			fileName="settings.json"
-			template={"{}\n"}
-			hint={t("settings.general.settingsJsonHint")}
-			load={() => getClient().request("settings.config.getText", target)}
-			save={(text, version) => getClient().request("settings.config.setText", { ...target, text, version })}
-			onSaved={onSaved}
-		/>
-	);
 }
 
 export function JsonFileEditor({
@@ -94,8 +33,7 @@ export function JsonFileEditor({
 	/** Rejects with an AgentClientError "conflict" when the file changed since `version`. */
 	save(text: string, version: string): Promise<unknown>;
 	onSaved?(): void;
-	/** Footer hint; defaults to the models.json one. */
-	hint?: string;
+	hint: string;
 	offline?: boolean;
 }) {
 	const { t } = useTranslation();
@@ -191,7 +129,7 @@ export function JsonFileEditor({
 								{error}
 							</span>
 						) : (
-							(hint ?? t("settings.modelsJson.hint"))
+							hint
 						)}
 					</p>
 					<div className="flex shrink-0 items-center gap-2">

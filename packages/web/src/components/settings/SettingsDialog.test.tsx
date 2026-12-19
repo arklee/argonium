@@ -5,6 +5,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { setLanguagePreference } from "@/i18n";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
+import { PromptEditor } from "./PromptSection";
 import { SettingsContent } from "./SettingsDialog";
 
 // Render the current store snapshots rather than Zustand's initial server snapshots.
@@ -63,6 +64,43 @@ it("puts AI services under App and keeps the two model sources separate", () => 
 	expect(accounts).not.toContain("Local API");
 	useSettings.getState().setPluginsTab("plugins");
 	expect(render()).toContain("搜索社区插件");
+});
+
+it("offers prompt editing before permissions only with the owner capability", () => {
+	const navigation = () =>
+		render()
+			.split("</nav>")[0]!
+			.replace(/<[^>]+>/g, " ");
+	expect(navigation()).not.toContain("系统提示词");
+	const connect = (...capabilities: string[]) => {
+		useApp.setState({ connection: { status: "connected", environment: {} as EnvironmentInfo, capabilities } });
+	};
+	connect("collaboration.roles", "collaboration.owner", "settings.prompt");
+	expect(navigation()).toMatch(/Agent.*系统提示词.*权限/);
+	useSettings.getState().setSection("prompt");
+	expect(render()).toContain("下一次模型请求");
+	useSettings.setState({ dirtySection: "prompt" });
+	useApp.setState({ connection: { status: "connecting", attempt: 1 } });
+	expect(render()).toContain("下一次模型请求");
+	useSettings.setState({ dirtySection: undefined });
+	useSettings.getState().setSection("about");
+	connect("collaboration.roles", "settings.prompt");
+	expect(navigation()).not.toContain("系统提示词");
+});
+
+it("shows the gateway defaults, fixed instructions and the rules slot without resurrecting cleared rules", () => {
+	const saved = {
+		revision: 1,
+		defaults: { preamble: "Default role", rules: ["Default rule"] },
+		fixed: "Always included",
+		overrides: { rules: [] },
+	};
+	const html = renderToStaticMarkup(<PromptEditor saved={saved} onSaved={vi.fn()} />);
+	expect(html).toContain("Default role");
+	expect(html).toContain("Always included");
+	expect(html).toContain("&lt;rules&gt;");
+	expect(html).not.toContain("Default rule");
+	expect(html).not.toContain("&lt;/rules&gt;");
 });
 
 it("opens the catalog first without installed plugins and offers a way back from empty accounts", () => {

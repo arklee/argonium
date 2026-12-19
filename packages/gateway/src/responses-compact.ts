@@ -13,6 +13,7 @@ import {
 	renderSystemMessageUpdate,
 } from "@earendil-works/pi-ai";
 import type { JsonObject } from "@earendil-works/pi-durable";
+import { gatewayFetch } from "./proxy.ts";
 
 const MAX_RESPONSE = 8 * 1024 * 1024;
 const MAX_ITEM = 2 * 1024 * 1024;
@@ -123,7 +124,9 @@ function replacement(users: unknown[], item: unknown): JsonObject[] {
 				check(object(part));
 				if (part.type === "input_text" && typeof part.text === "string") length += part.text.length;
 				else
-					check(part.type === "input_image" && (typeof part.image_url === "string" || typeof part.file_id === "string"));
+					check(
+						part.type === "input_image" && (typeof part.image_url === "string" || typeof part.file_id === "string"),
+					);
 			}
 		}
 		const size = Buffer.byteLength(JSON.stringify(user)) + 1;
@@ -201,7 +204,7 @@ async function unary(request: Request, signal: AbortSignal) {
 	headers.delete("content-encoding");
 	headers.set("accept", "application/json");
 	headers.set("content-type", "application/json");
-	return fetch(endpoint, {
+	return gatewayFetch(endpoint, {
 		method: "POST",
 		headers,
 		body: JSON.stringify(Object.fromEntries(Object.entries(body).filter(([key]) => compactFields.has(key)))),
@@ -246,7 +249,8 @@ export async function remoteCompact(
 	};
 	const compactFetch: typeof fetch = async (url, init) => {
 		check(sent && !history);
-		const response = route === "remote-v2" ? await fetch(url, init) : await unary(new Request(url, init), signal);
+		const response =
+			route === "remote-v2" ? await gatewayFetch(url, init) : await unary(new Request(url, init), signal);
 		// Inspect structured HTTP errors before the SDK turns them into display text.
 		if (!response.ok) {
 			const error = await boundedJson(response, 64 * 1024).catch(() => undefined);

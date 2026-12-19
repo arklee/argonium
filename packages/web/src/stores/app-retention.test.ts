@@ -25,7 +25,7 @@ const calls = vi.fn(async (method: string, { sessionId }: { sessionId: string })
 		const state = createEmptySessionState({ sessionId, sessionPath: sessionId, cwd: "project" });
 		return { snapshot: { state, seq: 0 } };
 	}
-	return { models: [], projects: [], status: { tools: [] } };
+	return { models: [], projects: [] };
 });
 
 vi.mock("@argonium/shared", async (original) => ({
@@ -70,6 +70,15 @@ function setup() {
 	for (const listener of connect) listener(connection);
 	return app;
 }
+it("loads the model catalog once across session changes, without probing settings tools", async () => {
+	calls.mockClear();
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	await app().openSession(sessions[1]!);
+	expect(calls.mock.calls.filter(([method]) => method === "models.list")).toEqual([["models.list", {}]]);
+	expect(calls.mock.calls.some(([method]) => method === "tools.status")).toBe(false);
+});
+
 it("preserves a short background turn's unread marker and draft across idle eviction and reattach", async () => {
 	const app = setup();
 	for (const summary of sessions) await app().openSession(summary);
@@ -106,9 +115,8 @@ it.each([true, false])("keeps panel navigation independent of passive events wit
 		const state = createEmptySessionState({ sessionId: "0", cwd: "project", sessionPath: "0" });
 		for (const listener of events) {
 			listener({ sessionId: "0", seq: 1, event: { type: "run_started" } });
-			listener({ sessionId: "0", seq: 2, event: { type: "editor_text", op: "insert", text: "[file](a.ts)" } });
-			listener({ sessionId: "0", seq: 3, event: { type: "queue_updated", steering: ["steer"], followUp: [] } });
-			listener({ sessionId: "0", seq: 4, event: { type: "reset", state } });
+			listener({ sessionId: "0", seq: 2, event: { type: "queue_updated", steering: ["steer"], followUp: [] } });
+			listener({ sessionId: "0", seq: 3, event: { type: "reset", state } });
 		}
 		for (const listener of globalEvents) {
 			listener({ type: "session_requested", fromSessionId: "0", sessionPath: "1" });
@@ -121,7 +129,7 @@ it.each([true, false])("keeps panel navigation independent of passive events wit
 		await app().openSession(sessions[1]!);
 		const b = useSidePanel.getState();
 		expect(b).toMatchObject({ open: false, tabs: [] });
-		for (const listener of events) listener({ sessionId: "0", seq: 5, event: { type: "run_settled", aborted: false } });
+		for (const listener of events) listener({ sessionId: "0", seq: 4, event: { type: "run_settled", aborted: false } });
 		expect(useSidePanel.getState()).toBe(b);
 		await app().openSession(sessions[0]!);
 		expect(useSidePanel.getState()).toMatchObject({ open, tabs: panel.tabs, selected: "git" });

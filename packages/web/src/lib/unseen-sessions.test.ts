@@ -20,8 +20,6 @@ function makeState(sessionId: string, overrides: Partial<SessionState> = {}): Se
 		tools: {},
 		pendingInteractions: [],
 		queue: { steering: [], followUp: [] },
-		statusEntries: [],
-		widgets: [],
 		compacting: false,
 		...overrides,
 	};

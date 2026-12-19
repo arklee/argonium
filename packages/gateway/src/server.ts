@@ -250,6 +250,8 @@ export function createGatewayServer(options: {
 											: role === "owner" ||
 												![
 													"aiServices",
+													"network.proxy",
+													"settings.prompt",
 													"onboarding",
 													"subagents.customize",
 													"plugins",

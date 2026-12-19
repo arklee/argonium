@@ -46,7 +46,6 @@ dependencies = [
  "libc",
  "notify-rust",
  "objc2-web-kit",
- "semver",
  "serde",
  "serde_json",
  "tauri",

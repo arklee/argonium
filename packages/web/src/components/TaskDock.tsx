@@ -1,11 +1,10 @@
-import { ArrowUpRight, ChevronRight, ShieldAlert, SquareTerminal, X } from "lucide-react";
+import { ArrowUpRight, ChevronRight, type LucideIcon, ShieldAlert, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** One line per batch. Only mount the individual commands and their timers on demand. */
 export function CommandDock({
 	label,
 	warning,
@@ -18,9 +17,43 @@ export function CommandDock({
 	children: () => ReactNode;
 }) {
 	const { t } = useTranslation();
-	const [open, setOpen] = useState(false);
 	return (
 		<div className="mb-2 overflow-hidden rounded-xl border bg-muted/30 text-xs">
+			<TaskDisclosure
+				label={warning ?? label}
+				warning={!!warning}
+				icon={warning ? ShieldAlert : SquareTerminal}
+				panelTitle={t("jobs.title")}
+				onOpenTasks={onOpenTasks}
+				listClassName="max-h-[min(9rem,22dvh)]"
+			>
+				{children}
+			</TaskDisclosure>
+		</div>
+	);
+}
+
+/** One line per batch. Only mount the individual rows and their timers on demand. */
+export function TaskDisclosure({
+	label,
+	warning,
+	icon: Icon,
+	panelTitle,
+	onOpenTasks,
+	listClassName,
+	children,
+}: {
+	label: string;
+	warning?: boolean;
+	icon: LucideIcon;
+	panelTitle: string;
+	onOpenTasks?: () => void;
+	listClassName: string;
+	children: () => ReactNode;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
 			<div
 				className={cn(
 					"flex items-center text-muted-foreground",
@@ -33,9 +66,9 @@ export function CommandDock({
 					onClick={() => setOpen(!open)}
 					className="flex h-7 min-w-0 flex-1 items-center gap-2 px-2.5 text-left hover:bg-muted/60"
 				>
-					{warning ? <ShieldAlert className="size-3.5 shrink-0" /> : <SquareTerminal className="size-3.5 shrink-0" />}
-					<span role={warning ? "status" : undefined} className="truncate tabular-nums" title={warning ?? label}>
-						{warning ?? label}
+					<Icon className="size-3.5 shrink-0" />
+					<span role={warning ? "status" : undefined} className="truncate tabular-nums" title={label}>
+						{label}
 					</span>
 					<ChevronRight className={cn("ml-auto size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
 				</button>
@@ -44,18 +77,18 @@ export function CommandDock({
 						variant="ghost"
 						size="icon-xs"
 						className="mr-1"
-						title={t("jobs.title")}
-						aria-label={t("jobs.title")}
+						title={panelTitle}
+						aria-label={panelTitle}
 						onClick={onOpenTasks}
 					>
 						<ArrowUpRight />
 					</Button>
 				)}
 			</div>
-			<Collapse open={open} className="max-h-[min(9rem,22dvh)] divide-y overflow-y-auto overscroll-contain border-t">
+			<Collapse open={open} className={cn("divide-y overflow-y-auto overscroll-contain border-t", listClassName)}>
 				{children}
 			</Collapse>
-		</div>
+		</>
 	);
 }
 

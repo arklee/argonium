@@ -1,6 +1,6 @@
 import type { SessionState, SubagentRecord, SubagentStatus, ToolCallState } from "@argonium/shared";
 import { create } from "zustand";
-import { isOwnerAvailable, type SlotOwner, useSlots } from "@/slots/registry";
+import { isOwnerAvailable, type SlotOwner } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { useTranscriptSessionId } from "./transcript/session-context";
 
@@ -22,7 +22,6 @@ export const useNativeLinks = create<{ links?: NativeLinks }>(() => ({}));
 export function useSubagentLinks() {
 	const parent = useTranscriptSessionId();
 	const links = useNativeLinks((s) => s.links);
-	const globalExtensions = useSlots((s) => s.globalExtensions);
 	const enabled = useApp(
 		(s) =>
 			!!parent &&
@@ -33,7 +32,6 @@ export function useSubagentLinks() {
 			isOwnerAvailable(nativeSubagentOwner, {
 				session: s.sessionStates[parent],
 				capabilities: s.connection.capabilities,
-				globalExtensions,
 			}),
 	);
 	const async = useAsyncSubagents();

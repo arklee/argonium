@@ -14,7 +14,6 @@ import { Puzzle } from "lucide-react";
 import { type ComponentType, memo, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RenderBoundary } from "@/components/RenderBoundary";
-import { useGlobalExtensionUi } from "@/slots/global-ui";
 import { workSessionId } from "@/slots/hooks";
 import { publishSlots, type Registration, removeSlot, type SlotLabel, type SlotOwner } from "@/slots/registry";
 import { useApp } from "@/stores/app";
@@ -59,25 +58,18 @@ export const Mount = memo(function Mount({ id, bindings, policy, sessionId, comp
 	const displayId = useApp((s) => (global ? undefined : (sessionId ?? s.activeSessionId)));
 	const owner = useSessionRef(ownerId);
 	const display = useSessionRef(displayId);
-	const namespace = policy.client?.namespace;
-	const local = useApp((s) =>
-		namespace && ownerId ? s.sessionStates[ownerId]?.extensionClients?.[namespace] : undefined,
-	);
-	const remote = useGlobalExtensionUi((s) => (global && namespace ? s.clients[namespace] : undefined));
-	const declaration = global ? remote : local;
-	const [bound, setBound] = useState<{ scope: Scope; declaration: typeof declaration }>();
+	const [scope, setScope] = useState<Scope>();
 	useLayoutEffect(() => {
 		if (bindings.instance.signal.aborted) return;
 		const binding = global
-			? bindings.bind({ kind: "global" }, policy, declaration)
+			? bindings.bind({ kind: "global" }, policy)
 			: owner && display
-				? bindings.bind({ kind: "session", owner, display }, policy, declaration)
+				? bindings.bind({ kind: "session", owner, display }, policy)
 				: undefined;
-		setBound(binding && { scope: binding.scope, declaration });
+		setScope(binding?.scope);
 		return binding?.dispose;
-	}, [bindings, global, owner, display, policy, declaration]);
-	if (!bound || bound.declaration !== declaration) return null;
-	const { scope } = bound;
+	}, [bindings, global, owner, display, policy]);
+	if (!scope) return null;
 	if (scope.signal.aborted || (scope.kind === "session" && (scope.owner !== owner || scope.display !== display)))
 		return null;
 	return (
@@ -193,10 +185,8 @@ export function createGui(
 			if (slot === "settings.section" && (!("scope" in item) || (target !== "global" && target !== "session")))
 				throw new GuiError("invalid");
 			const policy: SlotOwner = { ...owner, target };
-			if (target === "global" && owner.client)
-				policy.capabilities = [...(owner.capabilities ?? []), "ui.extensions.global"];
 			const common = {
-				// A catalog plugin's primary entry retains its original key. External ids are always prefixed.
+				// A catalog plugin's primary entry retains its original key.
 				id: instance.id === `builtin:${item.id}` ? item.id : `${instance.id}:${item.id}`,
 				order: item.order ?? (slot === "settings.section" ? 1000 : 100),
 				owner: policy,

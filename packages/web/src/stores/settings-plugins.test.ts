@@ -3,7 +3,6 @@ import { useSettings } from "./settings";
 
 const { request, error } = vi.hoisted(() => ({ request: vi.fn(), error: vi.fn() }));
 vi.mock("@/stores/app", () => ({ getClient: () => ({ request, hasCapability: () => true }) }));
-vi.mock("@/components/Images", () => ({ readFileAsBase64: vi.fn() }));
 vi.mock("@/i18n", () => ({ t: (key: string) => key }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error } }));
 

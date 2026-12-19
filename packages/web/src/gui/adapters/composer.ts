@@ -3,8 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 import { mentionAtCursor, type Suggestion } from "@/lib/composer-completion";
 import { captureComposer } from "@/lib/composer-insert";
-import { useGlobalExtensionUi } from "@/slots/global-ui";
-import { isOwnerAvailable, type SlotOwner, useSlots } from "@/slots/registry";
+import { isOwnerAvailable, type SlotOwner } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { GuiError } from "../runtime/lifecycle";
 import type { Bindings } from "./bindings";
@@ -106,17 +105,13 @@ const noSuggestions: Suggestion[] = [];
 
 export function usePluginMentionSuggestions(sessionId: string, text: string, cursor: number): Suggestion[] {
 	const entries = useMentionSources((s) => s.entries);
-	const globalExtensions = useSlots((s) => s.globalExtensions);
-	const globalClients = useGlobalExtensionUi((s) => s.clients);
 	const capabilities = useApp((s) =>
 		s.connection?.status === "connected" ? s.connection.capabilities : noCapabilities,
 	);
 	const cwd = useApp((s) => s.sessionStates[sessionId]?.cwd);
 	const readOnly = useApp((s) => !!s.sessionStates[sessionId]?.readOnly);
 	const loadedExtensions = useApp((s) => s.sessionStates[sessionId]?.loadedExtensions);
-	const extensionClients = useApp((s) => s.sessionStates[sessionId]?.extensionClients);
 	const builtinSubagentTools = useApp((s) => s.sessionStates[sessionId]?.builtinSubagentTools);
-	const yieldedBuiltins = useApp((s) => s.sessionStates[sessionId]?.yieldedBuiltins);
 	const present = useApp(
 		(s) => !!s.sessionStates[sessionId] && !s.unloadedSessions[sessionId] && !s.syncingSessions[sessionId],
 	);
@@ -126,43 +121,23 @@ export function usePluginMentionSuggestions(sessionId: string, text: string, cur
 		if (!present || cwd === undefined || !entries.length) return;
 		const match = mentionAtCursor(text, cursor);
 		if (!match) return;
-		const session = { loadedExtensions, extensionClients, builtinSubagentTools, yieldedBuiltins };
+		const session = { loadedExtensions, builtinSubagentTools };
 		const sources = entries
-			.filter((entry) => isOwnerAvailable(entry.owner, { capabilities, globalExtensions, globalClients, session }))
+			.filter((entry) => isOwnerAvailable(entry.owner, { capabilities, session }))
 			.sort((a, b) => a.discovery - b.discovery);
 		if (!sources.length) return;
 		const ref: SessionRef = { id: sessionId, cwd, readOnly };
-		return { match, ref, sources, extensionClients };
-	}, [
-		text,
-		cursor,
-		sessionId,
-		present,
-		cwd,
-		readOnly,
-		entries,
-		capabilities,
-		globalExtensions,
-		globalClients,
-		loadedExtensions,
-		extensionClients,
-		builtinSubagentTools,
-		yieldedBuiltins,
-	]);
+		return { match, ref, sources };
+	}, [text, cursor, sessionId, present, cwd, readOnly, entries, capabilities, loadedExtensions, builtinSubagentTools]);
 
 	const [results, setResults] = useState<{ request: typeof request; items: Suggestion[] }>();
 	useEffect(() => {
 		setResults(undefined);
 		if (!request) return;
-		const { match, ref, sources, extensionClients } = request;
+		const { match, ref, sources } = request;
 		const batches: Suggestion[][] = [];
 		const disposers = sources.map((entry, index) => {
-			const namespace = entry.owner.client?.namespace;
-			const { scope, dispose } = entry.bindings.bind(
-				{ kind: "session", owner: ref, display: ref },
-				entry.owner,
-				namespace ? extensionClients?.[namespace] : undefined,
-			);
+			const { scope, dispose } = entry.bindings.bind({ kind: "session", owner: ref, display: ref }, entry.owner);
 			const run = async () => {
 				if (scope.kind !== "session") return;
 				try {

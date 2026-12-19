@@ -13,7 +13,7 @@ import { startLive, type VoiceSource } from "@/lib/live-voice";
 import { microphoneHint } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
-import { openSettings } from "@/stores/settings";
+import { canManageAiServices, openSettings } from "@/stores/settings";
 
 type Review = { text: string; steering: boolean; decide: (yes: boolean) => void };
 type Caption = { speaker: "user" | "assistant"; text: string; at: number };
@@ -45,6 +45,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("audio.live"),
 	);
 	const setup = useVoiceSetup(supported, false);
+	const canConfigure = useApp((s) => canManageAiServices(s.connection));
 	const [call, setCall] = useState<Call>();
 	const [muted, setMuted] = useState(false);
 	const { meter, ready: hasLevels, push, reset } = useVoiceMeter(9);
@@ -97,7 +98,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 			c.abort();
 			const hint = microphoneHint(err);
 			toast.error(hint ? i18n.t(hint) : t("failed", { error: err instanceof Error ? err.message : String(err) }), {
-				action: { label: t("settings"), onClick: configure },
+				action: canConfigure ? { label: t("settings"), onClick: configure } : undefined,
 			});
 		};
 		function ready(status: "running" | "idle") {
@@ -172,6 +173,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 	const model = session.model?.id ?? t("developer");
 	if (!call) {
 		const source = setup.source;
+		if (!canConfigure && (!source || setup.failed)) return <DictationButton sessionId={sessionId} />;
 		const label = source ? t("callHint", { name: source.name, mode: t(setup.prefs.mode) }) : t("configure");
 		return (
 			<DictationButton sessionId={sessionId}>

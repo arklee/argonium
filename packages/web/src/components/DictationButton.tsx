@@ -9,7 +9,7 @@ import { captureComposer } from "@/lib/composer-insert";
 import { dictationHint, startDictation } from "@/lib/dictation";
 import { hasShortcutOverlay } from "@/lib/shortcuts";
 import { getClient, useApp } from "@/stores/app";
-import { openSettings } from "@/stores/settings";
+import { canManageAiServices, openSettings } from "@/stores/settings";
 
 const BARS = 24;
 
@@ -125,7 +125,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 			const hint = dictationHint(error);
 			toast.error(hint ? t(hint) : t("dictation.failed", { error: errorText(error) }), {
 				action:
-					hint === "dictation.endpointMissing"
+					hint === "dictation.endpointMissing" && canManageAiServices(client.connection)
 						? { label: t("settings.aiServices.title"), onClick: () => openSettings("aiServices") }
 						: undefined,
 			});

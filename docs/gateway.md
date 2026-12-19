@@ -43,6 +43,8 @@
 
 ## 模型与编辑工具
 
+网关创建者可在[系统提示词与 HTTP 代理](settings-audit-and-prompt-design.md)中配置所有项目共用的角色、`<rules>` 段与出站 HTTP 策略。[提示词组装](../packages/gateway/src/prompt.ts)按请求读取配置，不改变审批、沙箱或工具列表。[代理](../packages/gateway/src/proxy.ts)不改动网关进程环境或终端配置。
+
 [模型适配](../packages/gateway/src/model-harness.ts)只选择编辑接口。按当前对话实际使用的模型 ID 识别 GPT（含 `openai/`、`openai-codex/` 前缀），提供 `apply_patch`。其他模型和未知别名使用 `edit`、`write`。切模型与切工具同时生效，运行中的工具循环沿用原模型。工具说明和 Code Mode 的编辑入口跟随选择。读取、命令、沙箱策略和授权范围保持独立。
 
 [文件操作](../packages/gateway/src/file-operations.ts)先列出涉及的路径，再统一检查只读、计划文件例外、受保护路径和工作区范围。移动会核对源和目标。需要审批时展示整批差异，逐个检查文件版本。已有授权仍按原工具名匹配。新接口不会继承另一个编辑工具的授权。

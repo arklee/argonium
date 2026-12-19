@@ -91,7 +91,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	const terminal = openTerminal.useCommand(cwd);
 	const { canOpenLocal, openLocalPath, revealLocalPath } = useDesktopActions();
 	const trashLocalPath = useDesktop((s) => s.trashLocalPath);
-	const canTrash = useDesktop((s) => !!localFiles(s)?.trashItem);
+	const canTrash = !!localFiles()?.trashItem;
 	const [dirs, setDirs] = useState<Record<string, Dir>>({});
 	const [root, setRoot] = useState<string>();
 	const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; items: { path: string; name: string }[] }>();

@@ -239,14 +239,36 @@ export function agentInfo(agent: AgentDefinition): SubagentInfo {
 		...(agent.tools ? { tools: agent.tools } : {}),
 		...(agent.model ? { model: agent.model } : {}),
 		...(agent.thinking ? { thinking: agent.thinking as never } : {}),
-		...(agent.readOnly ? { permissionMode: "read-only" as never } : {}),
+		...(agent.readOnly ? { permissionMode: "read-only" as const } : {}),
 		...(agent.maxTurns ? { maxTurns: agent.maxTurns } : {}),
 		...(agent.warnings ? { warnings: agent.warnings } : {}),
 	};
 }
 
+const presetFields = new Set<string>([
+	"originalName",
+	"name",
+	"description",
+	"displayName",
+	"color",
+	"systemPrompt",
+	"tools",
+	"model",
+	"thinking",
+	"permissionMode",
+	"inheritContext",
+	"maxTurns",
+] satisfies (keyof SubagentPresetInput)[]);
+
 /** Write one of a person's own types. Renaming removes the file of the old name. */
 export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefinition {
+	for (const field of Object.keys(preset)) {
+		if (!presetFields.has(field)) throw new Error(`Unsupported subagent preset field: ${field}`);
+	}
+	if (preset.permissionMode !== undefined && preset.permissionMode !== "read-only")
+		throw new Error("Unsupported permissionMode: omit it to inherit or use read-only.");
+	if (preset.maxTurns !== undefined && (!Number.isSafeInteger(preset.maxTurns) || preset.maxTurns < 1))
+		throw new Error("maxTurns must be a positive integer.");
 	const name = preset.name.trim().toLowerCase();
 	if (!NAME.test(name))
 		throw new Error("A type's name is lowercase letters, digits and dashes, starting with a letter, at most 40 long.");
@@ -254,11 +276,17 @@ export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefin
 	const dir = agentsDirOf(home);
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, `${name}.md`);
+	// Isolation is file-only; editing (including renaming) must not move work back into the main checkout.
+	const before = preset.originalName?.trim().toLowerCase() || name;
+	if (!NAME.test(before)) throw new Error("Invalid originalName.");
+	const originalPath = join(dir, `${before}.md`);
+	const isolation = readDefinition(originalPath, "user")?.isolation;
 	writeFileSync(
 		path,
 		fileOf({
 			name,
 			description: preset.description,
+			isolation,
 			inheritContext: preset.inheritContext,
 			...(preset.displayName ? { displayName: preset.displayName } : {}),
 			...(preset.color ? { color: preset.color } : {}),
@@ -270,8 +298,7 @@ export function saveAgent(home: string, preset: SubagentPresetInput): AgentDefin
 			systemPrompt: preset.systemPrompt,
 		}),
 	);
-	const before = preset.originalName?.trim().toLowerCase();
-	if (before && before !== name && NAME.test(before)) rmSync(join(dir, `${before}.md`), { force: true });
+	if (before !== name) rmSync(originalPath, { force: true });
 	return readDefinition(path, "user")!;
 }
 

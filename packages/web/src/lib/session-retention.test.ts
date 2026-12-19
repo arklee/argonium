@@ -16,7 +16,7 @@ function setup(view: Partial<CacheView> = {}) {
 	const summaries: SessionSummary[] = [];
 	const opening = new Set<string>();
 	const syncing = new Set<string>();
-	const context = { connected: true, globalClients: {}, ...view };
+	const context = { connected: true, ...view };
 	const detach = vi.fn(async (id: string) => {
 		states.delete(id);
 		cache.forget(id);
@@ -81,8 +81,8 @@ it("trims in visit order using the latest state, excluding protected sessions fr
 	expect(detach).toHaveBeenLastCalledWith("writing");
 });
 
-it("preserves visible children and parents, active subagent hosts and the last settings host", () => {
-	const { add, fill, detach, context, cache } = setup();
+it("preserves visible children and parents, active subagent hosts", () => {
+	const { add, fill, detach, cache } = setup();
 	add("parent");
 	add("child", { readOnly: true, parentSessionId: "parent" });
 	const release = cache.hold("child");
@@ -103,16 +103,11 @@ it("preserves visible children and parents, active subagent hosts and the last s
 			},
 		],
 	});
-	const extensionClients = { example: { moduleHash: "module", contributes: [] } };
-	add("older", { extensionClients });
-	add("newer", { extensionClients });
+	add("older");
+	add("newer");
 	fill();
 	vi.runAllTimers();
-	expect(detach.mock.calls.flat()).toEqual(["older"]);
-	context.globalClients = extensionClients;
-	cache.schedule();
-	vi.runAllTimers();
-	expect(detach).toHaveBeenLastCalledWith("newer");
+	expect(detach.mock.calls.flat()).toEqual(["older", "newer"]);
 	release();
 	vi.runAllTimers();
 	expect(detach.mock.calls.flat()).toEqual(["older", "newer", "parent", "child"]);

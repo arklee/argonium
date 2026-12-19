@@ -31,10 +31,9 @@ it("keeps the current provider first when it has results, not as an empty headin
 	expect([...modelGroups(models, labels, "mini", options).keys()]).toEqual(["personal"]);
 });
 
-it("search can go beyond enabled models without mixing up favorites across accounts", () => {
-	const enabled = new Map([[modelKey(work), work]]);
+it("keeps favorites separate across accounts when browsing and searching", () => {
 	const favorites = new Set([modelKey(personal)]);
-	expect(modelRows(modelGroups(models, labels, "", { enabled })).rows).toEqual([work]);
-	expect(modelGroups(models, labels, "", { enabled, favorites }).size).toBe(0);
-	expect(modelRows(modelGroups(models, labels, "astra", { enabled, favorites }), "").rows).toEqual([personal]);
+	expect(modelRows(modelGroups(models, labels, "", { favorites }), "").rows).toEqual([personal]);
+	expect(modelRows(modelGroups(models, labels, "astra", { favorites }), "").rows).toEqual([personal]);
+	expect(modelGroups(models, labels, "work", { favorites }).size).toBe(0);
 });

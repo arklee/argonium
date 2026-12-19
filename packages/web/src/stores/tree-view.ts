@@ -190,7 +190,6 @@ function sameNode(n: SessionTreeNodeSummary, d: SessionTreeNodeSummary) {
 			(key, i) =>
 				key === d.entryIds[i] &&
 				n.steps[i]?.label === d.steps[i]?.label &&
-				n.steps[i]?.hasLiveHttp === d.steps[i]?.hasLiveHttp &&
 				n.steps[i]?.timestamp === d.steps[i]?.timestamp,
 		)
 	);

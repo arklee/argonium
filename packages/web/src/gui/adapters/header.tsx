@@ -27,7 +27,7 @@ export function HeaderActions({ sessionId, position }: { sessionId: string; posi
 
 type ActionProps = { scope: SessionScope; bindings: Bindings };
 
-/** No active-session lookup, implicit attach or retry. Both methods are baseline RPCs. */
+/** No active-session lookup, implicit attach or retry. */
 export function sessionActions({ scope, bindings }: ActionProps) {
 	const { client } = bindings;
 	const available = () => {
@@ -38,9 +38,13 @@ export function sessionActions({ scope, bindings }: ActionProps) {
 			return false;
 		}
 	};
-	const run = async (send: (sessionId: string) => Promise<unknown>) => {
+	const mcp = async (server: string, action: McpAction | "exposure", exposure?: McpExposure) => {
 		try {
-			await send(bindings.requireWritable(scope));
+			const sessionId = bindings.requireWritable(scope);
+			if (!useApp.getState().sessionStates[sessionId]?.mcp?.servers.some((item) => item.name === server))
+				throw new GuiError("unavailable");
+			const { error } = await client.request("sessions.mcpAction", { sessionId, server, action, exposure });
+			if (error) throw new Error(error);
 		} catch (error) {
 			if (scope.signal.aborted) return;
 			const { code, message } = asGuiError(error);
@@ -53,14 +57,7 @@ export function sessionActions({ scope, bindings }: ActionProps) {
 	};
 	return {
 		available,
-		clear: () => run((sessionId) => client.request("sessions.clearDiagnostics", { sessionId })),
-		mcp: (server: string, action: McpAction | "exposure", exposure?: McpExposure) =>
-			run(async (sessionId) => {
-				if (!useApp.getState().sessionStates[sessionId]?.mcp?.servers.some((item) => item.name === server))
-					throw new GuiError("unavailable");
-				const { error } = await client.request("sessions.mcpAction", { sessionId, server, action, exposure });
-				if (error) throw new Error(error);
-			}),
+		mcp,
 		manage() {
 			if (!available()) return;
 			const session = useApp.getState().sessionStates[scope.owner.id];
@@ -82,15 +79,8 @@ function useWritable(scope: SessionScope) {
 function Diagnostics(props: ActionProps) {
 	const reports = useApp((s) => s.sessionStates[props.scope.owner.id]?.diagnostics);
 	const homeDir = useApp((s) => s.environment?.homeDir);
-	const writable = useWritable(props.scope);
 	if (!reports?.length) return null;
-	return (
-		<DiagnosticsPanel
-			diagnostics={reports}
-			homeDir={homeDir}
-			clear={writable ? sessionActions(props).clear : undefined}
-		/>
-	);
+	return <DiagnosticsPanel diagnostics={reports} homeDir={homeDir} />;
 }
 
 function Servers(props: ActionProps) {

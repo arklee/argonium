@@ -2,7 +2,6 @@ import type { SessionState } from "@argonium/shared";
 import { ChevronRight, Eye, Folder, MessageSquare } from "lucide-react";
 import { Fragment, memo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AnsiBlock } from "@/components/AnsiBlock";
 import { Composer } from "@/components/Composer";
 import { Mark } from "@/components/conversation/Mark";
 import { SessionContent } from "@/components/conversation/SessionContent";
@@ -145,10 +144,6 @@ function Frame({ session }: { session: SessionState }) {
 						{empty ? (
 							// A blank session: greeting, folder and composer sit together in the middle, like a draft.
 							<div className="flex min-h-0 flex-[1] flex-col items-center justify-end gap-4 px-6 pb-7 text-center">
-								{session.extensionChrome?.header?.length ? (
-									// pi's setHeader: shown at the start of a session, above the chat.
-									<AnsiBlock lines={session.extensionChrome.header} className="mb-4 max-w-full text-left" />
-								) : null}
 								<Mark className="size-11 text-primary" />
 								<h1 className="text-[clamp(22px,4cqi,30px)] font-semibold tracking-tight">{t("chat.welcome")}</h1>
 								<ModelSetupHint />

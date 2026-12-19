@@ -9,28 +9,24 @@ import type {
 	ArgonSettings,
 	AuthFlow,
 	AuthType,
+	ConnectionState,
 	GlobalEvent,
+	MethodResult,
 	PiSettings,
 	PluginDetail,
 	PluginInfo,
 	PluginMarketItem,
 	PluginsStatus,
 	PluginUpdateInfo,
-	ProjectPiSettings,
-	ProjectSettingsInfo,
 	ProviderAccountUsage,
 	ProviderCheckinResult,
 	ProviderInfo,
-	ProxyStatus,
-	ResourceSettings,
-	SearchToolName,
 	SearchToolsStatus,
 	SubagentInfo,
 	SubagentPresetInput,
 } from "@argonium/shared";
 import { toast } from "sonner";
 import { create } from "zustand";
-import { readFileAsBase64 } from "@/components/Images";
 import { isPinnedPluginSpec, pluginSearchState, splitPluginSpec } from "@/lib/plugin-update";
 import { getClient, useApp } from "@/stores/app";
 
@@ -43,27 +39,16 @@ export type SettingsSection =
 	| "general"
 	| "appearance"
 	| "conversation"
+	| "prompt"
 	| "accounts"
 	| "mcp"
 	| "permissions"
 	| "plugins"
-	| "resources"
-	| "extensions"
 	| "subagents"
 	| "archived"
 	| "about"
 	// Sections registered through the settings.section slot (decisions D28).
 	| (string & {});
-
-interface SettingsData {
-	project?: ProjectSettingsInfo;
-	/** The project's private Argon settings (with a cwd). */
-	argonProject?: ArgonProjectSettings;
-	pi: PiSettings;
-	resources: ResourceSettings[];
-	argon: ArgonSettings;
-	proxyStatus?: ProxyStatus;
-}
 
 interface PluginsData {
 	plugins: PluginInfo[];
@@ -84,21 +69,21 @@ export interface ProviderAccountState {
 
 interface SettingsState {
 	open: boolean;
+	dirtySection?: "prompt" | "general";
 	scope: "global" | "project";
-	setScope(scope: "global" | "project"): void;
-	updateProject(set: Partial<ProjectPiSettings>, unset?: (keyof ProjectPiSettings)[]): Promise<void>;
+	setMcpScope(scope: "global" | "project"): void;
 	section: SettingsSection;
 	/** Until a tab is chosen, show accounts if plugins are installed and the catalog otherwise. */
 	pluginsTab: "accounts" | "plugins" | undefined;
 	setPluginsTab(tab: "accounts" | "plugins"): void;
-	/** Project whose settings files are shown under Resources (the active session's cwd). */
+	/** Project for MCP settings and subagent discovery. */
 	cwd: string | undefined;
 	providers: ProviderInfo[] | undefined;
 	providerAccounts: Record<string, ProviderAccountState>;
 	flows: Record<string, AuthFlow>;
 	/** Accounts added with `accounts.add`, by account provider id → base provider id, while their sign-in shows. */
 	pendingAccounts: Record<string, string>;
-	settings: SettingsData | undefined;
+	settings: MethodResult<"settings.get"> | undefined;
 	settingsError?: string;
 	plugins: PluginsData | undefined;
 	/** The community catalog (empty query), kept for the app's lifetime and refreshed in the background. */
@@ -107,16 +92,16 @@ interface SettingsState {
 	pluginUpdates: { at: number; byName: Record<string, PluginUpdateInfo> } | undefined;
 	checkingPluginUpdates: boolean;
 	updatingAllPlugins: boolean;
-	/** rg / fd on the backend machine; kept current by `tools_status` events once fetched. */
+	/** Read-only rg / fd availability on the gateway. */
 	tools: SearchToolsStatus | undefined;
 	subagents: SubagentInfo[] | undefined;
 	/** Custom subagents switch as the backend reports it (`subagents.customize`); undefined on older backends. */
 	subagentsCustomize: boolean | undefined;
 	/** Opaque backend path of the user agents directory (display only). */
 	subagentsDir: string | undefined;
+	defaultMaxTurns: number | undefined;
 
-	/** `scope` defaults to the last one used (global when there is no `cwd`). */
-	show(section?: SettingsSection, cwd?: string, scope?: "global" | "project"): void;
+	show(section?: SettingsSection, cwd?: string): void;
 	close(): void;
 	setSection(section: SettingsSection): void;
 	onGlobalEvent(event: GlobalEvent): void;
@@ -159,12 +144,23 @@ interface SettingsState {
 	enablePlugins(): Promise<void>;
 	disablePlugins(): Promise<void>;
 
-	/** Fetch rg / fd status; with `notify`, toast once about a tool that failed to download. */
-	refreshTools(notify?: boolean): Promise<void>;
-	/** Download missing or failed tools in the background (progress arrives as events). */
-	installTools(mirror?: string): Promise<void>;
-	/** Install a file the user fetched elsewhere (archive or binary, checked against pinned checksums). */
-	uploadTool(tool: SearchToolName, file: File): Promise<boolean>;
+	refreshTools(): Promise<void>;
+}
+
+export function canManageProviders(connection: ConnectionState | undefined): boolean {
+	return (
+		connection?.status === "connected" &&
+		(!connection.capabilities.includes("collaboration.roles") ||
+			connection.capabilities.includes("collaboration.owner"))
+	);
+}
+
+export function canManageAiServices(connection: ConnectionState | undefined): boolean {
+	return (
+		connection?.status === "connected" &&
+		connection.capabilities.includes("aiServices") &&
+		canManageProviders(connection)
+	);
 }
 
 function errorMessage(error: unknown): string {
@@ -173,6 +169,7 @@ function errorMessage(error: unknown): string {
 
 let settingsRead = 0;
 const initial = {
+	dirtySection: undefined,
 	scope: "global" as const,
 	providers: undefined,
 	providerAccounts: {},
@@ -190,7 +187,13 @@ const initial = {
 	subagents: undefined,
 	subagentsCustomize: undefined,
 	subagentsDir: undefined,
+	defaultMaxTurns: undefined,
 };
+
+function canLeaveDraft({ dirtySection }: SettingsState, next?: string) {
+	if (!dirtySection || next === dirtySection) return true;
+	return window.confirm(t(dirtySection === "prompt" ? "settings.prompt.discard" : "settings.general.proxyDiscard"));
+}
 
 export const useSettings = create<SettingsState>((set, get) => ({
 	open: false,
@@ -198,32 +201,39 @@ export const useSettings = create<SettingsState>((set, get) => ({
 	cwd: undefined,
 	...initial,
 
-	show(section, cwd, scope) {
+	show(section = get().section, cwd) {
+		if (section === "prompt" && !useApp.getState().hasCapability("settings.prompt")) section = "general";
+		if (!canLeaveDraft(get(), section)) return;
 		set({
 			open: true,
+			dirtySection: section === get().dirtySection ? get().dirtySection : undefined,
 			cwd,
+			section,
 			...(cwd !== get().cwd ? { settings: undefined, settingsError: undefined } : {}),
-			scope: cwd ? (scope ?? get().scope) : "global",
+			scope: cwd && section === "mcp" ? get().scope : "global",
 		});
-		if (section) get().setSection(section);
 		void get().refreshSettings();
 		void get().refreshProviders();
-		void get().refreshFlows();
-		void get().refreshPlugins();
-		void get().refreshTools();
+		if (canManageProviders(useApp.getState().connection)) {
+			void get().refreshFlows();
+			void get().refreshPlugins();
+			void get().refreshTools();
+		}
 		void get().refreshSubagents();
 	},
-	setScope(scope) {
-		set({ scope });
+	setMcpScope(scope) {
+		set({ scope: get().cwd ? scope : "global" });
 	},
 	close() {
-		set({ open: false });
+		if (canLeaveDraft(get())) set({ open: false, dirtySection: undefined });
 	},
 	setSection(section) {
-		// MCP can edit a project file even when other settings are global only.
-		if (get().section === "mcp" && section !== "mcp" && !useApp.getState().hasCapability("settings.project"))
-			set({ section, scope: "global" });
-		else set({ section });
+		if (!canLeaveDraft(get(), section)) return;
+		set({
+			section,
+			dirtySection: section === get().dirtySection ? get().dirtySection : undefined,
+			scope: section === "mcp" ? get().scope : "global",
+		});
 	},
 	setPluginsTab(pluginsTab) {
 		set({ pluginsTab });
@@ -254,14 +264,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
 			const plugins = get().plugins;
 			if (plugins) set({ plugins: { ...plugins, status: event.status } });
 		}
-		if (event.type === "tools_status") {
-			set({ tools: event.status });
-			notifyToolFailures(event.status);
-		}
 		if (event.type === "mcp_config_changed" && get().open) {
-			void get().refreshSettings();
-		}
-		if (event.type === "resources_changed" && get().open) {
 			void get().refreshSettings();
 		}
 		if (event.type === "model_defaults_changed" && get().open) void get().refreshSettings();
@@ -313,8 +316,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
 			return;
 		}
 		try {
-			const { agents, customize, agentsDir } = await getClient().request("subagents.list", { cwd: get().cwd });
-			set({ subagents: agents, subagentsCustomize: customize, subagentsDir: agentsDir });
+			const { agents, customize, agentsDir, defaultMaxTurns } = await getClient().request("subagents.list", {
+				cwd: get().cwd,
+			});
+			set({ subagents: agents, subagentsCustomize: customize, subagentsDir: agentsDir, defaultMaxTurns });
 		} catch {
 			set({ subagents: [] });
 		}
@@ -393,7 +398,6 @@ export const useSettings = create<SettingsState>((set, get) => ({
 	},
 
 	async updatePi(patch) {
-		const cwd = get().cwd;
 		const current = get().settings;
 		if (current) set({ settings: { ...current, pi: { ...current.pi, ...patch } } });
 		try {
@@ -407,24 +411,6 @@ export const useSettings = create<SettingsState>((set, get) => ({
 			toast.error(t("notifications.save", { error: errorMessage(e) }));
 		}
 		await get().refreshSettings();
-		if ("enabledModels" in patch) await refreshModelScopes(cwd);
-	},
-	async updateProject(patch, unset) {
-		const cwd = get().cwd;
-		if (!cwd) return;
-		const current = get().settings;
-		if (current?.project) {
-			const values = { ...current.project.values, ...patch };
-			for (const key of unset ?? []) delete values[key];
-			set({ settings: { ...current, project: { ...current.project, values } } });
-		}
-		try {
-			await getClient().request("settings.updateProject", { cwd, set: patch, unset });
-		} catch (e) {
-			toast.error(t("notifications.save", { error: errorMessage(e) }));
-		}
-		await get().refreshSettings();
-		if ("enabledModels" in patch || unset?.includes("enabledModels")) await refreshModelScopes(cwd);
 	},
 	async updateArgon(patch) {
 		const current = get().settings;
@@ -435,7 +421,6 @@ export const useSettings = create<SettingsState>((set, get) => ({
 			toast.error(t("notifications.save", { error: errorMessage(e) }));
 		}
 		await get().refreshSettings();
-		if ("presetsEnabled" in patch) void useApp.getState().refreshPresets();
 	},
 
 	async login(providerId, type) {
@@ -692,62 +677,19 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		}
 	},
 
-	async refreshTools(notify) {
+	async refreshTools() {
+		const { connection } = useApp.getState();
 		try {
 			const { status } = await getClient().request("tools.status", {});
-			set({ tools: status });
-			if (notify) notifyToolFailures(status);
+			if (connection === useApp.getState().connection) set({ tools: status });
 		} catch {
-			// Older backends have no tools.* methods; the section then shows nothing to manage.
-		}
-	},
-	async installTools(mirror) {
-		try {
-			const { status } = await getClient().request("tools.install", { mirror });
-			set({ tools: status });
-		} catch (e) {
-			toast.error(errorMessage(e));
-		}
-	},
-	async uploadTool(tool, file) {
-		try {
-			const data = await readFileAsBase64(file);
-			const { status } = await getClient().request("tools.upload", { tool, name: file.name, data });
-			set({ tools: status });
-			toast.success(t("settings.tools.uploaded", { tool, name: file.name }));
-			return true;
-		} catch (e) {
-			toast.error(t("settings.tools.uploadFailed", { error: errorMessage(e) }));
-			return false;
+			if (connection === useApp.getState().connection) set({ tools: undefined });
 		}
 	},
 }));
 
-/** Each failure (tool + error) is announced once per page; the settings section shows it in full. */
-const announcedFailures = new Set<string>();
-function notifyToolFailures(status: SearchToolsStatus): void {
-	const fresh = status.tools.filter((tool) => {
-		if (tool.state !== "failed") return false;
-		const key = `${tool.tool}\n${tool.error ?? ""}`;
-		if (announcedFailures.has(key)) return false;
-		announcedFailures.add(key);
-		return true;
-	});
-	if (!fresh.length) return;
-	toast.warning(t("settings.tools.failedToast", { tools: fresh.map((tool) => tool.tool).join(", ") }), {
-		id: "search-tools-failed",
-		description: t("settings.tools.failedToastDescription"),
-		duration: 15_000,
-		action: { label: t("settings.tools.openSettings"), onClick: () => openSettings("general") },
-	});
-}
-
-/** Open settings for the active session's project, or (with `cwd`) for that project, in project scope. */
-export function openSettings(section?: SettingsSection, cwd?: string): void {
-	if (cwd) {
-		useSettings.getState().show(section, cwd, "project");
-		return;
-	}
+/** Open settings with the active session's project available to MCP. */
+export function openSettings(section?: SettingsSection): void {
 	const app = useApp.getState();
 	const state = app.activeSessionId ? app.sessionStates[app.activeSessionId] : undefined;
 	// A folderless session's directory is not a project: no project-level settings for it (D53).
@@ -759,12 +701,4 @@ export function latestFlow(flows: Record<string, AuthFlow>, providerId: string):
 	return Object.values(flows)
 		.filter((f) => f.providerId === providerId)
 		.sort((a, b) => b.startedAt - a.startedAt)[0];
-}
-
-async function refreshModelScopes(cwd: string | undefined): Promise<void> {
-	const app = useApp.getState();
-	const activeCwd = app.activeSessionId ? app.sessionStates[app.activeSessionId]?.cwd : undefined;
-	await Promise.all(
-		[...new Set([cwd, activeCwd])].filter((path): path is string => !!path).map((path) => app.refreshModelScope(path)),
-	);
 }

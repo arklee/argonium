@@ -261,7 +261,9 @@ export class LoadedSession {
 	}
 
 	snapshot(): SessionSnapshot {
-		return { state: this.state, seq: this.seq };
+		// Earlier protocol 5 composers read .length on these unconditionally.
+		const state = { ...this.state, statusEntries: [], widgets: [] };
+		return { state, seq: this.seq };
 	}
 
 	/** Events after `sinceSeq`, or undefined when the buffer no longer reaches back that far. */

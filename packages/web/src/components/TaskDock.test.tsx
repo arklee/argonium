@@ -74,10 +74,10 @@ it("keeps the permission warning visible while folded and every running command 
 	expect(useSidePanel.getState()).toMatchObject({ open: true, selected: "job:parent:a9af9b" });
 });
 
-it("shows individual subagent activity and keeps held results deliverable", async () => {
+it("folds subagents into one summary while keeping approvals, the panel and held results accessible", async () => {
 	await setLanguagePreference("zh-CN");
 	const agent = { id: "a", agent: "Explore", handle: "alpha", description: "inspect", status: "running" as const };
-	const html = renderToStaticMarkup(
+	const dock = (
 		<SubagentDock
 			busy={false}
 			open={vi.fn()}
@@ -88,9 +88,21 @@ it("shows individual subagent activity and keeps held results deliverable", asyn
 				{ ...agent, id: "b", handle: "bravo", description: "test", waitingApproval: true, stop: vi.fn() },
 				{ ...agent, id: "c", delivery: "held", status: "completed" },
 				{ ...agent, id: "d", handle: "delta", description: "build", stop: vi.fn() },
+				{ ...agent, id: "e", handle: "echo", status: "queued" },
 			]}
-		/>,
+		/>
 	);
+	const folded = renderToStaticMarkup(dock);
+	expect(folded).toContain('aria-expanded="false"');
+	expect(folded).toContain("4 个子代理 · 1 个等待审批 · 运行中 2 · 排队中 1");
+	expect(folded).toContain('aria-label="显示全部子代理"');
+	expect(folded).toContain("现在交给 agent");
+	expect(folded).not.toContain("reading files");
+	expect(folded).not.toContain("停止子代理");
+
+	const { Collapse } = disclosure;
+	vi.spyOn(disclosure, "Collapse").mockImplementationOnce((props) => <Collapse {...props} open />);
+	const html = renderToStaticMarkup(dock);
 	expect(html).toContain(">reading files</span>");
 	expect(html).toContain(">等待审批</span>");
 	expect(html).toContain('class="sr-only">运行中</span>');

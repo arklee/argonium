@@ -4,12 +4,7 @@
 
 ## 两个入口
 
-| 入口                 | 运行路径                                                                                                                     | 能说明什么                                                                                                                                                           |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 默认客户端           | [index.html](../packages/web/index.html) → [main.tsx](../packages/web/src/main.tsx) → [App.tsx](../packages/web/src/App.tsx) | 浏览器和桌面共同使用，接真实网关。React 19、Vite、Tailwind 4、Radix、Zustand 等依赖见 [Web 清单](../packages/web/package.json)。                                     |
-| 当前工作树的静态原型 | `packages/web/prototype.html` → `packages/web/src/next/main.tsx` → 同目录的 `App.tsx`、`data.ts`                             | 可在 Vite 开发服务访问 `/prototype.html`。样例数据和组件内状态演示分组、按状态查看、详略三档、回答请求、按会话开标签和窄屏切换。没有接入会话镜像、真实审批或工作区。 |
-
-原型的 9 个文件在本次盘点时均未跟踪，单独检出基线提交不会得到它们。[tsconfig](../packages/web/tsconfig.json) 包含 `src`，所以文件存在时也参加类型检查。[Vite 配置](../packages/web/vite.config.ts) 没有指定第二个构建入口，本次构建只生成了一个 HTML 入口。对照[重构草稿](ui-redesign.md)时要分别看原型交互、生产路径和尚无实现的设想。
+浏览器和 Tauri 桌面窗口都使用 [index.html](../packages/web/index.html) → [main.tsx](../packages/web/src/main.tsx) → [App.tsx](../packages/web/src/App.tsx)，连接真实网关。早期盘点里的静态原型 `prototype.html` 不在当前源码中，不能用来判断功能是否可用。
 
 ## 体验第一阶段
 
@@ -60,6 +55,12 @@
 3. **规划。** 输入区开启「规划模式」后，助手可调查和编写计划。提交的[计划卡片](../packages/web/src/components/PlanApprovalCard.tsx)先在对话里展示。点「审阅计划」在右栏读原文，点「展开审阅」扩大阅读区域，宽度足够时显示标题目录。窄屏可点「对话」返回。每个会话复用一个计划标签，和上一阶段的代码审阅分开。
 4. **决定。** 「提出修改」可填写意见并退回。对话和侧栏共享这份草稿。「开始实施」在当前会话继续。「新会话实施」直接启动，通知里的「打开」只负责切到新会话。已处理的标签保留提交时的文本和处理结果。点「打开文件」看磁盘上的文件，若版本已变，需退回修改后再审阅。[网关检查与沙箱范围](gateway.md#规划模式的边界)
 
+## 系统提示词与代理
+
+网关创建者点击左下角齿轮，在「Agent → 系统提示词」编辑角色和通用规则，也可以搜索 `rules`。清空规则表示不发送这一段，恢复默认则使用网关的默认规则。保存后，已有对话的下一次模型请求也生效。
+
+「通用 → 网络 → HTTP 代理」提供自动、直连和手动模式，作用于网关发出的模型与 AI 服务 HTTP 请求。两个入口都需要网关提供对应能力。[保存、权限与适用范围](settings-audit-and-prompt-design.md)
+
 ## 管理账号和选择模型
 
 在设置的「模型」分组下，「内置供应商」用于添加账号和兼容接口，「Magpie 插件」用于安装社区插件和登录插件账号。两者的模型都能在会话中直接选择。
@@ -77,7 +78,7 @@
 - **联网搜索**可跟随当前对话模型、固定搜索模型或使用独立搜索服务。跟随模式下，当前模型不支持搜索时不会切换到其他账号。支持读取网页正文的来源还会提供 `url_context`。查询词和要读取的网址会发给所选服务。
 - **语音输入**启用后，点击输入框旁的麦克风开始录音。音频通过网关发给转写服务，转写文字插入草稿，确认后再发送。网页需要 HTTPS 或 localhost。设置里的「试录音」也会调用转写服务，结果只显示在设置页。
 - **图像生成**复用 ChatGPT、OpenAI 或兼容接口。模型调用时会把提示词发给该服务，生成结果直接显示在对话中，不会自动写入工作区。
-  - 每个供应商分别记住上次保存的模型。内置 GPT Image 2.6 和 2.5 的 Flare、Sunburst 等预设，也可手填 ID。OpenAI API 可按需刷新模型列表，勾选标记表示该账号的列表中包含这个 ID。检查配置不会实际生图。
+  - 每个供应商分别记住上次保存的模型。内置 GPT Image 2.6 和 2.5 的 Flare、Sunburst 等常用模型 ID，也可手填 ID。OpenAI API 可按需刷新模型列表，勾选标记表示该账号的列表中包含这个 ID。检查配置不会实际生图。
   - Codex 订阅默认沿用 Codex 客户端的 `gpt-image-2` 请求。订阅服务可能忽略请求的版本。展开生图详情可以对照请求的模型 ID 和服务端返回的模型 ID。未返回时不会推断实际版本，也不会自动换用付费 API。
 
 「检查配置」只检查来源与凭据是否可读取，不验证远端服务或额度。实际调用可能计费。独立服务密钥保存在网关数据目录的 `ai-services.json` 中，客户端只能查看密钥状态。也可在网关环境里设置 `TAVILY_API_KEY`、`BRAVE_API_KEY`、`BOCHA_API_KEY`、`OLLAMA_API_KEY`、`GROQ_API_KEY`、`SILICONFLOW_API_KEY` 或 `ZHIPU_API_KEY`。页面中保存的独立密钥优先。更改自定义转写接口地址时，需重新填写该地址所需的密钥。
@@ -106,7 +107,7 @@
 
 [网关切换器](../packages/web/src/components/EnvironmentSwitcher.tsx) 用 URL 记住连接，直连可探测健康状态。切换通常整页重载。忘记本机记录与在服务端吊销设备是不同操作。连接令牌、URL 和已保存网关在浏览器 localStorage 的 `argon.token`、`argon.backendUrl`、`argon.gateways` 中，保留了旧前缀。
 
-桌面主进程从本机网关启动时把地址和令牌交给同一个页面。当前 [preload](../packages/desktop/src/preload.cjs) 提供主题、通知、网关模式和仅本机模式的目录选择、打开、定位、移入废纸篓等功能。[desktop store](../packages/web/src/stores/desktop.ts) 还检查 `window.argonDesktop.connections`，本壳没有提供这个桥。因而看到 SSH、WSL 对话框或 [DesktopBridge 类型](../packages/shared/src/desktop-bridge.ts) 不能推断这里会替用户在远端安装运行时。
+[Tauri 宿主](../packages/desktop-tauri/host.ts)向 Web 页面提供主题、通知、网关切换和本机文件接口。[desktop store](../packages/web/src/stores/desktop.ts)仅在连接本机网关时开放目录选择、打开、定位和移入废纸篓。远端连接走网关配对，不提供 SSH/WSL 环境管理或远端运行时安装。
 
 ## 会话状态怎样进入组件
 
@@ -136,7 +137,7 @@
 | [外壳](../packages/web/src/App.tsx)和[设置分区](../packages/web/src/components/settings/SettingsDialog.tsx)                                                                    | 直接渲染导航、对话、设置等，部分页面检查 `requires`                                              | 设置 ID `accounts` 对应「内置供应商」。[Magpie 插件页](../packages/web/src/components/settings/PluginsSection.tsx)用 [PluginAccounts](../packages/web/src/components/settings/PluginAccounts.tsx) 管理插件账号。 |
 | [registerBuiltinSlots](../packages/web/src/slots/builtin.tsx)                                                                                                                  | Web 注册文件、Git、终端、会话检查器侧栏入口，后面三项分别检查 `git`、`terminal`、`sessions.tree` | 文件编辑器可展开到工作区主视图，检查器可展开到会话主视图。使用插槽不代表实现已移到独立包。                                                                                                                       |
 | [内置目录](../packages/gui-plugins/src/catalog.ts) → [builtinDefinitions](../packages/web/src/gui/definitions.ts) → [GuiRuntime](../packages/web/src/gui/runtime/lifecycle.ts) | goal、todo、plan-mode、pet 有独立模块。子代理、媒体、诊断与 MCP 等由 Web 侧分支注册。            | [计划模式](../packages/gui-plugins/src/plan-mode/index.tsx) 对接 `planMode`。[目标与任务清单](#目标与任务清单)使用网关内置的 `ui.extensions`。                                                                   |
-| [扩展客户端宿主](../packages/web/src/slots/extension-clients.tsx)                                                                                                              | 连接后同步内置定义。外部模块或 iframe 还有能力、来源和信任条件。                                 | 网关未声明 `ui.extensions.client` 或 `ui.extensions.global`。                                                                                                                                                    |
+| [useBuiltinSlots](../packages/web/src/slots/builtin-gui.ts)                                                                                                                    | 连接时同步内置定义，断线时暂停，切换网关或实例后重新注册。                                       | 不加载第三方 GUI 模块或 iframe。Magpie 的模型插件由网关管理。                                                                                                                                                    |
 
 ## 同一目录的两个会话会共享什么
 

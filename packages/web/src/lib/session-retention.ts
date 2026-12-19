@@ -28,7 +28,6 @@ export interface CacheView {
 	connected: boolean;
 	activeSessionId?: string;
 	sendingId?: string;
-	globalClients: Record<string, unknown>;
 }
 
 /** Only owns ids and scheduling. The mirror remains the sole owner of live session state. */
@@ -105,23 +104,10 @@ export class SessionRetention {
 		const keep = new Set<string>();
 		// A session page shows the active session. Hidden navigation history must not pin its mirror.
 		for (const id of [view.activeSessionId, view.sendingId]) if (id) keep.add(id);
-		const hosts = new Set(Object.keys(view.globalClients));
 		const idle: SessionState[] = [];
-		// Prefer the active host, then the newest available host for each settings namespace.
-		const ordered = [...this.recent].reverse().filter((id) => id !== view.activeSessionId);
-		if (view.activeSessionId) ordered.unshift(view.activeSessionId);
-		for (const id of ordered) {
+		for (const id of [...this.recent].reverse()) {
 			const state = this.mirror.get(id);
 			if (!state) continue;
-			for (const [namespace, client] of Object.entries(state.extensionClients ?? {})) {
-				if (
-					hosts.has(namespace) ||
-					!(client.moduleHash || client.contributes.some((c) => c.slot === "settings.section"))
-				)
-					continue;
-				hosts.add(namespace);
-				keep.add(id);
-			}
 			for (const child of state.subagents ?? []) {
 				if (child.status !== "running" && child.status !== "queued") continue;
 				keep.add(id);

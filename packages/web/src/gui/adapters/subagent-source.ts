@@ -6,7 +6,7 @@ import type { SteerDraft } from "@/components/SubagentSteer";
 import type { SubagentViewItem } from "@/components/subagents/SubagentRow";
 import { t } from "@/i18n";
 import { isActiveSubagent, isLegacySubagent, nativeSubagentOwner } from "@/lib/subagents";
-import { isOwnerAvailable, type SlotOwner, useSlots } from "@/slots/registry";
+import { isOwnerAvailable, type SlotOwner } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
 import { GuiError } from "../runtime/lifecycle";
@@ -62,7 +62,6 @@ export function createSubagentViews(bindings: Bindings, policy: SlotOwner, tab: 
 			isOwnerAvailable(policy, {
 				session: app.sessionStates[parent],
 				capabilities: client.connection.capabilities,
-				globalExtensions: useSlots.getState().globalExtensions,
 			})
 		);
 	};
@@ -305,7 +304,7 @@ export function legacyControls(views: SubagentViews, scope: SessionScope, item: 
 
 const statuses = new Set(["queued", "running", "completed", "failed", "stopped", "interrupted"]);
 
-/** Copy by allowlist. An external module can never supply paths, approval metadata or native action targets. */
+/** Copy by allowlist. A projected source can never supply paths, approval metadata or native action targets. */
 export function externalItems(
 	views: SubagentViews,
 	scope: SessionScope,

@@ -46,7 +46,7 @@ export function createRenderers({ instance, namespace }: Bindings, owner: SlotOw
 
 	function add(key: string, entry: Entry) {
 		if (instance.ready || signal.aborted) throw new GuiError("stale");
-		if (!namespace || owner.client?.namespace !== namespace) throw new GuiError("forbidden");
+		if (!namespace || owner.extension !== namespace) throw new GuiError("forbidden");
 		if (
 			typeof entry.component !== "function" &&
 			!(entry.component && typeof entry.component === "object" && "$$typeof" in entry.component)
@@ -70,7 +70,6 @@ export function createRenderers({ instance, namespace }: Bindings, owner: SlotOw
 			if (!entry) throw new GuiError("invalid");
 			const { customType, component } = entry;
 			if (!valid(customType)) throw new GuiError("invalid");
-			// A custom notice's title is pi's customType. "Extension" is also the legacy placeholder.
 			if (customType === "Extension" || !(customType === namespace || customType.startsWith(`${namespace}:`)))
 				throw new GuiError("forbidden");
 			return add(`message:\0${customType}`, { kind: "message", policy, id: ++nextId, signal, customType, component });
@@ -109,7 +108,7 @@ function Presentation({ entry, children, fallback }: { entry: Entry; children: R
 	return (
 		<RenderBoundary
 			fallback={() => fallback}
-			onError={() => console.warn("[GUI] renderer failed", entry.policy.client?.namespace, entry.kind)}
+			onError={() => console.warn("[GUI] renderer failed", entry.policy.extension, entry.kind)}
 		>
 			{children}
 			<details className="text-xs" onToggle={(event) => setOpen(event.currentTarget.open)}>
@@ -132,8 +131,6 @@ export function ToolPresentation({ view, fallback }: { view: ToolView; fallback:
 		tool?.recordedSource !== match.source ||
 		tool.toolCallId !== view.toolCallId ||
 		tool.name !== view.name ||
-		tool.extensionView?.call?.length ||
-		tool.extensionView?.result?.length ||
 		(tool.source !== undefined && tool.source !== view.source)
 	)
 		return fallback;

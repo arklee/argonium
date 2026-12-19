@@ -1,3 +1,4 @@
+import { gatewayFetch } from "../proxy.ts";
 import { RequestError } from "../server.ts";
 
 export class ServiceHttpError extends RequestError {
@@ -21,7 +22,7 @@ export async function requestJson(
 ): Promise<unknown> {
 	try {
 		const form = body instanceof FormData;
-		const res = await fetch(url, {
+		const res = await gatewayFetch(url, {
 			signal,
 			redirect: "error",
 			method: body === undefined ? "GET" : "POST",

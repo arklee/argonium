@@ -16,17 +16,13 @@ const SOURCE_LABELS = {
 export function DiagnosticsPanel({
 	diagnostics,
 	homeDir,
-	clear,
 }: {
 	diagnostics: readonly SessionDiagnostic[];
 	homeDir?: string;
-	clear?: () => Promise<void>;
 }) {
 	const { t } = useTranslation();
 	if (diagnostics.length === 0) return null;
 	const errors = diagnostics.filter((d) => d.level === "error").length;
-	// Loading problems describe the current state; only extension and model reports can be dismissed.
-	const clearable = diagnostics.some((d) => d.source !== "resources");
 	const tone = errors > 0 ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400";
 	// Newest first.
 	const entries = [...diagnostics].reverse();
@@ -54,17 +50,6 @@ export function DiagnosticsPanel({
 							{errors < diagnostics.length && t("diagnostics.warningCount", { count: diagnostics.length - errors })}
 						</span>
 					</span>
-					{clearable && clear && (
-						<Button
-							variant="ghost"
-							size="xs"
-							className="text-muted-foreground"
-							title={t("diagnostics.clearDescription")}
-							onClick={() => void clear()}
-						>
-							{t("diagnostics.clear")}
-						</Button>
-					)}
 				</div>
 				<ul className="max-h-80 divide-y overflow-y-auto">
 					{entries.map((d) => (

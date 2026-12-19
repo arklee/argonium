@@ -55,15 +55,11 @@ type Handlers = {
 function toolsStatus(home: string): SearchToolsStatus {
 	const tool = (name: "rg" | "fd", path: string | null | undefined) => ({
 		tool: name,
-		version: "",
 		state: path ? ("ready" as const) : ("missing" as const),
 		...(path ? { source: path.startsWith(join(home, "bin")) ? ("managed" as const) : ("system" as const), path } : {}),
-		downloads: [],
 	});
 	return {
 		platform: `${process.platform}-${process.arch}`,
-		supported: false,
-		mirror: "github",
 		tools: [tool("rg", findRipgrep(home)), tool("fd", findFd(home))],
 	};
 }
@@ -185,7 +181,6 @@ export function createWorkspace(deps: WorkspaceDeps): {
 
 		// Search tools are found, never downloaded: the page shows where each one is, or that it is missing.
 		"tools.status": () => ({ status: toolsStatus(home) }),
-		"tools.install": () => ({ status: toolsStatus(home) }),
 
 		// ---- uploads ----------------------------------------------------------------------------------------------
 		"files.upload": (params) => saveUpload(home, params.name, params.data),

@@ -23,8 +23,6 @@ export function createEmptySessionState(init: { sessionId: string; cwd: string; 
 		tools: {},
 		pendingInteractions: [],
 		queue: { steering: [], followUp: [] },
-		statusEntries: [],
-		widgets: [],
 		compacting: false,
 	};
 }
@@ -249,13 +247,6 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 				},
 			};
 		}
-		case "extension_chrome_changed": {
-			const chrome = { ...state.extensionChrome };
-			if (event.lines === undefined) delete chrome[event.slot];
-			else chrome[event.slot] = event.lines;
-			const { extensionChrome: _previous, ...rest } = state;
-			return chrome.header === undefined && chrome.footer === undefined ? rest : { ...rest, extensionChrome: chrome };
-		}
 		case "tool_diff": {
 			// May arrive before tool_started (previews are computed in the tool_call hook).
 			const prev = state.tools[event.toolCallId];
@@ -322,36 +313,11 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 		case "interaction_requested":
 			if (state.pendingInteractions.some((i) => i.id === event.interaction.id)) return state;
 			return { ...state, pendingInteractions: [...state.pendingInteractions, event.interaction] };
-		case "interaction_updated":
-			if (!state.pendingInteractions.some((i) => i.id === event.interaction.id)) return state;
-			return {
-				...state,
-				pendingInteractions: state.pendingInteractions.map((i) =>
-					i.id === event.interaction.id ? event.interaction : i,
-				),
-			};
 		case "interaction_resolved":
 			return {
 				...state,
 				pendingInteractions: state.pendingInteractions.filter((i) => i.id !== event.interactionId),
 			};
-		case "status_entry": {
-			const rest = state.statusEntries.filter((s) => s.key !== event.key);
-			return {
-				...state,
-				statusEntries: event.text === undefined ? rest : [...rest, { key: event.key, text: event.text }],
-			};
-		}
-		case "widget_changed": {
-			const index = state.widgets.findIndex((w) => w.key === event.key);
-			if (!event.widget) {
-				return index === -1 ? state : { ...state, widgets: state.widgets.filter((w) => w.key !== event.key) };
-			}
-			const widgets = state.widgets.slice();
-			if (index === -1) widgets.push(event.widget);
-			else widgets[index] = event.widget;
-			return { ...state, widgets };
-		}
 		case "working_message_changed":
 			return { ...state, workingMessage: event.message };
 		case "branches_changed":
@@ -369,13 +335,6 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 				builtinSubagentTools: event.builtinSubagentTools,
 				yieldedBuiltins: event.yieldedBuiltins,
 			};
-		case "extension_client_changed": {
-			if (event.client !== undefined)
-				return { ...state, extensionClients: { ...state.extensionClients, [event.namespace]: event.client } };
-			const extensionClients = { ...state.extensionClients };
-			delete extensionClients[event.namespace];
-			return { ...state, extensionClients };
-		}
 		case "extension_state_changed": {
 			const extensionStates = { ...state.extensionStates };
 			if (event.state === undefined) delete extensionStates[event.namespace];
@@ -398,7 +357,6 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 		}
 		case "extension_event":
 		case "notification":
-		case "editor_text":
 			// Transient events are delivered to listeners, not stored in session state.
 			return state;
 		default: {

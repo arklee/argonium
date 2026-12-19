@@ -1,11 +1,4 @@
-import type {
-	ModelRef,
-	PermissionMode,
-	SubagentInfo,
-	SubagentMemoryScope,
-	SubagentPresetInput,
-	SubagentSettings,
-} from "@argonium/shared";
+import type { ModelRef, SubagentInfo, SubagentPresetInput, SubagentSettings } from "@argonium/shared";
 import { ChevronDown, Copy, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,40 +26,15 @@ import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 
-const READ_ONLY_TOOLS = ["read", "bash", "grep", "find", "ls"] as const;
 const INHERIT_VALUE = "__inherit__";
-const CUSTOM_LIST_VALUE = "__custom__";
 const NONE_VALUE = "__none__";
 
-const MEMORY_LABEL = { user: "memoryUser", project: "memoryProject", local: "memoryLocal" } as const;
-
-type ToolsMode = "all" | "readonly" | "custom";
-type TriState = typeof INHERIT_VALUE | "true" | "false" | typeof CUSTOM_LIST_VALUE;
-
-function isSameToolList(tools: readonly string[] | undefined, expected: readonly string[]): boolean {
-	if (!tools || tools.length !== expected.length) return false;
-	const set = new Set(tools.map((tool) => tool.toLowerCase()));
-	return expected.every((tool) => set.has(tool));
-}
+type ToolsMode = "all" | "custom";
 
 function isDisabled(name: string, disabled: readonly string[] | undefined): boolean {
 	if (!disabled?.length) return false;
 	const key = name.toLowerCase();
 	return disabled.some((entry) => entry.toLowerCase() === key);
-}
-
-function toTriState(value: boolean | string[] | undefined): TriState {
-	if (value === true) return "true";
-	if (value === false) return "false";
-	if (Array.isArray(value)) return CUSTOM_LIST_VALUE;
-	return INHERIT_VALUE;
-}
-
-function fromTriState(state: TriState, original: boolean | string[] | undefined): boolean | string[] | undefined {
-	if (state === "true") return true;
-	if (state === "false") return false;
-	if (state === CUSTOM_LIST_VALUE) return original;
-	return undefined;
 }
 
 type EditorState = { mode: "create"; seed?: SubagentInfo } | { mode: "edit"; agent: SubagentInfo };
@@ -86,9 +54,6 @@ export function SubagentsSection() {
 	const customizeCapable = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("subagents.customize"),
 	);
-	const childLoading = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("subagents.childLoading"),
-	);
 	const asyncSubagents = useAsyncSubagents();
 	const customize = useSettings((s) => s.subagentsCustomize);
 	const agentsDir = useSettings((s) => s.subagentsDir);
@@ -100,7 +65,6 @@ export function SubagentsSection() {
 	const settings = useSettings((s) => s.settings);
 	const agents = useSettings((s) => s.subagents);
 	const subagents = agents?.filter((agent) => !agent.transport);
-	const cwd = useSettings((s) => s.cwd);
 	const updateArgon = useSettings((s) => s.updateArgon);
 	const refreshSubagents = useSettings((s) => s.refreshSubagents);
 	const saveSubagent = useSettings((s) => s.saveSubagent);
@@ -121,9 +85,6 @@ export function SubagentsSection() {
 
 	// While locked the backend ignores these settings, so show the defaults it actually uses.
 	const current: SubagentSettings = locked ? {} : (settings.argon.subagents ?? {});
-	const enableExtensions = current.enableExtensions !== false;
-	const enableMcp = current.enableMcp !== false;
-	const enableSkills = current.enableSkills !== false;
 	const disabledList = current.disabled ?? [];
 
 	const patchSubagents = (patch: Partial<SubagentSettings>) => {
@@ -262,26 +223,6 @@ export function SubagentsSection() {
 			{locked && <p className="mb-3 text-xs text-muted-foreground">{t("settings.subagents.customizeOffHint")}</p>}
 
 			<fieldset disabled={locked} className={cn("min-w-0", locked && "opacity-60")}>
-				{childLoading && (
-					<Group title={t("settings.subagents.defaultsTitle")}>
-						<Row
-							label={t("settings.subagents.enableExtensions")}
-							description={t("settings.subagents.enableExtensionsDesc")}
-						>
-							<Switch
-								checked={enableExtensions}
-								onCheckedChange={(checked) => patchSubagents({ enableExtensions: checked })}
-							/>
-						</Row>
-						<Row label={t("settings.subagents.enableMcp")} description={t("settings.subagents.enableMcpDesc")}>
-							<Switch checked={enableMcp} onCheckedChange={(checked) => patchSubagents({ enableMcp: checked })} />
-						</Row>
-						<Row label={t("settings.subagents.enableSkills")} description={t("settings.subagents.enableSkillsDesc")}>
-							<Switch checked={enableSkills} onCheckedChange={(checked) => patchSubagents({ enableSkills: checked })} />
-						</Row>
-					</Group>
-				)}
-
 				<section className="mb-6 last:mb-0">
 					<div className="mb-2 flex items-center justify-between gap-2">
 						<h3 className="text-[13px] font-medium text-muted-foreground">{t("settings.subagents.agentsTitle")}</h3>
@@ -306,7 +247,6 @@ export function SubagentsSection() {
 								const isModifiedBuiltin = customizeCapable ? Boolean(agent.modified) : isCustomizedBuiltin;
 								const isCustomUser = Boolean(!agent.builtin && agent.source === "user");
 								const isProject = agent.source === "project";
-								const isReadOnlyTools = isSameToolList(agent.tools, READ_ONLY_TOOLS);
 								const modelOverride = current.models?.[agent.name];
 								const saved = current.thinking?.[agent.name];
 								const thinkingOverride = saved ?? INHERIT_VALUE;
@@ -358,26 +298,13 @@ export function SubagentsSection() {
 												)}
 												<div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
 													<span className="font-mono">
-														{!agent.tools
-															? t("settings.subagents.allTools")
-															: isReadOnlyTools
-																? t("settings.subagents.readOnlyTools")
-																: agent.tools.join(", ")}
+														{agent.tools?.join(", ") || t("settings.subagents.allTools")}
 													</span>
 													{agent.maxTurns !== undefined && (
 														<span>{t("settings.subagents.maxTurnsBadge", { count: agent.maxTurns })}</span>
 													)}
 													{agent.inheritContext && <span>{t("settings.subagents.inheritContextBadge")}</span>}
-													{agent.memory && (
-														<span>
-															{t("settings.subagents.memoryBadge", {
-																scope: t(`settings.subagents.editor.${MEMORY_LABEL[agent.memory]}`),
-															})}
-														</span>
-													)}
-													{agent.deny && agent.deny.length > 0 && (
-														<span>{t("settings.subagents.denyCountBadge", { count: agent.deny.length })}</span>
-													)}
+													{agent.permissionMode === "read-only" && <span>{t("chat.readOnly")}</span>}
 												</div>
 												{isProject && canManage && (
 													<p className="mt-1 text-[11px] text-muted-foreground">
@@ -460,7 +387,6 @@ export function SubagentsSection() {
 																? t("settings.subagents.inheritWith", { value: agent.model })
 																: t("settings.subagents.inheritModel")
 														}
-														cwd={cwd}
 														manageProviders={false}
 														align="start"
 														className="w-full justify-between"
@@ -548,7 +474,7 @@ export function SubagentsSection() {
 	);
 }
 
-function SubagentEditorDialog({
+export function SubagentEditorDialog({
 	editor,
 	onClose,
 	onSave,
@@ -561,49 +487,28 @@ function SubagentEditorDialog({
 }) {
 	const { t } = useTranslation();
 	const source = editor.mode === "edit" ? editor.agent : editor.seed;
+	const defaultMaxTurns = useSettings((s) => s.defaultMaxTurns);
 	const isBuiltinEdit = editor.mode === "edit" && Boolean(editor.agent.builtin);
 	const isCustomizedBuiltin = isBuiltinEdit && editor.agent.source === "user";
-
-	const initialToolsMode: ToolsMode = !source?.tools
-		? "all"
-		: isSameToolList(source.tools, READ_ONLY_TOOLS)
-			? "readonly"
-			: "custom";
 
 	const [name, setName] = useState(editor.mode === "edit" ? editor.agent.name : source ? `${source.name}-copy` : "");
 	const [description, setDescription] = useState(source?.description ?? "");
 	const [displayName, setDisplayName] = useState(source?.displayName ?? "");
 	const [color, setColor] = useState(source?.color ?? NONE_VALUE);
-	const [memory, setMemory] = useState<string>(source?.memory ?? NONE_VALUE);
 	// Keep a color set in the file even when it is not one of the swatches.
 	const colorChoices =
 		source?.color && !AGENT_COLOR_NAMES.includes(source.color)
 			? [...AGENT_COLOR_NAMES, source.color]
 			: AGENT_COLOR_NAMES;
 	const [systemPrompt, setSystemPrompt] = useState(source?.systemPrompt ?? "");
-	const [toolsMode, setToolsMode] = useState<ToolsMode>(initialToolsMode);
-	const [customTools, setCustomTools] = useState(
-		initialToolsMode === "custom" ? (source?.tools?.join(", ") ?? "") : "",
-	);
+	const [toolsMode, setToolsMode] = useState<ToolsMode>(source?.tools?.length ? "custom" : "all");
+	const [customTools, setCustomTools] = useState(source?.tools?.join(", ") ?? "");
 	const [maxTurns, setMaxTurns] = useState(source?.maxTurns !== undefined ? String(source.maxTurns) : "");
 	const [inheritContext, setInheritContext] = useState(Boolean(source?.inheritContext));
-	const [permissionMode, setPermissionMode] = useState<string>(source?.permissionMode ?? INHERIT_VALUE);
-	const [denyText, setDenyText] = useState(source?.deny?.join("\n") ?? "");
-	const [extensionsState, setExtensionsState] = useState<TriState>(toTriState(source?.extensions));
-	const [mcpState, setMcpState] = useState<TriState>(toTriState(source?.mcp));
-	const [skillsState, setSkillsState] = useState<TriState>(toTriState(source?.skills));
-	const [advancedOpen, setAdvancedOpen] = useState(
-		Boolean(
-			source?.maxTurns !== undefined ||
-				source?.inheritContext ||
-				source?.permissionMode ||
-				source?.deny?.length ||
-				source?.extensions !== undefined ||
-				source?.mcp !== undefined ||
-				source?.skills !== undefined ||
-				source?.memory !== undefined,
-		),
+	const [permissionMode, setPermissionMode] = useState<"read-only" | typeof INHERIT_VALUE>(
+		source?.permissionMode === "read-only" ? "read-only" : INHERIT_VALUE,
 	);
+	const [advancedOpen, setAdvancedOpen] = useState(source?.maxTurns !== undefined || Boolean(source?.inheritContext));
 	const [error, setError] = useState<string>();
 	const [saving, setSaving] = useState(false);
 
@@ -627,17 +532,10 @@ function SubagentEditorDialog({
 		const tools =
 			toolsMode === "all"
 				? undefined
-				: toolsMode === "readonly"
-					? [...READ_ONLY_TOOLS]
-					: customTools
-							.split(",")
-							.map((item) => item.trim())
-							.filter(Boolean);
-
-		const deny = denyText
-			.split(/\r?\n/)
-			.map((line) => line.trim())
-			.filter(Boolean);
+				: customTools
+						.split(",")
+						.map((item) => item.trim())
+						.filter(Boolean);
 
 		const preset: SubagentPresetInput = {
 			...(editor.mode === "edit" ? { originalName: editor.agent.name } : {}),
@@ -645,24 +543,13 @@ function SubagentEditorDialog({
 			description: description.trim(),
 			...(displayName.trim() ? { displayName: displayName.trim() } : {}),
 			...(color !== NONE_VALUE ? { color } : {}),
-			...(memory !== NONE_VALUE ? { memory: memory as SubagentMemoryScope } : {}),
 			systemPrompt: systemPrompt.trim(),
 			...(tools && tools.length > 0 ? { tools } : {}),
-			...(deny.length > 0 ? { deny } : {}),
 			...(source?.model ? { model: source.model } : {}),
 			...(source?.thinking ? { thinking: source.thinking } : {}),
-			...(permissionMode === "read-only" || permissionMode === "workspace-write" || permissionMode === "full-access"
-				? { permissionMode: permissionMode as PermissionMode }
-				: {}),
-			...(inheritContext ? { inheritContext: true } : {}),
+			...(permissionMode === "read-only" ? { permissionMode } : {}),
+			...(inheritContext || source?.inheritContext === false ? { inheritContext } : {}),
 			...(parsedMaxTurns !== undefined ? { maxTurns: parsedMaxTurns } : {}),
-			...(fromTriState(extensionsState, source?.extensions) !== undefined
-				? { extensions: fromTriState(extensionsState, source?.extensions) }
-				: {}),
-			...(mcpState === "true" ? { mcp: true } : mcpState === "false" ? { mcp: false } : {}),
-			...(fromTriState(skillsState, source?.skills) !== undefined
-				? { skills: fromTriState(skillsState, source?.skills) }
-				: {}),
 		};
 
 		setError(undefined);
@@ -673,13 +560,6 @@ function SubagentEditorDialog({
 			setSaving(false);
 		}
 	};
-
-	const triStateOptions = (hasCustomList: boolean) => [
-		{ value: INHERIT_VALUE, label: t("settings.subagents.editor.overrideInherit") },
-		{ value: "true", label: t("settings.subagents.editor.overrideEnable") },
-		{ value: "false", label: t("settings.subagents.editor.overrideDisable") },
-		...(hasCustomList ? [{ value: CUSTOM_LIST_VALUE, label: t("settings.subagents.editor.toolsCustom") }] : []),
-	];
 
 	return (
 		<Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
@@ -791,7 +671,6 @@ function SubagentEditorDialog({
 									ariaLabel={t("settings.subagents.editor.toolsMode")}
 									options={[
 										{ value: "all", label: t("settings.subagents.editor.toolsAll") },
-										{ value: "readonly", label: t("settings.subagents.editor.toolsReadOnly") },
 										{ value: "custom", label: t("settings.subagents.editor.toolsCustom") },
 									]}
 								/>
@@ -808,6 +687,19 @@ function SubagentEditorDialog({
 									<p className="text-[11px] text-muted-foreground">{t("settings.subagents.editor.toolsCustomHint")}</p>
 								</div>
 							)}
+						</div>
+
+						<div className="flex items-center justify-between gap-4">
+							<span className="text-xs font-medium">{t("settings.subagents.editor.permissionMode")}</span>
+							<Choice
+								value={permissionMode}
+								onChange={setPermissionMode}
+								ariaLabel={t("settings.subagents.editor.permissionMode")}
+								options={[
+									{ value: INHERIT_VALUE, label: t("settings.subagents.editor.permissionInherit") },
+									{ value: "read-only", label: t("chat.readOnly") },
+								]}
+							/>
 						</div>
 
 						<Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
@@ -832,38 +724,10 @@ function SubagentEditorDialog({
 										step={1}
 										value={maxTurns}
 										onChange={(e) => setMaxTurns(e.target.value)}
-										placeholder={t("settings.subagents.editor.maxTurnsPlaceholder")}
+										placeholder={
+											defaultMaxTurns ? String(defaultMaxTurns) : t("settings.subagents.editor.maxTurnsPlaceholder")
+										}
 										className="h-8 w-40 text-xs"
-									/>
-								</div>
-
-								<div className="flex items-center justify-between gap-4">
-									<span className="text-xs font-medium">{t("settings.subagents.editor.permissionMode")}</span>
-									<Choice
-										value={permissionMode}
-										onChange={setPermissionMode}
-										ariaLabel={t("settings.subagents.editor.permissionMode")}
-										options={[
-											{ value: INHERIT_VALUE, label: t("settings.subagents.editor.permissionInherit") },
-											{ value: "read-only", label: t("chat.readOnly") },
-											{ value: "workspace-write", label: t("chat.workspaceWrite") },
-											{ value: "full-access", label: t("chat.fullAccess") },
-										]}
-									/>
-								</div>
-
-								<div className="flex items-center justify-between gap-4">
-									<span className="text-xs font-medium">{t("settings.subagents.editor.memory")}</span>
-									<Choice
-										value={memory}
-										onChange={setMemory}
-										ariaLabel={t("settings.subagents.editor.memory")}
-										options={[
-											{ value: NONE_VALUE, label: t("settings.subagents.editor.memoryNone") },
-											{ value: "user", label: t("settings.subagents.editor.memoryUser") },
-											{ value: "project", label: t("settings.subagents.editor.memoryProject") },
-											{ value: "local", label: t("settings.subagents.editor.memoryLocal") },
-										]}
 									/>
 								</div>
 
@@ -875,57 +739,6 @@ function SubagentEditorDialog({
 										</div>
 									</div>
 									<Switch checked={inheritContext} onCheckedChange={setInheritContext} />
-								</div>
-
-								<div className="space-y-1.5">
-									<label htmlFor="subagent-deny" className="text-xs font-medium">
-										{t("settings.subagents.editor.denyRules")}
-									</label>
-									<Textarea
-										id="subagent-deny"
-										value={denyText}
-										onChange={(e) => setDenyText(e.target.value)}
-										placeholder={t("settings.subagents.editor.denyRulesPlaceholder")}
-										rows={3}
-										className="font-mono text-xs"
-										spellCheck={false}
-									/>
-									<p className="text-[11px] text-muted-foreground">{t("settings.subagents.editor.denyRulesHint")}</p>
-								</div>
-
-								<div className="space-y-2 border-t pt-3">
-									<div className="flex items-center justify-between gap-4">
-										<span className="text-xs font-medium">{t("settings.subagents.editor.extensionsOverride")}</span>
-										<Choice
-											value={extensionsState}
-											onChange={(v) => setExtensionsState(v as TriState)}
-											ariaLabel={t("settings.subagents.editor.extensionsOverride")}
-											options={triStateOptions(Array.isArray(source?.extensions))}
-										/>
-									</div>
-									<div className="flex items-center justify-between gap-4">
-										<span className="text-xs font-medium">{t("settings.subagents.editor.mcpOverride")}</span>
-										<Choice
-											value={mcpState}
-											onChange={(v) => setMcpState(v as TriState)}
-											ariaLabel={t("settings.subagents.editor.mcpOverride")}
-											options={triStateOptions(false)}
-										/>
-									</div>
-									<div className="flex items-center justify-between gap-4">
-										<span className="text-xs font-medium">{t("settings.subagents.editor.skillsOverride")}</span>
-										<Choice
-											value={skillsState}
-											onChange={(v) => setSkillsState(v as TriState)}
-											ariaLabel={t("settings.subagents.editor.skillsOverride")}
-											options={triStateOptions(Array.isArray(source?.skills))}
-										/>
-									</div>
-									{(Array.isArray(source?.extensions) || Array.isArray(source?.skills)) && (
-										<p className="text-[11px] text-muted-foreground">
-											{t("settings.subagents.editor.overrideCustomHint")}
-										</p>
-									)}
 								</div>
 							</CollapsibleContent>
 						</Collapsible>

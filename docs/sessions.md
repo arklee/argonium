@@ -79,7 +79,7 @@
 | 出现缺口，或重连到同一实例   | 镜像暂存到来的实时事件并请求 `sessions.attach({sessionId, sinceSeq})`。网关保留每个已加载会话最近 2,000 个事件。能覆盖缺口就回放，已追平返回空数组，过旧或超前则返回快照。镜像再按序接上暂存事件。 |
 | 网关重启                     | `instanceId` 改变时按 `sessionPath` 执行 `sessions.open`，允许新快照的序号更低。没有路径的本地记录会被忘记。Durable 的任务恢复和客户端重订阅是两个步骤。                                           |
 | 关闭页面或 `sessions.detach` | 释放连接或其订阅。Web 的 [SessionRetention](../packages/web/src/lib/session-retention.ts) 也会对超出预算的闲置镜像执行 detach。网关的加载表仍保留会话。                                            |
-| 手动卸载或删除               | `sessions.unload` 当前直接返回空对象。删除走 `SessionRegistry.remove`，中止正在运行的回复、停止监听、移出加载表、标记删除并处理后台工作。                                                          |
+| 删除                         | 删除走 `SessionRegistry.remove`，中止正在运行的回复、停止监听、移出加载表、标记删除并处理后台工作。                                                                                                |
 
 假设 B 最后应用的事件序号是 42，重连时网关在 45，缓冲仍含 43。B 会收到 43 至 45，再接上同步期间暂存的 46。若最早只剩 44，则先采用快照。换了网关进程，即使新进程恰好也到了 45，B 仍应重新打开。
 
@@ -106,8 +106,9 @@
 | `fs.search`、`git`、`terminal`                                              | 有相应处理函数，分别按 rg、Git、原生 PTY 探测结果声明。`fs.findFiles` 在缺少 rg 时仍有目录遍历路径。                                    |
 | `sessions.commands`、`sessions.setSkillEnabled`、`sessions.reloadResources` | 返回启用的技能命令、切换技能和重新加载。内置斜杠命令由 Web 处理。                                                                       |
 | `projects.setTrust`、`mcp.config.*`、`sessions.mcpAction`                   | [项目授权、MCP 配置和会话覆盖](gateway.md#skills-与-mcp)。不支持登录操作。                                                              |
-| `sessions.completeCommand`、`extensions.globalUi`                           | 返回空集合。                                                                                                                            |
-| `sessions.unload`、`sessions.clearDiagnostics`、`sessions.reportEditorText` | 返回成功空对象，未执行名字所示的状态修改。`tools.install` 也只返回探测结果。                                                            |
-| `accounts.*`、`providers.save`、`models.refreshCatalog`                     | 协议仍声明，当前没有相应处理函数。模型目录另有网关启动时的后台刷新。                                                                    |
+| `sessions.completeCommand`                                                  | 为 `/goal` 提供符合当前状态和输入前缀的操作。                                                                                           |
+| `settings.prompt.get`、`settings.prompt.save`、`network.proxy` 能力         | [系统提示词与代理](settings-audit-and-prompt-design.md)由网关创建者配置。                                                               |
+| `tools.status`                                                              | 只探测 rg 和 fd，不安装或下载。                                                                                                         |
+| `accounts.*`                                                                | 在 [Magpie 处理表](../packages/gateway/src/magpie/handlers.ts)中管理插件账号。                                                          |
 
-总量与统计口径见[核验记录](sources.md#核验记录)。共享包的测试可以证明客户端兼容某事件，不能单凭它判断本服务正在发送该事件。
+[基线核验](sources.md#整理前的基线)的统计数字不代表当前版本。共享包的测试可以证明客户端兼容某事件，不能单凭它判断本服务正在发送该事件。

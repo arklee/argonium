@@ -6,7 +6,7 @@ import { isOwnerAvailable, useSlots } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import type { FileLocation } from "./file-navigation";
 
-/** Typed, internal commands, not a generic RPC bridge or part of the external tab API. */
+/** Typed, internal commands, not a generic RPC bridge. */
 interface Requests {
 	"files.open": FileLocation;
 	"git.history": string;
@@ -41,14 +41,14 @@ export function bindWorkspaceCommand<K extends keyof Requests>(tab: string, id: 
 		if (connection?.status !== "connected" || !display || app.unloadedSessions[display]) return;
 		const cwd = app.sessionStates[display]?.cwd;
 		if (cwd === undefined) return;
-		const { entries, globalExtensions } = useSlots.getState();
+		const { entries } = useSlots.getState();
 		const entry = entries["sidePanel.tab"].find((item) => item.id === tab);
 		const command = entry?.commands?.[id];
 		if (!entry || !command || command.major !== major) return;
 		if (command.requires && !connection.capabilities.includes(command.requires)) return;
 		const owner = workSessionId(app);
 		const session = owner && !app.unloadedSessions[owner] ? app.sessionStates[owner] : undefined;
-		if (!isOwnerAvailable(entry.owner, { session, capabilities: connection.capabilities, globalExtensions })) return;
+		if (!isOwnerAvailable(entry.owner, { session, capabilities: connection.capabilities })) return;
 		return { connection, environment: app.environment?.id, display, owner, cwd, entry, command };
 	}
 

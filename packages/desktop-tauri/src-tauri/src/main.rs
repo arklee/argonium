@@ -21,7 +21,7 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, Submenu},
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::DialogExt;
 
 struct Host {
     gateway: Mutex<Gateway>,
@@ -256,64 +256,11 @@ fn menu(app: &AppHandle, settings: gateway::Settings) -> tauri::Result<Menu<taur
         )?)?;
     }
     sub.append(&item("remote", "Connect to Another Gateway…")?)?;
-    sub.append(&item("update", "Check for Updates…")?)?;
     // The default Linux menu omits File → Quit. Keep an explicit exit when close hides.
     #[cfg(target_os = "linux")]
     sub.append(&item("quit", "Quit Argonium")?)?;
     menu.insert(&sub, 1)?;
     Ok(menu)
-}
-
-fn check_updates(app: &AppHandle, quiet: bool) -> Result<(), String> {
-    let Ok(feed) = env::var("ARGONIUM_UPDATE_FEED") else {
-        return Err("Set ARGONIUM_UPDATE_FEED to the release feed URL.".into());
-    };
-    let mut response = ureq::get(feed)
-        .config()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .call()
-        .map_err(err)?;
-    let body: Value = response.body_mut().read_json().map_err(err)?;
-    let latest = semver::Version::parse(
-        body["version"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches('v'),
-    )
-    .map_err(err)?;
-    if latest <= app.package_info().version {
-        if !quiet {
-            app.dialog().message("Argonium is up to date").show(|_| {});
-        }
-        return Ok(());
-    }
-    let msg = app.dialog().message(format!(
-        "Argonium {latest} is available\n{}",
-        body["notes"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(2000)
-            .collect::<String>()
-    ));
-    if let Some(url) = body["url"]
-        .as_str()
-        .filter(|url| url.starts_with("https://"))
-    {
-        if msg
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Download".into(),
-                "Later".into(),
-            ))
-            .blocking_show()
-        {
-            open_browser(&url.parse().map_err(|_| "Invalid update URL")?)?;
-        }
-    } else {
-        msg.show(|_| {});
-    }
-    Ok(())
 }
 
 fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
@@ -455,16 +402,12 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
     // Let GTK create the native header before hiding it. Building an undecorated
     // window on Wayland would leave an empty title widget when switching back.
     _window.set_decorations(settings.system_title_bar)?;
-    let handle = app.handle().clone();
     if smoke {
+        let handle = app.handle().clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(32));
             eprintln!("WebView smoke timed out");
             handle.exit(2);
-        });
-    } else if env::var_os("ARGONIUM_UPDATE_FEED").is_some() {
-        std::thread::spawn(move || {
-            let _ = check_updates(&handle, true);
         });
     }
     Ok(())
@@ -483,15 +426,10 @@ fn on_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 focus(app);
             }
         }
-        "share" | "keep" | "update" => {
+        "share" | "keep" => {
             let app = app.clone();
             std::thread::spawn(move || {
-                let result = if action == "update" {
-                    check_updates(&app, false)
-                } else {
-                    change_setting(&app, action == "share")
-                };
-                if let Err(e) = result {
+                if let Err(e) = change_setting(&app, action == "share") {
                     app.dialog().message(e).show(|_| {});
                 }
             });

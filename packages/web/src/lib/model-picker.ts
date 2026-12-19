@@ -16,11 +16,9 @@ export function modelGroups(
 	query: string,
 	{
 		currentProvider,
-		enabled,
 		favorites,
 	}: {
 		currentProvider?: string;
-		enabled?: ReadonlyMap<string, ModelRef>;
 		favorites?: ReadonlySet<string>;
 	} = {},
 ) {
@@ -30,8 +28,6 @@ export function modelGroups(
 	if (currentProvider) groups.set(currentProvider, []);
 	for (const m of models) {
 		if (favorites && !favorites.has(modelKey(m))) continue;
-		// Searching also finds models outside the project's enabled list.
-		if (!terms.length && enabled && !enabled.has(modelKey(m))) continue;
 		if (terms.length) {
 			const text = `${m.name} ${m.id} ${m.provider} ${labels.get(m.provider)}`.toLowerCase();
 			if (!terms.every((term) => text.includes(term))) continue;

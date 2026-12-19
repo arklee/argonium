@@ -69,6 +69,52 @@ try {
 	await forbidden(admin.request("users.update", { userId: me.id, admin: true }));
 	await forbidden(admin.request("devices.createPairing", { userId: "owner" }));
 	await forbidden(admin.request("settings.update", { defaultPermissionMode: "full-access" }));
+	for (const capability of ["settings.prompt", "network.proxy"] as const) {
+		assert(owner.hasCapability(capability));
+		assert(!admin.hasCapability(capability));
+		assert(!member.hasCapability(capability));
+	}
+	const prompt = await owner.request("settings.prompt.get", {});
+	const edit = {
+		revision: prompt.revision,
+		overrides: { preamble: "  A test role ", rules: ["- First", "", "* Second"] },
+	};
+	for (const other of [admin, member]) {
+		await forbidden(other.request("settings.prompt.get", {}));
+		await forbidden(other.request("settings.prompt.save", edit));
+	}
+	const changed = await owner.request("settings.prompt.save", edit);
+	assert.deepEqual(changed.overrides, { preamble: "A test role", rules: ["First", "Second"] });
+	assert.deepEqual(changed, await owner.request("settings.prompt.get", {}));
+	await assert.rejects(owner.request("settings.prompt.save", edit), { code: "conflict" });
+	await assert.rejects(
+		owner.request("settings.prompt.save", { revision: changed.revision, overrides: { preamble: "a".repeat(8193) } }),
+		{ code: "bad_request" },
+	);
+	assert(!JSON.stringify(await admin.request("settings.get", {})).includes("A test role"));
+	await owner.request("settings.prompt.save", { revision: changed.revision, overrides: {} });
+	const proxy = { mode: "manual", url: "http://127.0.0.1:7890" } as const;
+	await owner.request("settings.update", { argon: { proxy } });
+	for (const invalid of [
+		{ pi: { enabledModels: ["old"] } },
+		{ argon: { planMode: false, proxy: { mode: "direct" } } },
+		{ argon: { subagents: { enableExtensions: true } } },
+		{ prompt: { rules: [] } },
+	]) {
+		await assert.rejects(owner.request("settings.update", invalid as Methods["settings.update"]["params"]), {
+			code: "bad_request",
+		});
+	}
+	assert.deepEqual((await owner.request("settings.get", {})).proxyStatus, {
+		source: "manual",
+		effectiveUrl: proxy.url,
+	});
+	assert(!JSON.stringify(await admin.request("settings.get", {})).includes(proxy.url));
+	await assert.rejects(
+		owner.request("settings.update", { argon: { proxy: { mode: "manual", url: "https://name:pass@proxy" } } }),
+		{ code: "bad_request" },
+	);
+	await owner.request("settings.update", { argon: { proxy: { mode: "auto" } } });
 	// Tightening the default must also settle calls already waiting in sessions that inherit it.
 	const pendingId = (await admin.request("sessions.create", { cwd: root })).state.sessionId;
 	const pending = await gateway.registry.open(pendingId);

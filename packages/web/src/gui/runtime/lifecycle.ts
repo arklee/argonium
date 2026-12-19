@@ -68,11 +68,9 @@ export class GuiRuntime {
 	private readonly active = new Map<string, Activation>();
 	private nextOrder = 0;
 	constructor(private readonly report: (id: string, error: unknown) => void) {}
-	sync(definitions: readonly Definition[], awaitingGlobalSnapshot = false) {
+	sync(definitions: readonly Definition[]) {
 		const wanted = new Map(definitions.map((d) => [d.id, d]));
 		for (const [id, instance] of this.active) {
-			// Revalidate the selected external revision once global declarations arrive. Never stall bundled UI.
-			if (awaitingGlobalSnapshot && instance.ready && id.startsWith("ext:")) continue;
 			if (wanted.get(id)?.revision === instance.revision) continue;
 			this.active.delete(id);
 			instance.dispose();
@@ -98,9 +96,9 @@ export class GuiRuntime {
 			this.report(instance.id, error);
 		}
 	}
-	suspend(trusted: boolean) {
+	suspend() {
 		for (const [id, instance] of this.active) {
-			if (instance.ready && (trusted || id.startsWith("builtin:"))) continue;
+			if (instance.ready) continue;
 			this.active.delete(id);
 			instance.dispose();
 		}

@@ -1,7 +1,5 @@
-import type { AgentClient } from "@argonium/shared";
 import { expect, it, vi } from "vitest";
 import { type Definition, GuiRuntime } from "./lifecycle";
-import { readClientCode } from "./module";
 
 it("activates once, cancels pending loads, and cleans up a late activation without touching its replacement", async () => {
 	const report = vi.fn();
@@ -12,7 +10,7 @@ it("activates once, cancels pending loads, and cleans up a late activation witho
 		resolve = done;
 	});
 	const first: Definition = {
-		id: "ext:test",
+		id: "builtin:test",
 		revision: "a",
 		activate: vi.fn((instance) => {
 			instance.beforeCommit(() => log.push("wrong"));
@@ -44,16 +42,15 @@ it("activates once, cancels pending loads, and cleans up a late activation witho
 	expect(report).not.toHaveBeenCalled();
 });
 
-it("contains activation and cleanup failures; revoking trust leaves built-ins running", async () => {
+it("contains activation and cleanup failures; suspension leaves committed built-ins running", async () => {
 	const report = vi.fn(),
 		warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	try {
 		const runtime = new GuiRuntime(report);
 		const undo = vi.fn(),
-			whenOff = vi.fn(),
 			keep = vi.fn();
 		const broken: Definition = {
-			id: "ext:broken",
+			id: "builtin:broken",
 			revision: "1",
 			async activate(instance) {
 				instance.onDispose(undo);
@@ -66,13 +63,6 @@ it("contains activation and cleanup failures; revoking trust leaves built-ins ru
 		runtime.sync([
 			broken,
 			{
-				id: "ext:ok",
-				revision: "1",
-				async activate() {
-					return whenOff;
-				},
-			},
-			{
 				id: "builtin:ok",
 				revision: "1",
 				async activate() {
@@ -81,10 +71,9 @@ it("contains activation and cleanup failures; revoking trust leaves built-ins ru
 			},
 		]);
 		await Promise.resolve();
-		runtime.suspend(false);
+		runtime.suspend();
 		expect(report).toHaveBeenCalledTimes(1);
 		expect(undo).toHaveBeenCalledTimes(1);
-		expect(whenOff).toHaveBeenCalledTimes(1);
 		expect(keep).not.toHaveBeenCalled();
 		runtime.dispose();
 		expect(keep).toHaveBeenCalledTimes(1);
@@ -104,7 +93,7 @@ it("retries a failed bundled activation only after suspension and resync", async
 	expect(report).toHaveBeenCalledWith(builtin.id, error);
 	runtime.sync([builtin]);
 	expect(activate).toHaveBeenCalledOnce();
-	runtime.suspend(true);
+	runtime.suspend();
 	runtime.sync([builtin]);
 	await Promise.resolve();
 	expect(activate).toHaveBeenCalledTimes(2);
@@ -116,17 +105,17 @@ it("keeps committed modules on a transient drop, but discards expired loads and 
 	const report = vi.fn();
 	const runtime = new GuiRuntime(report);
 	const activate = vi.fn(async () => undefined);
-	const previous = { id: "ext:previous", revision: "1", activate };
+	const previous = { id: "builtin:previous", revision: "1", activate };
 	const builtin = { id: "builtin:ui", revision: "1", activate: vi.fn(async () => undefined) };
 	runtime.sync([previous]);
 	await Promise.resolve();
-	runtime.suspend(true);
-	runtime.sync([builtin], true);
+	runtime.suspend();
+	runtime.sync([previous, builtin]);
 	await Promise.resolve();
 	expect(builtin.activate).toHaveBeenCalledTimes(1);
 	const late = vi.fn();
 	const cancel: Definition = {
-		id: "ext:next",
+		id: "builtin:next",
 		revision: "1",
 		async activate(instance) {
 			instance.dispose();
@@ -142,15 +131,4 @@ it("keeps committed modules on a transient drop, but discards expired loads and 
 	expect(activate).toHaveBeenCalledTimes(2);
 	expect(report).not.toHaveBeenCalled();
 	runtime.dispose();
-});
-
-it("checks both declared and actual SHA-256 before using scripts or modules", async () => {
-	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-	let code = "abc";
-	const client = { request: async () => ({ hash, code }) } as unknown as AgentClient;
-	const target = { namespace: "author.demo" };
-	expect(await readClientCode(client, target, "module", hash)).toBe(code);
-	await expect(readClientCode(client, target, "module", "old")).rejects.toMatchObject({ code: "stale" });
-	code = "xyz";
-	await expect(readClientCode(client, target, "script", hash)).rejects.toMatchObject({ code: "invalid" });
 });

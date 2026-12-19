@@ -1,4 +1,4 @@
-import type { ModelInfo, ModelRef, ThinkingLevel } from "@argonium/shared";
+import type { ModelInfo, ModelRef } from "@argonium/shared";
 import { Brain, Check, ChevronDown, Search, Settings2, Star, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -6,8 +6,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { formatTokens } from "@/lib/format";
 import { modelKey as key, modelGroups, modelRows, providerLabels } from "@/lib/model-picker";
 import { cn } from "@/lib/utils";
-import { useApp, useModelScope } from "@/stores/app";
-import { openSettings } from "@/stores/settings";
+import { useApp } from "@/stores/app";
+import { canManageProviders, openSettings } from "@/stores/settings";
 import { useMe } from "@/stores/users";
 
 function readStars(storage: string): string[] {
@@ -86,14 +86,12 @@ export function ModelCombobox({
 	className,
 	manageProviders = true,
 	compact = false,
-	cwd,
 	filter,
 	allowTemporary = false,
 	running = false,
 }: {
 	value: ModelRef | undefined;
-	onChange: (model: ModelRef, thinkingLevel?: ThinkingLevel, sessionOnly?: boolean) => void;
-	cwd?: string;
+	onChange: (model: ModelRef, sessionOnly?: boolean) => void;
 	placeholder?: string;
 	align?: "start" | "end";
 	className?: string;
@@ -108,7 +106,7 @@ export function ModelCombobox({
 	const env = useApp((s) => s.environment?.id);
 	const me = useMe();
 	const storage = JSON.stringify(["argonium.modelStars", env, me?.id]);
-	const scope = useModelScope(cwd);
+	const canManage = useApp((s) => manageProviders && canManageProviders(s.connection));
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const [browseProvider, setBrowseProvider] = useState<string>();
@@ -116,24 +114,20 @@ export function ModelCombobox({
 	const [onlyStars, setOnlyStars] = useState(false);
 	const [stars, setStars] = useState<string[]>([]);
 	const [sessionOnly, setSessionOnly] = useState(false);
-	const [showAll, setShowAll] = useState(false);
 	const [focus, setFocus] = useState<{ id: string; pointer?: boolean }>();
 	const listId = useId();
 	const search = useRef<HTMLInputElement>(null);
 	const current = value && all.find((m) => m.provider === value.provider && m.id === value.id);
 	const models = useMemo(() => (filter ? all.filter(filter) : all), [all, filter]);
 	const labels = useMemo(() => providerLabels(models), [models]);
-	const enabled = useMemo(() => new Map(scope?.scoped.map((m) => [key(m), m])), [scope]);
-	const scoped = enabled.size > 0 && models.some((m) => enabled.has(key(m)));
 	const filtering = !!query.trim() || onlyStars;
 	const groups = useMemo(
 		() =>
 			modelGroups(models, labels, query, {
 				currentProvider: value?.provider,
-				enabled: scoped && !showAll ? enabled : undefined,
 				favorites: onlyStars ? new Set(stars) : undefined,
 			}),
-		[models, labels, query, value?.provider, scoped, showAll, enabled, onlyStars, stars],
+		[models, labels, query, value?.provider, onlyStars, stars],
 	);
 	// Clearing search or favorites returns to the account the user was browsing.
 	const preferred = filtering ? resultProvider : browseProvider;
@@ -155,7 +149,7 @@ export function ModelCombobox({
 	}
 	function choose(m: ModelInfo) {
 		setOpen(false);
-		onChange({ provider: m.provider, id: m.id }, enabled.get(key(m))?.thinkingLevel, sessionOnly);
+		onChange({ provider: m.provider, id: m.id }, sessionOnly);
 	}
 	function toggleStar(m: ModelInfo) {
 		const id = key(m);
@@ -186,7 +180,6 @@ export function ModelCombobox({
 					setOnlyStars(false);
 					setSessionOnly(false);
 					setFocus(selection);
-					setShowAll(!!value && !enabled.has(key(value)));
 				}
 			}}
 		>
@@ -211,7 +204,7 @@ export function ModelCombobox({
 				className={cn(
 					"flex max-h-[min(27rem,var(--radix-popover-content-available-height))] w-[23rem] max-w-[calc(100vw-1.25rem)] flex-col overflow-hidden p-0",
 					labels.size > 1 && "sm:w-[33rem]",
-					(scoped && !showAll && !query.trim() ? enabled.size : models.length) > 10 && "h-[27rem]",
+					models.length > 10 && "h-[27rem]",
 				)}
 				onOpenAutoFocus={(e) => {
 					e.preventDefault();
@@ -372,12 +365,7 @@ export function ModelCombobox({
 						})}
 					</div>
 				</div>
-				{scoped && !query.trim() && (
-					<button type="button" className="shrink-0 border-t p-2 text-xs" onClick={() => setShowAll(!showAll)}>
-						{showAll ? t("models.showEnabled") : t("models.showAll")}
-					</button>
-				)}
-				{(allowTemporary || manageProviders) && (
+				{(allowTemporary || canManage) && (
 					<div className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2 text-xs text-muted-foreground">
 						{allowTemporary && (
 							<label className="flex cursor-pointer items-center gap-1.5" title={t("models.temporaryHint")}>
@@ -393,7 +381,7 @@ export function ModelCombobox({
 								{t("models.temporary")}
 							</label>
 						)}
-						{manageProviders && (
+						{canManage && (
 							<button
 								type="button"
 								onClick={() => {

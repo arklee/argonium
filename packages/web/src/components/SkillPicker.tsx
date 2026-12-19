@@ -1,5 +1,5 @@
 import type { SessionSkill } from "@argonium/shared";
-import { BookOpen, RefreshCw, Search, Settings2 } from "lucide-react";
+import { BookOpen, RefreshCw, Search } from "lucide-react";
 import { memo, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toolbarButton } from "@/components/SessionControls";
@@ -8,7 +8,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Switch } from "@/components/ui/switch";
 import { formatNumber } from "@/lib/format";
 import { useApp } from "@/stores/app";
-import { openSettings } from "@/stores/settings";
 
 function SkillRow({ skill, disabled }: { skill: SessionSkill; disabled: boolean }) {
 	const { t } = useTranslation();
@@ -61,9 +60,6 @@ export const SkillPicker = memo(function SkillPicker({
 	const [filter, setFilter] = useState("");
 	const canReload = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("sessions.reloadResources"),
-	);
-	const canManage = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("resources.manage"),
 	);
 	const reload = useApp((s) => s.reloadSessionResources);
 	const [reloading, setReloading] = useState(false);
@@ -140,20 +136,6 @@ export const SkillPicker = memo(function SkillPicker({
 							{t("skillPicker.reload")}
 							<span className="block text-xs font-normal text-muted-foreground">{t("skillPicker.reloadScope")}</span>
 						</span>
-					</Button>
-				)}
-				{canManage && (
-					<Button
-						variant="ghost"
-						size="sm"
-						className="justify-start"
-						onClick={() => {
-							setOpen(false);
-							openSettings("resources");
-						}}
-					>
-						<Settings2 />
-						{t("skillPicker.manage")}
 					</Button>
 				)}
 			</PopoverContent>

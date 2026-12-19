@@ -11,23 +11,16 @@ import { useUsers } from "@/stores/users";
 import {
 	type AgentClient,
 	AgentClientError,
-	type AgentConfig,
-	type AgentConfigInfo,
-	type AgentModeInfo,
-	type AvailableToolInfo,
 	type ConnectionState,
 	type ContextBreakdownSnapshot,
 	type EnvironmentInfo,
 	type ImageData,
 	type InteractionResponse,
-	type LiveHttpExchange,
 	type Methods,
-	type ModelFeatureInfo,
 	type ModelInfo,
 	type ModelRef,
 	type OnboardingState,
 	type PermissionMode,
-	type PresetInfo,
 	type ProjectPrefs,
 	type ProjectTrustDecision,
 	SessionMirror,
@@ -36,8 +29,6 @@ import {
 	type SessionTreeSnapshot,
 	socketFor,
 	type ThinkingLevel,
-	type TuiAction,
-	type TuiActionResult,
 	WebSocketAgentClient,
 } from "@argonium/shared";
 import { toast } from "sonner";
@@ -55,7 +46,6 @@ import {
 	updateUnseenFromState,
 	updateUnseenFromSummaries,
 } from "@/lib/unseen-sessions";
-import { useGlobalExtensionUi } from "@/slots/global-ui";
 import { useDesktop } from "@/stores/desktop";
 import { orderedProjects } from "@/stores/project-layout";
 import { useSettings } from "@/stores/settings";
@@ -86,16 +76,10 @@ interface AppState {
 	syncingSessions: Record<string, true>;
 	/** Background sessions that finished or failed and have not been viewed yet. */
 	unseenSessions: UnseenSessions;
-	modelScopes: Record<string, { scoped: (ModelRef & { thinkingLevel?: ThinkingLevel })[]; warnings: string[] } | null>;
-	refreshModelScope(cwd: string): Promise<void>;
 	/** Archiving shows a toast with an undo action. */
 	setArchived(summary: SessionSummary, archived: boolean): Promise<void>;
 	setPinned(summary: SessionSummary, pinned: boolean): Promise<void>;
 	composerDrafts: Record<string, string>;
-	/** Extension writes to a composer (capability "editor.text"), queued until that session's composer applies them. */
-	editorWrites: Record<string, { op: "set" | "insert"; text: string }[]>;
-	/** Tell the backend what a composer holds, for extensions' getEditorText (capability "editor.text"). */
-	reportEditorText(sessionId: string, text: string): void;
 	refreshProjects(): Promise<void>;
 	updateProject(prefs: ProjectPrefs): Promise<void>;
 	duplicateSession(summary: SessionSummary): Promise<void>;
@@ -108,21 +92,12 @@ interface AppState {
 	switchBranch(sessionId: string, itemId: string, direction: -1 | 1): Promise<void>;
 	getSessionTree(sessionId: string): Promise<SessionTreeSnapshot | undefined>;
 	getContextBreakdown(sessionId: string): Promise<ContextBreakdownSnapshot | undefined>;
-	getLiveHttpExchange(sessionId: string, entryId: string): Promise<LiveHttpExchange | null>;
 	navigateSessionTree(
 		sessionId: string,
 		params: { targetId: string; toLatestLeaf?: boolean },
 	): Promise<{ cancelled: boolean; editorText?: string } | undefined>;
 	setTreeEntryLabel(sessionId: string, entryId: string, label?: string): Promise<boolean>;
-	cloneBranch(sessionId: string, leafId: string): Promise<void>;
 	models: ModelInfo[];
-	agentConfig: AgentConfigInfo | undefined;
-	presets: PresetInfo[];
-	agentModes: AgentModeInfo[];
-	availableTools: AvailableToolInfo[];
-	/** Model-specific features the preset editor can override (D29 revision). */
-	presetFeatures: ModelFeatureInfo[];
-	presetsEnabled: boolean;
 	/** Backend onboarding progress (D35); undefined until loaded or on backends without "onboarding". */
 	onboarding?: { state: OnboardingState; currentVersion: number };
 	openingSession: boolean;
@@ -132,9 +107,6 @@ interface AppState {
 	disconnect(): void;
 	refreshSessions(): Promise<void>;
 	refreshModels(): Promise<void>;
-	refreshPresets(): Promise<void>;
-	saveAgentConfig(config: AgentConfig): Promise<boolean>;
-	applyPreset(params: Methods["presets.apply"]["params"]): Promise<AgentConfigInfo | undefined>;
 	refreshOnboarding(): Promise<void>;
 	updateOnboarding(params: Methods["onboarding.update"]["params"]): Promise<void>;
 	hasCapability(capability: string): boolean;
@@ -163,14 +135,7 @@ interface AppState {
 	sendingPrompt: { sessionId: string; text: string; userCount: number } | undefined;
 	abort(sessionId?: string): Promise<void>;
 	respond(interactionId: string, response: InteractionResponse, sessionId?: string): Promise<void>;
-	/** Drive a `tui` interaction (decisions D27). Undefined when it could not be sent. */
-	tuiAction(
-		interactionId: string,
-		revision: number,
-		action: TuiAction,
-		sessionId: string,
-	): Promise<TuiActionResult | undefined>;
-	setModel(model: ModelRef, thinkingLevel?: ThinkingLevel, sessionOnly?: boolean): Promise<void>;
+	setModel(model: ModelRef, sessionOnly?: boolean): Promise<void>;
 	setThinkingLevel(level: ThinkingLevel): Promise<void>;
 	setPermissionMode(mode: PermissionMode): Promise<void>;
 	setSkillEnabled(path: string, enabled: boolean): Promise<void>;
@@ -250,12 +215,6 @@ export async function activeLoadedSessionId(rethrow = false): Promise<string | u
 		toast.error(t("notifications.openSession", { error: errorMessage(error) }));
 		return undefined;
 	}
-}
-
-function refreshActiveModelScope(): void {
-	const state = useApp.getState();
-	const cwd = state.activeSessionId ? state.sessionStates[state.activeSessionId]?.cwd : undefined;
-	if (cwd) void state.refreshModelScope(cwd);
 }
 
 async function loadedId(summary: SessionSummary) {
@@ -378,18 +337,10 @@ export const useApp = create<AppState>((set, get) => ({
 	unloadedSessions: {},
 	syncingSessions: {},
 	unseenSessions: {},
-	modelScopes: {},
 	composerDrafts: {},
-	editorWrites: {},
 	sessionStates: {},
 	activeSessionId: undefined,
 	models: [],
-	agentConfig: undefined,
-	presets: [],
-	agentModes: [],
-	availableTools: [],
-	presetFeatures: [],
-	presetsEnabled: true,
 	onboarding: undefined,
 	openingSession: false,
 
@@ -414,7 +365,6 @@ export const useApp = create<AppState>((set, get) => ({
 				connected: c.connection.status === "connected",
 				activeSessionId,
 				sendingId: sendingPrompt?.sessionId,
-				globalClients: useGlobalExtensionUi.getState().clients,
 			};
 		});
 		retention = cache;
@@ -507,9 +457,6 @@ export const useApp = create<AppState>((set, get) => ({
 		disposers.push(discardPendingStates);
 
 		disposers.push(
-			useGlobalExtensionUi.subscribe((s, prev) => {
-				if (s.clients !== prev.clients) cache.schedule();
-			}),
 			useApp.subscribe((s, prev) => {
 				if (s.activeSessionId !== prev.activeSessionId) notifications?.viewed();
 				if (s.activeSessionId !== prev.activeSessionId && s.activeSessionId) cache.touch(s.activeSessionId);
@@ -534,14 +481,6 @@ export const useApp = create<AppState>((set, get) => ({
 				flushPendingStates();
 				applyMirrorState(sessionId, state);
 			}),
-			m.onEditorText((sessionId, event) => {
-				set((s) => ({
-					editorWrites: {
-						...s.editorWrites,
-						[sessionId]: [...(s.editorWrites[sessionId] ?? []), { op: event.op, text: event.text }],
-					},
-				}));
-			}),
 			m.onNotification((_sessionId, event) => {
 				const show = event.level === "error" ? toast.error : event.level === "warning" ? toast.warning : toast;
 				show(event.message);
@@ -553,10 +492,7 @@ export const useApp = create<AppState>((set, get) => ({
 					const key = event.fatal ? "notifications.backendRestarting" : "notifications.backendError";
 					toast.error(t(key, { error: event.message }), { id: `backend-error:${event.message}` });
 				}
-				if (event.type === "providers_changed") {
-					void get().refreshModels();
-					refreshActiveModelScope();
-				}
+				if (event.type === "providers_changed") void get().refreshModels();
 				if (event.type === "onboarding_changed") void get().refreshOnboarding();
 				if (event.type === "projects_changed") void get().refreshProjects();
 				if (event.type === "users_changed") void useUsers.getState().refresh(c);
@@ -602,7 +538,6 @@ export const useApp = create<AppState>((set, get) => ({
 						unloadedSessions: {},
 						syncingSessions: {},
 						unseenSessions: {},
-						modelScopes: {},
 						models: [],
 						onboarding: undefined,
 						environment: connection.environment,
@@ -612,7 +547,6 @@ export const useApp = create<AppState>((set, get) => ({
 						sessions: [],
 						projects: [],
 						composerDrafts: {},
-						editorWrites: {},
 						search: "",
 					});
 					void useUsers.getState().refresh(c);
@@ -632,11 +566,8 @@ export const useApp = create<AppState>((set, get) => ({
 					else useUsers.getState().clear();
 					void get().refreshSessions();
 					void get().refreshModels();
-					refreshActiveModelScope();
-					void get().refreshPresets();
 					void get().refreshOnboarding();
 					void get().refreshProjects();
-					void useSettings.getState().refreshTools(true);
 					void restoreLastSession(connection.environment.id);
 				}
 				if (connection.status === "failed" && connection.error.code === "unauthorized") {
@@ -708,56 +639,13 @@ export const useApp = create<AppState>((set, get) => ({
 			unloadedSessions: {},
 			syncingSessions: {},
 			unseenSessions: {},
-			modelScopes: {},
 			composerDrafts: {},
-			editorWrites: {},
 			sendingPrompt: undefined,
 		});
 	},
 
 	async refreshSessions() {
 		return listRefresh?.refresh();
-	},
-
-	async refreshPresets() {
-		if (!client?.hasCapability("presets")) return;
-		try {
-			const res = await client.request("presets.get", { sessionId: get().activeSessionId });
-			set({
-				agentConfig: res.config,
-				presets: res.presets,
-				agentModes: res.modes,
-				availableTools: res.tools,
-				presetFeatures: res.features,
-				presetsEnabled: res.enabled,
-			});
-		} catch (error) {
-			console.warn("presets.get failed", error);
-		}
-	},
-
-	async saveAgentConfig(config) {
-		if (!client) return false;
-		try {
-			await client.request("presets.save", { config });
-			await get().refreshPresets();
-			return true;
-		} catch (error) {
-			toast.error(t("notifications.save", { error: errorMessage(error) }));
-			return false;
-		}
-	},
-
-	async applyPreset(params) {
-		if (!client) return undefined;
-		try {
-			const { config } = await client.request("presets.apply", params);
-			await get().refreshPresets();
-			return config;
-		} catch (error) {
-			toast.error(t("notifications.save", { error: errorMessage(error) }));
-			return undefined;
-		}
 	},
 
 	async refreshOnboarding() {
@@ -786,31 +674,10 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 
-	reportEditorText(sessionId, text) {
-		if (!client?.hasCapability("editor.text")) return;
-		client.request("sessions.reportEditorText", { sessionId, text }).catch(() => undefined);
-	},
-
 	hasCapability(capability) {
 		return client?.hasCapability(capability as never) ?? false;
 	},
 
-	async refreshModelScope(cwd) {
-		const c = client;
-		if (!c) return;
-		try {
-			const { scoped, scopeWarnings } = await c.request("models.list", { cwd });
-			if (client === c)
-				set((s) => ({
-					modelScopes: {
-						...s.modelScopes,
-						[cwd]: scoped === undefined ? null : { scoped, warnings: scopeWarnings ?? [] },
-					},
-				}));
-		} catch (error) {
-			toast.error(t("notifications.loadModels", { error: errorMessage(error) }));
-		}
-	},
 	async setArchived(summary, archived) {
 		const c = client;
 		const { activeSessionId, sessionStates, environment } = get();
@@ -1082,20 +949,6 @@ export const useApp = create<AppState>((set, get) => ({
 			return undefined;
 		}
 	},
-	async getLiveHttpExchange(sessionId, entryId) {
-		if (!getClient().hasCapability("sessions.liveHttp")) return null;
-		try {
-			if (sessionId === get().activeSessionId) {
-				const loaded = await activeLoadedSessionId();
-				if (!loaded) return null;
-				sessionId = loaded;
-			}
-			const res = await getClient().request("sessions.getLiveHttpExchange", { sessionId, entryId });
-			return res.exchange;
-		} catch {
-			return null;
-		}
-	},
 	async navigateSessionTree(sessionId, params) {
 		try {
 			if (sessionId === get().activeSessionId) {
@@ -1130,20 +983,6 @@ export const useApp = create<AppState>((set, get) => ({
 		} catch (e) {
 			toast.error(errorMessage(e));
 			return false;
-		}
-	},
-	async cloneBranch(sessionId, leafId) {
-		const epoch = navigationEpoch;
-		try {
-			if (sessionId === get().activeSessionId) {
-				const loaded = await activeLoadedSessionId();
-				if (!loaded) return;
-				sessionId = loaded;
-			}
-			const { sessionPath } = await getClient().request("sessions.clone", { sessionId, leafId });
-			if (epoch === navigationEpoch) await activatePath(sessionPath);
-		} catch (e) {
-			toast.error(errorMessage(e));
 		}
 	},
 	async sendPrompt(text, streamingBehavior, images, targetSessionId) {
@@ -1246,43 +1085,16 @@ export const useApp = create<AppState>((set, get) => ({
 		}
 	},
 
-	async tuiAction(interactionId, revision, action, sessionId) {
-		if (
-			client?.connection.status !== "connected" ||
-			!client.hasCapability("interaction.tui") ||
-			mirror?.isUnloaded(sessionId) ||
-			mirror?.isSyncing(sessionId)
-		)
-			return;
-		try {
-			const result = await client.request("interactions.tuiAction", {
-				sessionId,
-				interactionId,
-				revision,
-				action,
-			});
-			// stale: a newer snapshot is on its way; gone: another client (or the extension) closed it.
-			if (!result.ok && result.reason === "invalid") toast.error(result.message ?? t("tui.actionFailed"));
-			return result;
-		} catch (error) {
-			toast.error(errorMessage(error));
-			return undefined;
-		}
-	},
-
-	async setModel(model, thinkingLevel, sessionOnly) {
+	async setModel(model, sessionOnly) {
 		const sessionId = await activeLoadedSessionId();
 		if (!client || !sessionId) return;
 		// The backend also saves it as the default for new sessions (decisions D49).
-		const gateway = client;
 		try {
-			if (gateway.hasCapability("models.preferences")) {
-				await gateway.request("sessions.setModel", { sessionId, model, thinkingLevel, sessionOnly });
-			} else {
-				await gateway.request("sessions.setModel", { sessionId, model });
-				if (thinkingLevel && (thinkingLevel !== "max" || canSaveMax(gateway.connection)))
-					await gateway.request("sessions.setThinkingLevel", { sessionId, level: thinkingLevel });
-			}
+			await client.request("sessions.setModel", {
+				sessionId,
+				model,
+				...(client.hasCapability("models.preferences") ? { sessionOnly } : {}),
+			});
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}
@@ -1291,7 +1103,6 @@ export const useApp = create<AppState>((set, get) => ({
 	async setThinkingLevel(level) {
 		const sessionId = await activeLoadedSessionId();
 		if (!client || !sessionId) return;
-		// A scoped model pattern can also request :max without going through the level picker.
 		if (level === "max" && !canSaveMax(client.connection)) {
 			toast.warning(t("thinking.maxRequiresUpgrade"));
 			return;
@@ -1350,16 +1161,8 @@ export function useActiveSession(): SessionState | undefined {
 	return useApp((s) => (s.activeSessionId ? s.sessionStates[s.activeSessionId] : undefined));
 }
 
-// Track cwd rather than session identity: sessions in the same project share a scope.
-useApp.subscribe((state, previous) => {
-	const cwd = state.activeSessionId ? state.sessionStates[state.activeSessionId]?.cwd : undefined;
-	const previousCwd = previous.activeSessionId ? previous.sessionStates[previous.activeSessionId]?.cwd : undefined;
-	if (cwd && cwd !== previousCwd) void state.refreshModelScope(cwd);
+useApp.subscribe((state) => {
 	if (state.activeSessionId && state.activeSessionId in state.unseenSessions) {
 		useApp.setState((s) => ({ unseenSessions: clearUnseenSession(s.unseenSessions, state.activeSessionId) }));
 	}
 });
-
-export function useModelScope(cwd: string | undefined) {
-	return useApp((state) => (cwd === undefined ? undefined : state.modelScopes[cwd]));
-}

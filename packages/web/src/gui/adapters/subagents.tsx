@@ -211,7 +211,7 @@ export function createSubagents(bindings: Bindings, owner: SlotOwner): Subagents
 	return Object.freeze({
 		register(source: SubagentSource) {
 			if (bindings.instance.ready || bindings.instance.signal.aborted) throw new GuiError("stale");
-			if (!owner.client || owner.client.namespace !== bindings.namespace) throw new GuiError("forbidden");
+			if (!bindings.namespace || owner.extension !== bindings.namespace) throw new GuiError("forbidden");
 			if (typeof source !== "function") throw new GuiError("invalid");
 			if (registered) throw new GuiError("conflict");
 			registered = true;
@@ -221,7 +221,7 @@ export function createSubagents(bindings: Bindings, owner: SlotOwner): Subagents
 				target: "session",
 				when: (ctx) => active && !isOwnerAvailable(nativeSubagentOwner, ctx),
 			};
-			const dispose = registerViews(bindings, policy, `subagents:${owner.client.namespace}`, source);
+			const dispose = registerViews(bindings, policy, `subagents:${bindings.namespace}`, source);
 			return () => {
 				active = false;
 				dispose();

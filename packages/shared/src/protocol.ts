@@ -1,5 +1,5 @@
 /**
- * Argon wire protocol (client <-> backend).
+ * Argonium wire protocol (client <-> gateway).
  *
  * Rules (see CLAUDE.md):
  * - Everything here must be JSON-serializable. No functions, class instances, Dates, Buffers.
@@ -33,6 +33,9 @@ export const MIN_PROTOCOL_VERSION = 5;
  * Optional features a backend announces in `welcome`. Clients enable a feature only when the backend
  * lists it and fall back (or say "remote too old") otherwise; never compare argonVersion.
  * - "heartbeat": answers `ping` frames with `pong`.
+ * - "settings.prompt": owner-only system prompt defaults and versioned overrides.
+ * - "network.proxy": owner-managed HTTP(S) policy for model and AI service requests.
+ * - "permissions.scopes": session, project and gateway permission rules.
  * - "system.notifications": live notification events and sessions.list.includeEmptyId for click routing.
  * - "upload.chunked": files.uploadBegin / uploadChunk / uploadCommit / uploadAbort.
  * - "interaction.ask": structured questions; also announced by clients in hello. Without it the
@@ -51,15 +54,11 @@ export const MIN_PROTOCOL_VERSION = 5;
  * - "terminal": terminal.* methods and `terminal_event` frames (decisions D26). Absent when the PTY
  *   module cannot load on the backend machine.
  * - "terminal.startDir": terminal.create accepts `startDir` (declared together with "terminal").
- * - "interaction.tui": extension TUI components (`ctx.ui.custom()`) shown as `tui` interactions,
- *   driven with interactions.tuiAction and refreshed by `interaction_updated` (decisions D27).
  * - "ui.extensions": generic per-session extension GUI calls, state, and events (D28).
- * - "ui.extensions.client": per-session extension client scripts and slot contributions (D28 S5).
- * - "ui.extensions.global": backend-wide extension GUI host (settings sections available without an open session).
  * - "subagents": built-in subagent tool, read-only child session inspection, and `subagents.list`.
  * - "subagents.manage": creating, editing, and deleting/resetting user subagent presets (`subagents.save`, `subagents.delete`).
  * - "subagents.customize": the custom-subagents switch (`subagents.setCustomize`, `subagents.list` result's
- *   `customize` / `agentsDir`). With it off the backend uses only the built-in agents and default settings.
+ *   `customize` / `agentsDir`).
  * - "subagents.steer": `sessions.prompt { streamingBehavior: "steer" }` is accepted on a read-only subagent
  *   session while its run is in progress (it redirects the child after its current tool).
  * - "subagents.mention": `subagents.mention` (a leading `@agent` in the composer runs that agent directly).
@@ -67,17 +66,12 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   `subagent_changed` event, `subagents.steer` / `stop` / `background` / `deliver`, `Interaction.subagent`,
  *   `SubagentSettings.maxConcurrent` / `inheritContext`, and the extended `subagents.mention` dispositions.
  *   Backends with it no longer declare "subagents.steer" (a child session's composer uses `subagents.steer`).
- * - "subagents.childLoading": `SubagentSettings.enableExtensions` / `enableMcp` / `enableSkills` are applied.
- *   Without it a backend has no such things to load, and clients do not offer the switches.
  * - "planMode": Plan Mode (decisions D50, docs/plan-mode.md): `SessionState.planMode`, the `plan_mode_changed`
- *   event, `sessions.setPlanMode`, `plan_approval` interactions, and `ArgonSettings.planMode`.
+ *   event, `sessions.setPlanMode`, `plan_approval` interactions.
  * - "providers.instances": a provider is something the user added, of a type (`providers.types / add / update /
- *   setEnabled / references`, `ProviderInfo.type`); `providers.save` is not offered.
- * - "providers.builtinModels": `providers.save` on a built-in provider applies `models` (custom models added to, or
- *   replacing same-ID entries of, its catalog) and `CustomModelConfig.api`. Without it only `baseUrl` / `headers` apply.
+ *   setEnabled / references`, `ProviderInfo.type`).
  * - "models.maxThinking": persists the `max` thinking level for models, defaults and subagent overrides.
  *   Older backends may advertise `max` in a session even though they cannot remember that choice.
- * - "models.catalogRefresh": `models.refreshCatalog` (fetch the built-in model catalogs now, like `pi update --models`).
  * - "providers.account": plugin account usage/quota reads (`providers.accountUsage`) and daily check-ins
  *   (`providers.checkin`), plus `ProviderInfo.accountFeatures`. Check-ins are manual only.
  * - "providers.multiAccount": plugin accounts can be added (`accounts.add`) and renamed or removed
@@ -86,35 +80,16 @@ export const MIN_PROTOCOL_VERSION = 5;
  * - "sessions.tree": visual session tree inspection, navigation (`sessions.getTree`,
  *   `sessions.navigateTree`), entry bookmarking (`sessions.setEntryLabel`), and cloning from a
  *   specific leaf (`sessions.clone { leafId }`).
- * - "sessions.contextBreakdown": heuristic context composition and autocompact headroom
- * - "sessions.predictPrompt": opt-in, temporary next-message samples after a live reply
- *   (`sessions.getContextBreakdown`).
- * - "codex.exec": paired exec_command / write_stdin shell tools in agent presets (always announced since protocol 5,
- *   decisions D62)
+ * - "sessions.contextBreakdown": heuristic context composition and autocompact headroom (`sessions.getContextBreakdown`).
+ * - "sessions.predictPrompt": opt-in, temporary next-message samples after a live reply.
  * - "codex.process": background command state and sessions.stopProcess (always announced since protocol 5)
- * - "sessions.liveHttp": provider request payloads captured in the backend's memory
- *   (`sessions.getLiveHttpExchange`, `SessionTreeStep.hasLiveHttp`).
  * - "sessions.skills": per-session skill choices (`SessionState.skills`, `skills_changed`, `sessions.setSkillEnabled`).
  * - "sessions.reloadResources": reload pi resources for one session without reloading other sessions.
- * - "packages.search": browsing the public pi package gallery (npm packages with the `pi-package` keyword, as
- *   on pi.dev/packages) with `packages.search` / `packages.detail`. Installing still goes through `packages.change`.
- * - "editor.text": extensions can read and write the composer draft (pi's ctx.ui.getEditorText /
- *   setEditorText / pasteToEditor). Clients report their draft with `sessions.reportEditorText` and apply
- *   `editor_text` events. Without it clients need not report drafts.
  * - "aiServices" allows the owner to list, configure and check gateway search, voice and image sources.
  * - "audio.transcribe" supports `audio.transcriptionStatus` and `audio.start / append / finish / cancel`.
  *   The client records and the gateway streams or uploads audio to the selected transcription service.
- * - "audio.transcribe.services": standalone OpenAI-compatible HTTP speech-to-text services (SiliconFlow, Zhipu, Groq,
- *   custom endpoint) configured independently of LLM providers via `audio.services`, `audio.setKey`, and
- *   `ArgonSettings.transcriptionCustom`.
- * - "webSearch.services": standalone search services (decisions D39): `webSearch.services`, `webSearch.setKey`,
- *   and `WebSearchSettings.mode === "service"`. Without it clients offer only the model-backed modes.
- * - "webSearch.codex": `WebSearchSettings.mode === "codex"` (Codex `web_run` with the ChatGPT sign-in, any session
- *   model; decisions D20 2026-12-09). Without it clients do not offer that source.
  * - "browser.modes": `BrowserSettings.mode` / `autoLaunch` and the `browser.status` / `browser.launch` methods
  *   (decisions D61). Without it the client shows the legacy `provider` / `headless` settings.
- * - "resources.manage": inspecting, creating, editing, deleting, and toggling pi resources
- *   (`AGENTS.md`, skills, prompt templates) across global and project scopes (`resources.*`).
  */
 export type Capability =
 	| "collaboration.roles"
@@ -122,26 +97,15 @@ export type Capability =
 	| "collaboration.member"
 	| "aiServices"
 	// Features a gateway may not have at all; their settings pages show only when advertised.
-	| "presets"
 	| "plugins"
-	| "extensions"
-	| "resources"
 	| "mcp"
-	/** Per-project settings files (the "Project" scope in Settings). */
-	| "settings.project"
-	/** Raw editors for settings.json, models.json and auth.json. */
-	| "config.text"
-	/** Settings groups for features a gateway may lack: image handling, web search, image generation, proxy, project trust. */
-	| "settings.images"
-	| "webSearch"
-	| "imageGen"
+	| "settings.prompt"
 	| "network.proxy"
+	| "permissions.scopes"
 	| "projects.trust"
 	| "devices"
 	/** People with devices of their own, administrators, and per-project access (users.*, `author`, `createdBy`). */
 	| "users"
-	| "packages.manage"
-	| "packages.search"
 	| "heartbeat"
 	| "upload.chunked"
 	| "system.notifications"
@@ -160,22 +124,16 @@ export type Capability =
 	| "terminal"
 	| "terminal.startDir"
 	| "terminal.rename"
-	| "interaction.tui"
 	| "ui.extensions"
-	| "ui.extensions.client"
-	| "ui.extensions.global"
 	| "subagents"
 	| "subagents.manage"
 	| "subagents.customize"
 	| "subagents.steer"
 	| "subagents.mention"
 	| "subagents.async"
-	| "subagents.childLoading"
 	| "planMode"
-	| "models.catalogRefresh"
 	| "models.maxThinking"
 	| "models.preferences"
-	| "providers.builtinModels"
 	| "providers.instances"
 	| "providers.account"
 	| "providers.multiAccount"
@@ -186,20 +144,13 @@ export type Capability =
 	| "sessions.treeSummary"
 	| "sessions.contextBreakdown"
 	| "sessions.predictPrompt"
-	| "sessions.liveHttp"
-	| "codex.exec"
 	| "jobs.inspect"
 	| "codex.process"
 	| "sessions.skills"
 	| "sessions.reloadResources"
-	| "resources.manage"
-	| "editor.text"
 	| "audio.live"
 	| "skydive.offer"
 	| "audio.transcribe"
-	| "audio.transcribe.services"
-	| "webSearch.services"
-	| "webSearch.codex"
 	| "onboarding"
 	| "browser.modes"
 	/** Folderless sessions: `sessions.create { folderless }`, `sessions.folderlessInfo` (decisions D53). */
@@ -225,41 +176,11 @@ export interface EnvironmentInfo {
 	piVersion: string;
 	/** Whether the OS sandbox (decisions D15) works on the backend machine. */
 	sandbox: SandboxSupport;
-	/**
-	 * How the agent's environment (PATH, nvm, conda…) was loaded when this backend started. Only resident
-	 * services (remote runtime `serve`) report it; the desktop's built-in backend gets its environment
-	 * from the desktop and leaves it out.
-	 */
-	shellEnvironment?: ShellEnvironmentStatus;
 }
 
 /**
- * Where a resident service takes its agent environment from (docs/remote.md "执行环境与本机边界").
- * - login (default): run the shell once as `<shell> -ilc` and capture its environment. `shell` is an
- *   absolute path overriding `$SHELL` / the passwd entry.
- * - inherit: skip the login shell and keep the environment the service was launched with.
- * Read only at service start: a change takes effect after the service restarts.
- */
-export interface ShellEnvironmentSetting {
-	mode: "login" | "inherit";
-	shell?: string;
-}
-
-export interface ShellEnvironmentStatus {
-	/** login: captured from the login shell; inherited: mode "inherit"; failed: capture failed, inherited environment used. */
-	source: "login" | "inherited" | "failed";
-	/** The shell that ran (source login / failed). */
-	shell?: string;
-	/** source failed: why, never including shell output (it may contain credentials). */
-	reason?: "invalid_shell" | "spawn_failed" | "timeout" | "too_large" | "invalid_output" | "no_path";
-	/** The setting the running service started with; differs from `ArgonSettings.shellEnvironment` until a restart. */
-	setting: ShellEnvironmentSetting;
-}
-
-/**
- * Outbound HTTP/HTTPS proxy policy for a backend environment ($ARGON_HOME/settings.json).
- * - auto (default): use HTTP(S)_PROXY / NO_PROXY from this environment's shell (on WSL, falls back
- *   to the Windows host's effective proxy when passed by the desktop).
+ * Outbound HTTP/HTTPS proxy policy for gateway requests.
+ * - auto (default): use HTTP(S)_PROXY / NO_PROXY from the gateway's environment.
  * - direct: bypass all proxies, ignoring environment variables.
  * - manual: route HTTP and HTTPS requests through `url` (http:// or https://), bypassing `noProxy`.
  */
@@ -281,9 +202,8 @@ export interface ProxyStatus {
 	 * - "none": direct connection (mode is "direct", or no HTTP/HTTPS proxy is configured/detected)
 	 * - "manual": from `ArgonSettings.proxy.url`
 	 * - "environment": from this environment's HTTP(S)_PROXY variables
-	 * - "host": inherited from the host system (desktop system proxy, or Windows host proxy in WSL)
 	 */
-	source: "none" | "manual" | "environment" | "host";
+	source: "none" | "manual" | "environment";
 }
 
 /**
@@ -417,16 +337,7 @@ export interface AskAnswer {
 }
 
 export type InteractionKind =
-	| "select"
-	| "confirm"
-	| "input"
-	| "editor"
-	| "tool_approval"
-	| "oauth"
-	| "network_access"
-	| "ask"
-	| "tui"
-	| "plan_approval";
+	"select" | "confirm" | "input" | "editor" | "tool_approval" | "oauth" | "network_access" | "ask" | "plan_approval";
 
 export interface InteractionBase {
 	id: string;
@@ -489,99 +400,7 @@ export type Interaction =
 			plan: string;
 			/** Backend path of the plan file (opaque to the client; open it through fs.* only). */
 			planPath: string;
-	  })
-	/**
-	 * A live extension TUI component (pi's ctx.ui.custom(), decisions D27). Unlike other kinds it is
-	 * updated in place (`interaction_updated`) and driven with interactions.tuiAction; it ends when the
-	 * extension closes it. Never answered through interactions.respond.
-	 */
-	| (InteractionBase & {
-			kind: "tui";
-			/** The extension that opened it (display only). */
-			source?: string;
-			/** Bumped on every snapshot; actions carry it so stale clicks are rejected. */
-			revision: number;
-			view: TuiView;
 	  });
-
-/** What a `tui` interaction currently shows (docs/tui-compat.md). */
-export type TuiView =
-	| {
-			mode: "settings";
-			title?: string;
-			/** Other text lines of the component (ANSI removed). */
-			text: string[];
-			items: TuiSettingItem[];
-			/** Index into `items` of the highlighted row. */
-			selected?: number;
-			/** Present when the list has search enabled: the current query. */
-			query?: string;
-			/** Labels of the submenus opened above this view, outermost first. */
-			breadcrumb: string[];
-	  }
-	| {
-			mode: "select";
-			title?: string;
-			text: string[];
-			/** The options currently shown (after filtering); `pick` indexes into this list. */
-			options: TuiSelectOption[];
-			selected?: number;
-			query?: string;
-			breadcrumb: string[];
-	  }
-	| {
-			mode: "terminal";
-			columns: number;
-			/** Rendered lines, with ANSI SGR sequences kept. */
-			lines: string[];
-			/** True when the user switched to the terminal view although a semantic view was available. */
-			forced?: boolean;
-	  };
-
-export interface TuiSettingItem {
-	id: string;
-	label: string;
-	description?: string;
-	value: string;
-	/**
-	 * Values Enter cycles through. Absent: the value is display-only (or set through a submenu). A single
-	 * value marks an action row: Enter (`activate`) makes the extension do something.
-	 */
-	values?: string[];
-	hasSubmenu: boolean;
-}
-
-export interface TuiSelectOption {
-	label: string;
-	description?: string;
-}
-
-export type TuiAction =
-	/** SettingsList: set an item to one of its `values`. */
-	| { type: "set"; id: string; value: string }
-	/** SettingsList: open an item's submenu. */
-	| { type: "open"; id: string }
-	/** SettingsList: press Enter on an item once (action rows, e.g. `values: [""]`). */
-	| { type: "activate"; id: string }
-	/** SelectList: choose `options[index]`. */
-	| { type: "pick"; index: number }
-	/** Searchable list: replace the query. */
-	| { type: "filter"; query: string }
-	/** Esc: leave a submenu, or (at the root) let the extension close itself. */
-	| { type: "back" }
-	/** Close without the extension's involvement: custom() resolves undefined. */
-	| { type: "dismiss" }
-	/** Terminal view: raw terminal input for the component. Not checked against `revision`. */
-	| { type: "keys"; data: string }
-	/** Terminal view width. Not checked against `revision`. */
-	| { type: "resize"; columns: number }
-	/** Force the terminal view, or go back to automatic detection. */
-	| { type: "mode"; mode: "terminal" | "auto" };
-
-export type TuiActionResult =
-	| { ok: true }
-	/** stale: `revision` is not the current one (wait for the next snapshot); gone: no longer pending. */
-	| { ok: false; reason: "stale" | "gone" | "invalid"; message?: string };
 
 export type InteractionResponse =
 	| { answers: AskAnswer[] }
@@ -678,29 +497,10 @@ export interface McpConfigFile {
 
 /** A config location: the global file, or a project's (`cwd` required). */
 export type McpConfigTarget = { scope: "global" } | { scope: "project"; cwd: string };
-export type SettingsConfigTarget = { scope: "global" } | { scope: "project"; cwd: string };
 
-// --- Argon's private per-project settings (decisions D16) ---
-
-/**
- * Per-project choices the repository must not make for itself, kept on the backend machine
- * ($ARGON_HOME/settings.json `projects`, keyed by canonical project path). Unset keys fall back to
- * the global value. They apply to sessions started afterwards.
- */
 export interface ArgonProjectSettings {
-	permissionMode?: PermissionMode;
 	/** New sessions: server name → on/off, over the mcp.json `enabled` default. */
 	mcpServers?: Record<string, boolean>;
-	/**
-	 * Always-allowed tool rules for this project only, added to `ArgonSettings.permissions.rules`
-	 * (never replacing them). `set.permissionRules` replaces the whole list.
-	 */
-	permissionRules?: PermissionRule[];
-	/**
-	 * Hosts sandboxed commands may reach in this project, added to `ArgonSettings.sandbox.allowedDomains`.
-	 * `set.allowedDomains` replaces the whole list.
-	 */
-	allowedDomains?: string[];
 }
 
 /** A skill available in this session, including those currently switched off. */
@@ -812,8 +612,6 @@ export interface SessionTreeStep {
 	imageCount?: number;
 	/** `tool_result`: calls the tool made to other tools. */
 	nestedCalls?: SessionTreeNestedCall[];
-	/** `llm_call`: an in-memory HTTP payload is available in this backend process (`sessions.liveHttp`). */
-	hasLiveHttp?: boolean;
 }
 
 export type SessionTreeNodeKind = "turn" | "compaction" | "branch_summary" | "entry";
@@ -924,15 +722,6 @@ export interface ContextBreakdownSnapshot {
 	};
 }
 
-export interface LiveHttpExchange {
-	entryId: string;
-	capturedAt: number;
-	status?: number;
-	responseHeaders?: Record<string, string>;
-	payloadJson: string;
-	truncated?: boolean;
-}
-
 /** Per-environment project preferences, stored on the backend. */
 export interface ProjectPrefs {
 	cwd: string;
@@ -949,7 +738,7 @@ export interface ProjectPrefs {
 
 export type AuthType = "api_key" | "oauth";
 
-/** API protocols a custom provider can speak (pi's `api` values; models.json accepts others too). */
+/** API protocols a custom provider can speak. */
 export const PROVIDER_APIS = [
 	"openai-completions",
 	"openai-responses",
@@ -957,7 +746,7 @@ export const PROVIDER_APIS = [
 	"google-generative-ai",
 ] as const;
 
-/** A model entry of a provider in models.json: the subset Argon's form edits. */
+/** A model entry in the provider editor. */
 export interface CustomModelConfig {
 	/** Model ID sent to the API. */
 	id: string;
@@ -970,12 +759,7 @@ export interface CustomModelConfig {
 	maxTokens?: number;
 }
 
-/**
- * A provider entry in pi's models.json (`$ARGON_HOME/agent/models.json`): the subset Argon's form
- * edits. Saving keeps every other field of the entry (compat, cost, modelOverrides, ...) as it was;
- * a managed field left out is removed. On a built-in provider `baseUrl`, `headers` and (with the
- * "providers.builtinModels" capability) `models` apply; `models` left out keeps the entry's models.
- */
+/** Provider configuration used by the gateway, including imported legacy entries. */
 export interface CustomProviderConfig {
 	name?: string;
 	baseUrl?: string;
@@ -1164,38 +948,18 @@ export interface PluginsStatus {
 	bunVersion: string;
 }
 
-/** Search tools pi's grep / find (and Argon's @file completion and sandbox) run on the backend machine. */
+/** Search executables detected on the gateway. */
 export type SearchToolName = "rg" | "fd";
-/** Download sources: "github" | "npmmirror" | an HTTPS base URL that replaces `https://github.com`. */
-export type ToolsMirror = string;
 export interface SearchToolStatus {
 	tool: SearchToolName;
-	/** Pinned version Argon installs (may differ per platform). */
-	version: string;
-	state: "ready" | "missing" | "downloading" | "failed";
-	/** When ready: "managed" = in `$ARGON_HOME/agent/bin` (bundled, downloaded or uploaded); "system" = found in PATH. */
+	state: "ready" | "missing";
 	source?: "managed" | "system";
 	/** When ready: the path pi will run (opaque, display only). */
 	path?: string;
-	/** While downloading: bytes received and total (total absent when unknown). */
-	received?: number;
-	total?: number;
-	/** When failed: the error (includes the failed URL). */
-	error?: string;
-	/**
-	 * Files that can be fetched by hand on another machine and uploaded with tools.upload, for the
-	 * backend's platform. Empty when the platform has no pinned build.
-	 */
-	downloads: { source: "github" | "npmmirror"; url: string; fileName: string }[];
 }
 export interface SearchToolsStatus {
 	/** Backend machine as `<platform>-<arch>`, e.g. "linux-x64"; tells the user which file to fetch. */
 	platform: string;
-	/** False when no pinned builds exist for this platform (install with the system package manager). */
-	supported: boolean;
-	mirror: ToolsMirror;
-	/** Set when ARGON_TOOLS_MIRROR overrides the stored mirror. */
-	mirrorEnv?: string;
 	tools: SearchToolStatus[];
 }
 
@@ -1238,239 +1002,18 @@ export interface PluginUpdateInfo {
 
 // --- Settings ---
 
-/** The agent-relevant subset of pi's settings (global scope, ~/.pi/agent/settings.json). */
+/** Global agent runtime settings. */
 export interface PiSettings {
 	defaultModel?: ModelRef;
 	defaultThinkingLevel?: ThinkingLevel;
-	/** Model patterns offered for cycling/selection; undefined = all. */
-	enabledModels?: string[];
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
 	compaction: boolean;
 	retry: boolean;
 	shellPath?: string;
 	shellCommandPrefix?: string;
-	imageAutoResize: boolean;
 	blockImages: boolean;
 	enableSkillCommands: boolean;
-	defaultProjectTrust: string;
-}
-
-/**
- * The pi settings a project may override: not backend-wide choices such as project trust, nor the default
- * model and thinking level, which are global only (decisions D49).
- */
-export type ProjectPiSettings = Omit<PiSettings, "defaultProjectTrust" | "defaultModel" | "defaultThinkingLevel">;
-
-export interface ProjectSettingsInfo {
-	cwd: string;
-	/** Backend path of the project settings file. */
-	path: string;
-	/** Only the keys the project file sets. */
-	values: Partial<ProjectPiSettings>;
-	/** pi ignores project settings while the project is not trusted. */
-	trusted: boolean;
-	/** The file exists but could not be parsed. */
-	error?: string;
-}
-
-/** Resources a scope loads (read-only view; edit with pi's own commands or the settings files). */
-/** Global extension policy. Paths are opaque backend paths, never client-side IO targets. */
-export interface ExtensionInfo {
-	id: string;
-	name: string;
-	path: string;
-	source: string;
-	builtin: boolean;
-	/** Configured permission to load, not a claim that loading succeeded. */
-	enabled: boolean;
-	/**
-	 * Source of the global package (an entry of `PackagesStatus.items`) this extension comes from. Absent for
-	 * built-ins and stand-alone extensions (auto-discovered files, `extensions` paths in settings).
-	 */
-	package?: string;
-	/** Hidden by `extensions.remove`. Only listed when `extensions.list` is called with `includeHidden`. */
-	hidden?: boolean;
-}
-
-export interface ExtensionsStatus {
-	items: ExtensionInfo[];
-	/** Missing packages are not installed just to populate settings. */
-	warnings: string[];
-	/** Loaded sessions still waiting for an idle reload (or retry after a failed reload). */
-	pendingSessions: string[];
-}
-
-/** Global packages on the connected backend. Local sources are references, never copied/deleted. */
-export interface GlobalPackageInfo {
-	source: string;
-	kind: "npm" | "git" | "local";
-	installed: boolean;
-	path?: string;
-	/** Resources the installed package provides (not counted when it is not installed). */
-	contents?: { extensions: number; skills: number; prompts: number; themes: number };
-}
-
-export interface PackageOperation {
-	id: string;
-	action: "install" | "update" | "uninstall";
-	source: string;
-	state: "running" | "succeeded" | "failed";
-	/** "prepare": downloading Bun to install npm packages with (see `PackageManagerInfo`). */
-	phase: "prepare" | "package" | "reload" | "done";
-	/** Bun download progress during the "prepare" phase. */
-	download?: { received: number; total?: number };
-	messages: string[];
-	error?: string;
-	/** Package mutation succeeded, but conversations could not all reload. */
-	reloadError?: string;
-}
-
-/** Installer reported by the connected gateway, including older remote hosts. */
-export interface PackageManagerInfo {
-	kind: "configured" | "npm" | "bun-system" | "bun-managed" | "bun-download";
-	/** Command or path, for display. Absent for "bun-download". */
-	command?: string;
-	version?: string;
-}
-
-export interface PackagesStatus {
-	items: GlobalPackageInfo[];
-	packageManager: PackageManagerInfo;
-	/** Other required commands; currently only git (Git sources). */
-	tools: { name: string; available: boolean }[];
-	operation?: PackageOperation;
-}
-
-/** Resource kinds a pi package declares in its `package.json` `pi` manifest. */
-export type PiPackageResourceType = "extension" | "skill" | "prompt" | "theme";
-
-/** Gallery orders, as on pi.dev: most downloads, recently published, A–Z. */
-export type PiPackageSort = "downloads" | "recent" | "name";
-
-/** One package of the public pi gallery (npm, keyword `pi-package`). Install it as `npm:<name>`. */
-export interface PiPackageSummary {
-	name: string;
-	/** Latest published version. */
-	version: string;
-	description?: string;
-	/** npm publisher / author name, for display. */
-	author?: string;
-	keywords?: string[];
-	monthlyDownloads?: number;
-	/** ISO-8601 time of the last publish. */
-	updated?: string;
-	homepage?: string;
-	repository?: string;
-	/**
-	 * Kinds named by the `pi` manifest of the latest version. Absent when unknown (manifest not fetched, or the
-	 * package relies on pi's conventional directories); an empty array means the manifest declares none.
-	 */
-	types?: PiPackageResourceType[];
-}
-
-export interface PiPackageDetail extends PiPackageSummary {
-	license?: string;
-	/** README markdown of the latest version (may be truncated by the backend). */
-	readme?: string;
-	/** Gallery preview URLs from the manifest's `pi.image` / `pi.video` (absolute http(s) only). */
-	image?: string;
-	video?: string;
-}
-
-export interface ResourceSettings {
-	scope: "global" | "project";
-	/** Backend path of the settings file. */
-	path: string;
-	packages: string[];
-	extensions: string[];
-	skills: string[];
-	prompts: string[];
-}
-
-export type ResourceScope = "global" | "project";
-export type ContextFileRole = "global" | "project" | "ancestor";
-export type ResourceOrigin = "local" | "agents" | "package" | "settings";
-export type ManagedResourceKind = "context" | "skill" | "prompt";
-
-export interface ContextFileInfo {
-	role: ContextFileRole;
-	path: string;
-	fileName: string;
-	exists: boolean;
-	editable: boolean;
-	size?: number;
-}
-
-export interface ManagedSkillInfo {
-	path: string;
-	baseDir: string;
-	name: string;
-	description: string;
-	disableModelInvocation: boolean;
-	scope: ResourceScope;
-	origin: ResourceOrigin;
-	package?: string;
-	enabled: boolean;
-	toggleable: boolean;
-	editable: boolean;
-	deletable: boolean;
-	isDirectorySkill: boolean;
-	extraFiles?: string[];
-	diagnostics?: string[];
-}
-
-export interface ManagedPromptInfo {
-	path: string;
-	name: string;
-	description: string;
-	argumentHint?: string;
-	scope: ResourceScope;
-	origin: Exclude<ResourceOrigin, "agents">;
-	package?: string;
-	enabled: boolean;
-	toggleable: boolean;
-	editable: boolean;
-	deletable: boolean;
-	diagnostics?: string[];
-}
-
-/**
- * A skill Argon ships with the backend (decisions D36). Contributed by a built-in extension at runtime, not a
- * file in a skills directory: read-only, switched on and off with its extension in the extension settings.
- */
-export interface BuiltinSkillInfo {
-	name: string;
-	description: string;
-	/** Backend path of SKILL.md. */
-	path: string;
-	/** The extension that contributes it, e.g. `builtin:extension-authoring`. */
-	extensionId: string;
-	/** Whether sessions get it now. */
-	enabled: boolean;
-	/** Why it is not enabled: its extension is off, or (subagent skill) subagent customization is off. */
-	disabledReason?: "extension-disabled" | "subagent-customize-off";
-}
-
-export interface ManagedResourcesSnapshot {
-	globalDir: string;
-	projectDir?: string;
-	projectTrusted?: boolean;
-	contextFiles: ContextFileInfo[];
-	skills: ManagedSkillInfo[];
-	/** Skills shipped with the backend. Absent from older backends. */
-	builtinSkills?: BuiltinSkillInfo[];
-	prompts: ManagedPromptInfo[];
-	warnings: string[];
-	pendingSessions: string[];
-}
-
-export interface ResourceTextResult {
-	path: string;
-	text: string;
-	version: string;
-	exists: boolean;
-	editable: boolean;
 }
 
 export type PermissionScope = "session" | "project" | "gateway";
@@ -1483,18 +1026,8 @@ export interface PermissionRule {
 }
 
 export interface SubagentSettings {
-	/**
-	 * Custom subagents switch (default false). Off: only the built-in agents are used, agent directories
-	 * (user and project) are not read, and run settings and disabledExternal still apply. Turned on
-	 * through `subagents.setCustomize`, which also exports the built-ins into the user agents directory.
-	 */
+	/** Enable user and project Markdown agents. */
 	customize?: boolean;
-	/** Whether child sessions load user/project extensions (default true). */
-	enableExtensions?: boolean;
-	/** Whether child sessions load MCP servers (default true). */
-	enableMcp?: boolean;
-	/** Whether child sessions load skills (default true). */
-	enableSkills?: boolean;
 	/** Per-agent model overrides, keyed by agent name. */
 	models?: Record<string, ModelRef>;
 	/** Per-agent thinking level overrides, keyed by agent name. */
@@ -1531,30 +1064,17 @@ export interface SubagentInfo {
 	displayName?: string;
 	/** Badge color (`color`): a named color (red, blue, green, yellow, purple, orange, pink, cyan, ...) or `#rrggbb`. */
 	color?: string;
-	/** Persistent memory scope (`memory`). */
-	memory?: SubagentMemoryScope;
 	/** System prompt body appended to the child session. */
 	systemPrompt?: string;
 	/** Tool allowlist; undefined means all available tools. */
 	tools?: string[];
-	/** Denied tools or `tool: pattern` rules. */
-	deny?: string[];
 	model?: string;
 	thinking?: ThinkingLevel;
-	permissionMode?: PermissionMode;
+	permissionMode?: "read-only";
 	inheritContext?: boolean;
 	maxTurns?: number;
-	/** Override global setting: true (all), false (none), or allowlist of extension names. */
-	extensions?: boolean | string[];
-	/** Override global setting: whether to load MCP servers. */
-	mcp?: boolean;
-	/** Override global setting: true (all), false (none), or allowlist of skill names. */
-	skills?: boolean | string[];
 	warnings?: string[];
 }
-
-/** user: $ARGON_HOME agent dir; project: `<cwd>/.argon/agent-memory/` (shared); local: `<cwd>/.argon/agent-memory-local/` (not shared). */
-export type SubagentMemoryScope = "user" | "project" | "local";
 
 export interface SubagentPresetInput {
 	/** Existing agent name when editing/renaming a user preset; omit when creating a new one. */
@@ -1563,20 +1083,14 @@ export interface SubagentPresetInput {
 	description: string;
 	displayName?: string;
 	color?: string;
-	memory?: SubagentMemoryScope;
 	systemPrompt: string;
 	/** Tool allowlist; omit or leave empty to allow all available tools. */
 	tools?: string[];
-	/** Denied tools or `tool: pattern` rules. */
-	deny?: string[];
 	model?: string;
 	thinking?: ThinkingLevel;
-	permissionMode?: PermissionMode;
+	permissionMode?: "read-only";
 	inheritContext?: boolean;
 	maxTurns?: number;
-	extensions?: boolean | string[];
-	mcp?: boolean;
-	skills?: boolean | string[];
 }
 
 /**
@@ -1647,97 +1161,20 @@ export interface BrowserStatus {
 	error?: string;
 }
 
-/** Web search settings for the built-in `web-search` extension. */
-export interface WebSearchSettings {
-	/**
-	 * How `web_search` / `url_context` chooses its provider/model:
-	 * - "current" (default): use the session's current model (when its provider supports native search).
-	 * - "model": always use the configured `model` (enables cross-provider search, e.g. chatting with OpenAI while searching via Google).
-	 * - "service": a standalone search service (`service`).
-	 * - "codex": Codex `web_run` (search, open pages, find in page) through the backend's ChatGPT sign-in, whatever
-	 *   the session model (capability "webSearch.codex"). Replaces `web_search` / `url_context`: the web-search
-	 *   feature exposes either `web_run` or those two, never both. Older backends drop it and fall back to "current".
-	 */
-	mode?: "current" | "model" | "service" | "codex";
-	/** Dedicated search model used when `mode === "model"`. */
-	model?: ModelRef;
-	/**
-	 * Standalone search service id (a `WebSearchServiceInfo.id`) used when `mode === "service"` (capability
-	 * "webSearch.services", decisions D39). Older backends drop `mode: "service"` and fall back to "current".
-	 */
-	service?: string;
-}
-
-/** A standalone search service the backend can call (capability "webSearch.services", decisions D39). */
-export interface WebSearchServiceInfo {
-	/** Stable id, e.g. "brave", "tavily", "bocha". */
-	id: string;
-	/** Display name (brand name, not translated). */
-	name: string;
-	/** A key is available: stored with `webSearch.setKey` or from the backend's environment. */
-	configured: boolean;
-	/** Where the key comes from; "env" keys cannot be removed from the client. */
-	keySource?: "stored" | "env";
-	/** `search`: backs `web_search`. `fetch`: can read pages, so it also backs `url_context`. */
-	capabilities: { search: boolean; fetch: boolean };
-	/** Where to get a key. */
-	signupUrl?: string;
-}
-
-/** Argon's own settings, per backend environment ($ARGON_HOME/settings.json). */
 export interface ArgonSettings {
 	/** Request a short purpose on command/script calls. Missing entries follow the gateway default. */
 	toolDescriptions?: { enabled: boolean; overrides: { provider: string; id: string; enabled: boolean }[] };
-	/**
-	 * @deprecated Use the `builtin:apply-patch` extension switch. Still honored for old clients; a backend
-	 * moves `false` to that switch at start (decisions D17). Default true.
-	 */
-	gptApplyPatch: boolean;
-	/**
-	 * @deprecated Ignored since D20 (2026-12-09 revision): image generation follows its credentials, Codex web
-	 * search is a `webSearch.mode`, remote compaction follows the session model's API. Still returned and accepted
-	 * so old clients keep working; `off` is still migrated to disabled extensions at start.
-	 */
-	openaiFeatures: "off" | "on" | "openai";
 	permissions: { defaultMode: PermissionMode; rules: PermissionRule[] };
-	/** OS sandbox policy (decisions D15); used in "ask" mode where the sandbox is supported. */
-	sandbox: { allowedDomains: string[] };
 	/**
 	 * Offer the model `codemode`: a tool that runs a script of its own writing, which calls the other tools. The script
 	 * has no access of its own; its tool calls are approved and sandboxed like any other. Default false.
 	 */
 	codemode?: boolean;
-	/** Whether Argon's built-in preset system is enabled. Default true; when false, Argon leaves tools and prompt to pi / extensions (decisions D29). */
-	presetsEnabled?: boolean;
-	/**
-	 * Agent environment source for resident services (applies on the next service start). Absent from
-	 * older backends; current ones always return it (default `{ mode: "login" }`). The desktop's built-in
-	 * backend stores it but does not use it.
-	 */
-	shellEnvironment?: ShellEnvironmentSetting;
-	/**
-	 * Outbound HTTP/HTTPS proxy policy for this backend environment. Absent from older backends;
-	 * current ones always return it (default `{ mode: "auto" }`). Applies live without a restart.
-	 */
 	proxy?: ProxySetting;
 	/** Subagent execution defaults and per-agent overrides. */
 	subagents?: SubagentSettings;
 	/** Built-in browser control settings. */
 	browser?: BrowserSettings;
-	/** Built-in web search settings (`web-search` extension). */
-	webSearch?: WebSearchSettings;
-	/**
-	 * Credentials voice dictation uses (capability "audio.transcribe", decisions D38). `auto` (the default) takes
-	 * the first available of chatgpt, openai, xai, gemini (or standalone services when configured). A chosen source
-	 * that becomes unavailable falls back to auto.
-	 */
-	transcriptionSource?: "auto" | TranscriptionSource;
-	/** Settings for the custom OpenAI-compatible speech-to-text endpoint (capability "audio.transcribe.services"). */
-	transcriptionCustom?: CustomTranscriptionSettings;
-	/** Built-in image generation settings (`codex_imagegen` tool). */
-	imageGen?: ImageGenSettings;
-	/** Plan Mode ("planMode", decisions D50). Read when a session is created; existing sessions keep their value. */
-	planMode?: PlanModeSettings;
 	/**
 	 * Parent directory for folderless sessions' directories (backend path, decisions D53). Unset or empty: the
 	 * default (`EnvironmentInfo.folderlessDefaultRoot`). Validated by `settings.update`.
@@ -1760,11 +1197,6 @@ export interface ArgonSettings {
 
 export type WindowsShellSetting = "auto" | "bash" | "powershell";
 
-export interface PlanModeSettings {
-	/** Whether new sessions get Plan Mode. Default true. */
-	enabled: boolean;
-}
-
 /** Plan Mode state of a session ("planMode", decisions D50). Absent when the session has no Plan Mode. */
 export interface PlanModeState {
 	/** Whether Plan Mode is on: the session is read-only except for its plan file. */
@@ -1773,165 +1205,17 @@ export interface PlanModeState {
 	planPath: string;
 }
 
-export type ImageGenProvider = "auto" | "openai-codex" | "openai";
-
-export interface ImageGenSettings {
-	/** Which provider to use for image generation. Default: "auto". */
-	provider?: ImageGenProvider;
-	/** Model name for OpenAI Images API (e.g. "gpt-image-2", "gpt-image-1.5", "gpt-image-1"). Default: "gpt-image-2". */
-	model?: string;
+/** Absent fields follow gateway defaults. An explicit empty list suppresses the rules section. */
+export interface PromptOverrides {
+	preamble?: string;
+	rules?: string[];
 }
 
-/** Standalone OpenAI-compatible speech-to-text service ids (capability "audio.transcribe.services"). */
-export type StandaloneTranscriptionSource = "siliconflow" | "zhipu" | "groq" | "custom";
-
-/** Standalone speech-to-text service metadata returned by `audio.services` (keys are never returned). */
-export interface TranscriptionServiceInfo {
-	id: StandaloneTranscriptionSource;
-	name: string;
-	defaultBaseUrl?: string;
-	defaultModel?: string;
-	signupUrl?: string;
-	keyOptional?: boolean;
-	/** Provider limit on one recording, in seconds; longer recordings fail. */
-	maxSeconds?: number;
-	/** Whether the service has what it needs to transcribe (key, or valid URL + model for `custom`). */
-	configured: boolean;
-	keySource?: "stored" | "env";
-}
-
-/** Configuration for a custom OpenAI-compatible `/v1/audio/transcriptions` endpoint. */
-export interface CustomTranscriptionSettings {
-	baseUrl?: string;
-	model?: string;
-}
-
-/** A customizable prompt slot declared by a mode (decisions D29). */
-export interface ModePromptSlot {
-	id: string;
-	label: string;
-	description?: string;
-	/**
-	 * Where the text goes: `customPrompt` replaces the preamble, `append` adds to the addendum, `rules` replaces the
-	 * closing rules of the `<rules>` list (one rule per line, after the tools' own guidelines), `{ section }` writes
-	 * a whole section.
-	 */
-	target: "customPrompt" | "append" | "rules" | { section: string };
-	/**
-	 * Text used while the preset leaves the slot unset. A preset may store an empty string to leave a slot with a
-	 * default empty; for `customPrompt` an empty string means the default as well.
-	 */
-	defaultText?: string;
-}
-
-/** A mode registered by Argon or an extension via `argon:mode:register` (decisions D29). */
-export interface AgentModeInfo {
-	id: string;
-	label: string;
-	description: string;
-	builtin?: boolean;
-	requiredTools?: string[];
-	ownsTools?: boolean;
-	promptSlots: ModePromptSlot[];
-	unsandboxed?: boolean;
-}
-
-export interface AgentPresetPrompt {
-	/** Text overrides keyed by `ModePromptSlot.id`. */
-	slots?: Record<string, string>;
-}
-
-export interface AgentPresetTools {
-	/** Extra tools to enable on top of the baseline active set and mode's requiredTools. */
-	include?: string[];
-	/** Tools to remove from the active set. */
-	exclude?: string[];
-}
-
-/**
- * File editing tool choice (D29 revision, item 1). `apply_patch` and `edit` + `write` are never active together.
- * "auto" is deprecated and resolves to `edit` (D20 2026-12-09 revision: the edit tool no longer follows the model).
- */
-export type PresetEditTool = "auto" | "edit" | "apply_patch" | "none";
-
-/**
- * Shell tool tier (decisions D62). Both run on the session's process kernel: "bash" is the guided tier (`bash` that
- * moves to the background on timeout, plus `job_output` / `job_kill`), "exec_command" the lean tier
- * (`exec_command` / `write_stdin`). "powershell" is the guided tier with PowerShell (D60). "none" removes all shell tools.
- */
-export type PresetShellTool = "bash" | "exec_command" | "none" | (string & {});
-
-/**
- * Built-in model-specific feature ids (D29 revision, item 3). Open string: newer backends may add more.
- * "codex-web-run" is no longer listed by current backends (folded into "web-search" via `webSearch.mode === "codex"`).
- */
-export type ModelFeatureId = "codex-compact" | "codex-web-run" | "codex-imagegen" | "web-search" | (string & {});
-
-/** A feature the preset reconciler controls (D29 revision, items 3–6; core features: D35). */
-export interface ModelFeatureInfo {
-	id: ModelFeatureId;
-	/** "model": "auto" follows availability for the session (model API, credentials, search source; see `inScope`). "core": Argon built-in capability, "auto" means on. Absent = "model". */
-	category?: "model" | "core";
-	label: string;
-	description?: string;
-	/** Replacement features are yielded when a mode owns the tools; capability features keep following their scope. */
-	kind: "replacement" | "capability";
-	/** Tool names that belong to this feature (empty for non-tool features such as compaction). */
-	tools: string[];
-	/** Whether "auto" would turn it on for the session named in `presets.get` (absent without a session). */
-	inScope?: boolean;
-}
-
-/**
- * How a script entry runs (decisions D62): "exec" is `exec` + `wait` (the script may yield and be resumed),
- * "run_code" a single `run_code` call with a timeout and no yield.
- */
-export type ScriptEntry = "exec" | "run_code";
-
-/** Single global agent configuration stored on the backend (decisions D44). */
-export interface AgentConfig {
-	/**
-	 * Built-in modes (decisions D62): "direct" (tools called directly), "script" (a script entry alongside the direct
-	 * tools), "script_only" (only the script entry is declared; other tools are called from scripts), "passthrough"
-	 * (tools and prompt left to pi and extensions). Extensions may register more (`argon:mode:register`).
-	 */
-	mode: string;
-	/** Script entry for "script" / "script_only"; omitted means "run_code". */
-	scriptEntry?: ScriptEntry;
-	/** VM lifetime for script modes; omitted means persistent. */
-	vmStateMode?: "persistent" | "per-call";
-	shellTool?: PresetShellTool;
-	editTool?: PresetEditTool;
-	/** Per-feature override; a missing id means "auto" (follow its scope). */
-	features?: Record<string, boolean>;
-	/** Tool include/exclude. Names owned by `editTool` or a feature are folded into those fields by the backend. */
-	tools?: AgentPresetTools;
-	prompt?: AgentPresetPrompt;
-	/** Built-in preset this configuration was initialized from, and its version at the time. */
-	presetId?: string;
-	presetVersion?: number;
-}
-
-export interface AgentConfigInfo extends AgentConfig {
-	owner: "argon" | "extension";
-	unsandboxed?: boolean;
-}
-
-/**
- * A read-only built-in preset (decisions D44). Presets are starting points applied to the single global
- * `AgentConfig` via `presets.apply`, not switched per session.
- */
-export interface PresetInfo {
-	id: string;
-	/** Bumped when the preset's defaults change; the config compares it with `presetVersion`. */
-	version: number;
-	/** English fallback; the client localizes known ids. */
-	label: string;
-	description: string;
-	/** Defaults copied into `AgentConfig` (`presetId`, `presetVersion` are filled by the backend). */
-	defaults: Omit<AgentConfig, "presetId" | "presetVersion">;
-	/** Shown under "Advanced" (e.g. managed by extensions). */
-	advanced?: boolean;
+export interface PromptSettings {
+	revision: number;
+	defaults: Required<PromptOverrides>;
+	fixed: string;
+	overrides: PromptOverrides;
 }
 
 /** First-run onboarding progress stored on the backend (backend-owned steps only; appearance is per client). */
@@ -1942,28 +1226,6 @@ export interface OnboardingState {
 	completedSteps: string[];
 	/** True once the user finished or dismissed onboarding at `version`. */
 	done: boolean;
-}
-
-/** Metadata of a tool registered in the backend, used by the preset editor's tool picker. */
-export interface AvailableToolInfo {
-	name: string;
-	label?: string;
-	description: string;
-	source: string;
-	exposure?: "direct" | "model-only" | "codemode" | "deferred" | "hidden";
-	namespace?: string;
-	defaultActive?: boolean;
-	/** Input JSON schema, pretty-printed (as registered; may differ from what a provider was sent). */
-	parametersJson?: string;
-	/** File or package that registered the tool, on the backend's machine (display only). */
-	sourcePath?: string;
-	/** Model-specific feature this tool belongs to (`ModelFeatureInfo.id`), or "edit" for edit / write / apply_patch. */
-	feature?: string;
-}
-
-export interface StatusEntry {
-	key: string;
-	text: string;
 }
 
 export type ProjectTrustStatus = "not_required" | "trusted" | "untrusted" | "undecided";
@@ -1988,25 +1250,6 @@ export interface SessionDiagnostic {
 	path?: string;
 	/** How many times the same problem was reported (repeats are folded into one entry). */
 	count?: number;
-}
-
-/** A text widget an extension shows next to the composer (pi's setWidget with string lines). */
-export interface ExtensionWidget {
-	key: string;
-	lines: string[];
-	placement: "aboveEditor" | "belowEditor";
-}
-
-export type ExtensionClientContribution =
-	| { slot: "sidePanel.tab"; id: string; title: string }
-	| { slot: "settings.section"; id: string; title: string; description?: string };
-
-export interface ExtensionClientInfo {
-	/** SHA-256 hex digest of the browser script, present when `path` was loaded. */
-	hash?: string;
-	/** SHA-256 hex digest of the ES module, present when `module` was loaded. */
-	moduleHash?: string;
-	contributes: ExtensionClientContribution[];
 }
 
 /** Branch-local state published on the builtin:goal extension channel. */
@@ -2070,11 +1313,6 @@ export interface SessionState {
 		/** Parallel to steering then followUp. Null runId means still queued after a stop/failure. */
 		pending?: { runId: string | null; ids: string[]; hasImages: boolean };
 	};
-	statusEntries: StatusEntry[];
-	/** Extension widgets, in the order they were first set. */
-	widgets: ExtensionWidget[];
-	/** pi's setHeader / setFooter components, rendered as ANSI lines (decisions D27). */
-	extensionChrome?: { header?: string[]; footer?: string[] };
 	/** Replaces the generic "working" label while a turn runs (pi's setWorkingMessage). */
 	workingMessage?: string;
 	compacting: boolean;
@@ -2089,13 +1327,11 @@ export interface SessionState {
 	contextUsage?: ContextUsageInfo;
 	/** Per-namespace state set by extensions through argon:ui:state (D28). */
 	extensionStates?: Record<string, unknown>;
-	/** Per-namespace client metadata and slot contributions (D28 S5). */
-	extensionClients?: Record<string, ExtensionClientInfo>;
 	/** Undefined until the MCP extension reports (or when it is disabled). */
 	mcp?: McpStatus;
 	/** Effective choices for this session only (capability "sessions.skills"). */
 	skills?: SessionSkill[];
-	/** Ids of the extensions this session loaded (same ids as ExtensionInfo.id, e.g. "builtin:subagent"); undefined until the backend reports (older backends never do). */
+	/** Active built-ins, e.g. "builtin:subagent". */
 	loadedExtensions?: string[];
 	/** The built-in Agent tool actually registered. A loaded extension can yield to another provider (D47). */
 	builtinSubagentTools?: boolean;
@@ -2253,23 +1489,10 @@ export type SessionEvent =
 	| { type: "diagnostics_changed"; diagnostics: SessionDiagnostic[] }
 	| { type: "interaction_requested"; interaction: Interaction }
 	| { type: "interaction_resolved"; interactionId: string }
-	/** A pending interaction changed in place (only `tui` today). Ignored when it is not pending. */
-	| { type: "interaction_updated"; interaction: Interaction }
-	| { type: "status_entry"; key: string; text?: string }
-	/** `widget` undefined: removed. */
-	| { type: "widget_changed"; key: string; widget?: ExtensionWidget }
 	| { type: "working_message_changed"; message?: string }
-	/** `lines` undefined: the extension removed its header / footer. */
-	| { type: "extension_chrome_changed"; slot: "header" | "footer"; lines?: string[] }
-	| { type: "extension_client_changed"; namespace: string; client?: ExtensionClientInfo }
 	| { type: "extension_state_changed"; namespace: string; state?: unknown }
 	| { type: "extension_event"; namespace: string; name: string; data?: unknown }
 	| { type: "notification"; level: "info" | "warning" | "error"; message: string }
-	/**
-	 * An extension wrote to the composer (capability "editor.text"): `set` replaces the draft (setEditorText),
-	 * `insert` inserts at the caret (pasteToEditor). Transient like notifications: not part of SessionState.
-	 */
-	| { type: "editor_text"; op: "set" | "insert"; text: string }
 	| { type: "mcp_changed"; mcp: McpStatus }
 	| { type: "skills_changed"; skills: SessionSkill[] }
 	| { type: "extensions_loaded"; ids: string[]; builtinSubagentTools?: boolean; yieldedBuiltins?: string[] }
@@ -2317,9 +1540,6 @@ export type GlobalEvent =
 	| { type: "live_voice"; callId: string; frame: LiveVoiceFrame }
 	| { type: "ai_services_changed" }
 	| SystemNotificationEvent
-	| { type: "extensions_changed" }
-	| { type: "packages_changed" }
-	| { type: "resources_changed" }
 	| { type: "sessions_changed" }
 	/** People were added, renamed, removed, or what they may do changed (re-query users.list). */
 	| { type: "users_changed" }
@@ -2331,8 +1551,6 @@ export type GlobalEvent =
 	| { type: "mcp_config_changed" }
 	/** Plugins were enabled or disabled. */
 	| { type: "plugins_status"; status: PluginsStatus }
-	/** rg / fd availability or download progress changed (see tools.install / tools.upload). */
-	| { type: "tools_status"; status: SearchToolsStatus }
 	/** Providers, their auth state or their models changed (login, logout, plugin changes). */
 	| { type: "providers_changed" }
 	| { type: "model_defaults_changed" }
@@ -2355,12 +1573,6 @@ export type GlobalEvent =
 	 * changes made by tools, shells or other programs.
 	 */
 	| { type: "fs_changed"; directories: string[] }
-	/** Backend-wide extension UI client registration changed (global host, no session required). */
-	| { type: "global_extension_client_changed"; namespace: string; client?: ExtensionClientInfo }
-	/** Backend-wide extension UI state changed (global host). */
-	| { type: "global_extension_state_changed"; namespace: string; state?: unknown }
-	/** Transient backend-wide extension UI event (global host). */
-	| { type: "global_extension_event"; namespace: string; name: string; data?: unknown }
 	/**
 	 * The backend caught an uncaught exception or unhandled rejection and kept running (repeats of the
 	 * same message are throttled). `fatal`: too many in a short time; it is closing and its supervisor
@@ -2556,55 +1768,10 @@ export type TerminalEvent =
 	| { type: "title"; terminalId: string; title: string };
 
 export interface Methods {
-	"packages.list": { params: Record<string, never>; result: PackagesStatus };
-	/** Starts an environment-wide background task. IDs deduplicate retries for this backend lifetime (last 50). */
-	"packages.change": {
-		params: { requestId: string; action: "install" | "update" | "uninstall"; source: string };
-		result: PackageOperation;
-	};
-	/**
-	 * Capability "packages.search". npm packages with the `pi-package` keyword: without `query` the most popular
-	 * ~1000, with `query` npm's best ~250 matches; `sort` orders and `offset` / `limit` page within that set.
-	 * Older backends ignore `sort`.
-	 */
-	"packages.search": {
-		params: {
-			query?: string;
-			offset?: number;
-			/** Default 50, at most 100. */
-			limit?: number;
-			/** Default "downloads". */
-			sort?: PiPackageSort;
-		};
-		result: { total: number; items: PiPackageSummary[] };
-	};
-	/** Capability "packages.search". Fails for a package without the `pi-package` keyword. */
-	"packages.detail": { params: { name: string }; result: PiPackageDetail };
-	/** `includeHidden` also lists extensions hidden by `extensions.remove` (marked `hidden`, always disabled). */
-	"extensions.list": { params: { includeHidden?: boolean }; result: ExtensionsStatus };
-	/** Enabling a hidden extension also un-hides it. */
-	"extensions.setEnabled": { params: { id: string; enabled: boolean }; result: Record<string, never> };
-	/**
-	 * Legacy: hide a user extension and keep it from loading; files are retained. Current clients disable
-	 * extensions and uninstall whole packages (`packages.change`) instead.
-	 */
-	"extensions.remove": { params: { id: string }; result: Record<string, never> };
 	"extensions.call": {
-		/** Omit sessionId to target the backend-wide global extension host. */
 		params: { sessionId?: string; namespace: string; method: string; params?: unknown };
 		result: { result: unknown };
 	};
-	"extensions.clientModule": {
-		/** Omit sessionId for the global extension host; omit kind to request the browser script. */
-		params: { sessionId?: string; namespace: string; kind?: "script" | "module" };
-		result: { hash: string; code: string };
-	};
-	"extensions.globalUi": {
-		params: Record<string, never>;
-		result: { clients: Record<string, ExtensionClientInfo>; states: Record<string, unknown> };
-	};
-	"extensions.reload": { params: Record<string, never>; result: Record<string, never> };
-	"environment.info": { params: Record<string, never>; result: EnvironmentInfo };
 	/** Lists gateway settings and candidate sources without credentials. */
 	"aiServices.list": { params: Record<string, never>; result: { services: AiServiceInfo[] } };
 	"aiServices.imageModels": { params: { source: string }; result: { models: string[] } };
@@ -2655,20 +1822,6 @@ export interface Methods {
 	"audio.finish": { params: { streamId: string }; result: { text: string } };
 	/** Discard the stream. Unknown or already-closed streams are not an error. */
 	"audio.cancel": { params: { streamId: string }; result: Record<string, never> };
-	/** Standalone speech-to-text services and whether each is configured (capability "audio.transcribe.services"). */
-	"audio.services": { params: Record<string, never>; result: { services: TranscriptionServiceInfo[] } };
-	/**
-	 * Store (`key` a non-empty string) or remove (`key` null) a standalone STT service's API key on the backend
-	 * machine. Keys are never returned to clients. Fails with `bad_request` for an unknown service.
-	 */
-	"audio.setKey": { params: { service: string; key: string | null }; result: Record<string, never> };
-	/** Standalone search services and whether each has a key (capability "webSearch.services"). */
-	"webSearch.services": { params: Record<string, never>; result: { services: WebSearchServiceInfo[] } };
-	/**
-	 * Store (`key` a non-empty string) or remove (`key` null) a service's API key on the backend machine. Keys are
-	 * never returned to clients. Fails with `bad_request` for an unknown service.
-	 */
-	"webSearch.setKey": { params: { service: string; key: string | null }; result: Record<string, never> };
 	/**
 	 * Without `tree` (folder picker): no dotfiles unless `includeHidden` (capability
 	 * "fs.listDir.includeHidden") is true. With `tree` (capability
@@ -2694,24 +1847,13 @@ export interface Methods {
 		params: Record<string, never>;
 		result: { home: string; separator: string; roots: { name: string; path: string }[] };
 	};
-	/**
-	 * With `cwd`, also the models in that project's `enabledModels` scope (pi's model cycling set), in
-	 * pattern order. `scoped` is undefined when no scope is configured (every model is in scope).
-	 */
-	"models.list": {
-		params: { cwd?: string };
-		result: {
-			models: ModelInfo[];
-			scoped?: (ModelRef & { thinkingLevel?: ThinkingLevel })[];
-			scopeWarnings?: string[];
-		};
-	};
+	"models.list": { params: { cwd?: string }; result: { models: ModelInfo[] } };
 	/** includeEmptyId also returns this loaded conversation before its first message (e.g. extension login). */
 	"sessions.list": { params: { cwd?: string; includeEmptyId?: string }; result: { sessions: SessionSummary[] } };
 	/** `customize` / `agentsDir` are set by backends with the "subagents.customize" capability. */
 	"subagents.list": {
 		params: { cwd?: string; enabledOnly?: boolean };
-		result: { agents: SubagentInfo[]; customize?: boolean; agentsDir?: string };
+		result: { agents: SubagentInfo[]; customize?: boolean; agentsDir?: string; defaultMaxTurns?: number };
 	};
 	/**
 	 * Turn custom subagents on or off. Turning on writes each built-in agent to `agentsDir` as a markdown
@@ -2821,23 +1963,6 @@ export interface Methods {
 	"files.uploadCommit": { params: { uploadId: string; sha256?: string }; result: { path: string } };
 	"files.uploadAbort": { params: { uploadId: string }; result: Record<string, never> };
 	"tools.status": { params: Record<string, never>; result: { status: SearchToolsStatus } };
-	/**
-	 * Download missing (or failed) tools in the background from `mirror` (persisted unless
-	 * ARGON_TOOLS_MIRROR is set); progress arrives as `tools_status` events. Never replaces a ready tool.
-	 */
-	"tools.install": {
-		params: { mirror?: ToolsMirror; tools?: SearchToolName[] };
-		result: { status: SearchToolsStatus };
-	};
-	/**
-	 * Install a file the user fetched elsewhere: one of `downloads` (archive) or the bare binary, base64.
-	 * The extracted binary must match a pinned SHA-256 for the backend's platform, else bad_request.
-	 * Replaces a managed copy; a managed copy takes precedence over PATH (pi checks agent/bin first).
-	 */
-	"tools.upload": {
-		params: { tool: SearchToolName; name: string; data: string };
-		result: { status: SearchToolsStatus };
-	};
 	/**
 	 * Repositories for the side panel's Git tab: the one containing `cwd` (if any), and with `scanSubdirs`
 	 * also those found below it, at most 2 directory levels deep (not descending into `.git`,
@@ -3068,12 +2193,6 @@ export interface Methods {
 		result: { from: number; next: number; bytes: number; data: string; ended: boolean };
 	};
 	"sessions.stopProcess": { params: { sessionId: string; processId: number }; result: Record<string, never> };
-	/**
-	 * The client's current composer draft, with folded pastes expanded (capability "editor.text"). Clients send
-	 * it debounced while the user types and right after applying an `editor_text` event; the backend keeps the
-	 * last report per session for extensions' getEditorText. With several clients the last report wins.
-	 */
-	"sessions.reportEditorText": { params: { sessionId: string; text: string }; result: Record<string, never> };
 	"models.setDefaults": {
 		params: Pick<PiSettings, "defaultModel" | "defaultThinkingLevel">;
 		result: Record<string, never>;
@@ -3103,30 +2222,10 @@ export interface Methods {
 		params: { sessionId: string; active: boolean };
 		result: Record<string, never>;
 	};
-	/** Global agent configuration, built-in presets, registered modes, available tools, and global switch (D44). */
-	"presets.get": {
-		params: { sessionId?: string };
-		result: {
-			config: AgentConfigInfo;
-			presets: PresetInfo[];
-			modes: AgentModeInfo[];
-			tools: AvailableToolInfo[];
-			features: ModelFeatureInfo[];
-			enabled: boolean;
-		};
-	};
-	/**
-	 * Replace the global agent configuration (D44). The whole config is replaced: omitted fields fall back to their
-	 * defaults, except `presetId` / `presetVersion`, which keep the stored values when omitted.
-	 */
-	"presets.save": { params: { config: AgentConfig }; result: { config: AgentConfigInfo } };
-	/** Apply a built-in preset to the global agent configuration (D44). */
-	"presets.apply": {
-		params: {
-			presetId: string;
-			overrides?: Partial<Omit<AgentConfig, "presetId" | "presetVersion">>;
-		};
-		result: { config: AgentConfigInfo };
+	"settings.prompt.get": { params: Record<string, never>; result: PromptSettings };
+	"settings.prompt.save": {
+		params: Pick<PromptSettings, "revision" | "overrides">;
+		result: PromptSettings;
 	};
 	/** Capability "onboarding". `currentVersion` is the backend's onboarding content version. */
 	"onboarding.get": { params: Record<string, never>; result: { state: OnboardingState; currentVersion: number } };
@@ -3170,8 +2269,6 @@ export interface Methods {
 	/** Archiving also unpins. */
 	"sessions.setArchived": { params: { sessionPath: string; archived: boolean }; result: Record<string, never> };
 	"sessions.setPinned": { params: { sessionPath: string; pinned: boolean }; result: Record<string, never> };
-	/** Drop extension and model diagnostics. Resource problems stay until they are fixed (they are re-reported on reload). */
-	"sessions.clearDiagnostics": { params: { sessionId: string }; result: Record<string, never> };
 	/** Only the last folderless reference can remove its directory. Nonempty folders require explicit consent. */
 	"sessions.delete": {
 		params: { sessionPath: string; deleteFolder?: boolean };
@@ -3207,11 +2304,6 @@ export interface Methods {
 	};
 	/** Heuristic context composition and autocompact headroom breakdown (`sessions.contextBreakdown` capability). */
 	"sessions.getContextBreakdown": { params: { sessionId: string }; result: ContextBreakdownSnapshot };
-	/** In-memory HTTP payload captured during this backend process (`sessions.liveHttp` capability). */
-	"sessions.getLiveHttpExchange": {
-		params: { sessionId: string; entryId: string };
-		result: { exchange: LiveHttpExchange | null };
-	};
 	/** Navigate the session tree to `targetId` (or its latest leaf when `toLatestLeaf` is true). Idle sessions only. */
 	"sessions.navigateTree": {
 		params: {
@@ -3257,52 +2349,6 @@ export interface Methods {
 	 * no longer resolves. A base provider is refused (bad_request): use `auth.logout`.
 	 */
 	"accounts.remove": { params: { providerId: string }; result: Record<string, never> };
-	/**
-	 * auth.json as text, for the raw editor (`text` is "" when the file does not exist).
-	 * `version` identifies the content (pass it back to `auth.config.set`).
-	 */
-	"auth.config.get": {
-		params: Record<string, never>;
-		result: { path: string; text: string; version: string; error?: string };
-	};
-	/**
-	 * Replace auth.json. Rejected (bad_request) when it is not a valid JSON object, and
-	 * (conflict) when the file changed since `version` was read. Reloads auth/models.
-	 */
-	"auth.config.set": { params: { text: string; version: string }; result: { version: string } };
-	/**
-	 * models.json as text, for the raw editor. `version` identifies the content (pass it back to
-	 * `models.config.set`); `error` is pi's current problem loading it, if any.
-	 */
-	"models.config.get": {
-		params: Record<string, never>;
-		result: { path: string; text: string; version: string; error?: string };
-	};
-	/**
-	 * Replace models.json. Rejected (bad_request) when it is not valid JSON or fails pi's schema, and
-	 * (conflict) when the file changed since `version` was read. Reloads models for all sessions.
-	 */
-	"models.config.set": { params: { text: string; version: string }; result: { version: string } };
-	/**
-	 * Create (`create: true`, the id must be unused) or update a provider entry in models.json, then
-	 * reload. Fields outside CustomProviderConfig in the existing entry are kept.
-	 */
-	"providers.save": {
-		params: { id: string; config: CustomProviderConfig; create: boolean };
-		result: Record<string, never>;
-	};
-	/**
-	 * Fetch the built-in providers' model catalogs now ("models.catalogRefresh"), skipping the usual freshness
-	 * window, as `pi update --models` does; then reload models for all sessions and emit `providers_changed`.
-	 * A provider whose catalog could not be fetched is listed in `failed`; one skipped because its sign-in has
-	 * expired is in `reloginRequired` (the other catalogs are still refreshed). Rejected with "timeout" when the
-	 * fetch does not finish in time, and "bad_request" when the backend runs offline (`PI_OFFLINE`).
-	 */
-	"models.refreshCatalog": {
-		params: Record<string, never>;
-		result: { failed: { providerId: string; error: string }[]; reloginRequired: string[] };
-	};
-	/** Remove the provider's models.json entry (a custom provider disappears; a built-in one loses its overrides). */
 	/**
 	 * Removes a provider and its sign-in. Settings that named one of its models (the default model, a subagent
 	 * type's) are cleared and reported; sessions on one keep their history and ask for another model.
@@ -3366,45 +2412,20 @@ export interface Methods {
 	 * until it answers; a no-op when already connected. Fails when `canLaunch` is false or in other modes.
 	 */
 	"browser.launch": { params: Record<string, never>; result: BrowserStatus };
-	/** `pi` is the global scope; with `cwd`, `project` holds what the project's settings file sets. */
 	"settings.get": {
 		params: { cwd?: string };
 		result: {
 			pi: PiSettings;
-			resources: ResourceSettings[];
 			argon: ArgonSettings;
-			project?: ProjectSettingsInfo;
 			/** With `cwd`: the project's private Argon settings (only the keys it sets). */
 			argonProject?: ArgonProjectSettings;
 			/** Current effective proxy in this backend environment, for display in Settings. */
 			proxyStatus?: ProxyStatus;
 		};
 	};
-	/** Changes apply to sessions started afterwards (loaded sessions keep their settings until reopened). */
 	"settings.update": {
 		params: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings>; defaultPermissionMode?: PermissionMode };
 		result: Record<string, never>;
-	};
-	/**
-	 * Set (`set`) or remove (`unset`, falling back to the global value) project-level pi settings in
-	 * `<cwd>/.argon/settings.json`. Applies to sessions started afterwards, like `settings.update`.
-	 */
-	"settings.updateProject": {
-		params: { cwd: string; set?: Partial<ProjectPiSettings>; unset?: (keyof ProjectPiSettings)[] };
-		result: Record<string, never>;
-	};
-	/** A pi settings.json (global or project) as text, for the raw editor (`text` is "" when missing). */
-	"settings.config.getText": {
-		params: SettingsConfigTarget;
-		result: { path: string; text: string; version: string; error?: string };
-	};
-	/**
-	 * Replace a pi settings.json (global or project). Rejected (bad_request) when it is not a valid
-	 * JSON object, and (conflict) when the file changed since `version` was read.
-	 */
-	"settings.config.setText": {
-		params: SettingsConfigTarget & { text: string; version: string };
-		result: { version: string };
 	};
 	/**
 	 * Set (`set`) or remove (`unset`, falling back to the global value) the project's private Argon
@@ -3465,46 +2486,6 @@ export interface Methods {
 		params: { cwd: string; decision: ProjectTrustDecision };
 		result: Record<string, never>;
 	};
-	"resources.list": { params: { cwd?: string }; result: ManagedResourcesSnapshot };
-	"resources.readText": {
-		params: { kind: ManagedResourceKind; path: string; cwd?: string };
-		result: ResourceTextResult;
-	};
-	"resources.writeText": {
-		params: { kind: ManagedResourceKind; path: string; text: string; version: string; cwd?: string };
-		result: { path: string; version: string };
-	};
-	"resources.createSkill": {
-		params: {
-			scope: ResourceScope;
-			cwd?: string;
-			name: string;
-			description: string;
-			body: string;
-			disableModelInvocation?: boolean;
-		};
-		result: { path: string; version: string };
-	};
-	"resources.createPrompt": {
-		params: {
-			scope: ResourceScope;
-			cwd?: string;
-			name: string;
-			description?: string;
-			argumentHint?: string;
-			body: string;
-		};
-		result: { path: string; version: string };
-	};
-	"resources.delete": {
-		params: { kind: ManagedResourceKind; path: string; cwd?: string };
-		result: Record<string, never>;
-	};
-	"resources.setEnabled": {
-		params: { kind: "skill" | "prompt"; path: string; scope: ResourceScope; cwd?: string; enabled: boolean };
-		result: Record<string, never>;
-	};
-	"sessions.unload": { params: { sessionId: string }; result: Record<string, never> };
 	/** Devices paired with this gateway (capability "devices"). Each has its own token and can be revoked alone. */
 	"devices.list": { params: Record<string, never>; result: { devices: DeviceInfo[] } };
 	/** A one-time code a new device trades for its token at `POST /pair`. */
@@ -3553,11 +2534,6 @@ export interface Methods {
 	"interactions.respond": {
 		params: { sessionId: string; interactionId: string; response: InteractionResponse };
 		result: { accepted: boolean };
-	};
-	/** Drive a `tui` interaction (capability "interaction.tui"). */
-	"interactions.tuiAction": {
-		params: { sessionId: string; interactionId: string; revision: number; action: TuiAction };
-		result: TuiActionResult;
 	};
 }
 
@@ -3637,13 +2613,7 @@ export type ErrorCode =
 	| "conflict"
 	| "internal"
 	| "disconnected"
-	| "timeout"
-	/**
-	 * From the desktop gateway, not a backend: the remote environment cannot be reached until the user acts
-	 * (SSH auth or host key, runtime missing or incompatible, target identity changed). Details come from
-	 * the desktop bridge (`DesktopLinkState.failure`, `identityChange`).
-	 */
-	| "remote_unavailable";
+	| "timeout";
 
 export interface ProtocolError {
 	code: ErrorCode;

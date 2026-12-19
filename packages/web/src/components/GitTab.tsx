@@ -57,7 +57,7 @@ import { joinPath } from "@/lib/review-format";
 import { unifiedToDisplay } from "@/lib/unified-diff";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
-import { useDesktop, useDesktopActions } from "@/stores/desktop";
+import { useDesktopActions } from "@/stores/desktop";
 import { useGitWorkspace } from "@/stores/git-workspace";
 import { useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
 
@@ -196,7 +196,6 @@ const selectedDiff = new WeakMap<NonNullable<WorkspaceTab["review"]>, Selection>
  */
 export function GitTab({ cwd }: { cwd: string }) {
 	const connection = useApp((s) => s.connection);
-	const id = useDesktop((s) => s.activeId);
 	const sessionId = useApp((s) => s.activeSessionId);
 	if (connection?.status !== "connected") return null;
 	let git = connections.get(connection);
@@ -216,7 +215,7 @@ export function GitTab({ cwd }: { cwd: string }) {
 	}
 	return (
 		<GitContext value={git}>
-			<GitPanel key={JSON.stringify([id, sessionId, cwd, git.key])} cwd={cwd} />
+			<GitPanel key={JSON.stringify([sessionId, cwd, git.key])} cwd={cwd} />
 		</GitContext>
 	);
 }

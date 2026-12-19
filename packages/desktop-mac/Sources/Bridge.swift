@@ -84,8 +84,6 @@ extension App {
                 try await gateway.setSharing(false)
             }
             result["ownership"] = owned == gateway.canShare && !gateway.shared
-            result["version"] = try VersionCheck.components("v0.9.9").lexicographicallyPrecedes(
-                VersionCheck.components("0.10.0"))
             result["transparent"] = window.material != "solid"
             if let button = window.standardWindowButton(.closeButton) {
                 result["buttonY"] = window.frame.height - button.convert(button.bounds, to: nil).midY

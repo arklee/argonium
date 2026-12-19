@@ -6,17 +6,69 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import {
+	normalizePrompt,
+	PROMPT_LIMITS,
+	type PromptOverrides,
+	type PromptSettings,
+	promptSections,
+} from "@argonium/shared";
 import { defineExtension, section } from "@earendil-works/pi-durable";
+import * as z from "zod";
 
-const ROLE = `You are Argonium, a coding agent working in a directory on the user's machine through tools.
-The user reads your answers in a chat client, often on another device, and may be away while you work.
+const revision = z.int().nonnegative();
+const overrides = z.strictObject({
+	preamble: z.string().max(PROMPT_LIMITS.preamble).optional(),
+	rules: z
+		.array(z.string().max(PROMPT_LIMITS.rules))
+		.max(PROMPT_LIMITS.rules)
+		.refine((lines) => lines.join("\n").length <= PROMPT_LIMITS.rules)
+		.optional(),
+});
+export const promptChange = z.strictObject({ revision, overrides });
+const storedPrompt = overrides.extend({ revision: revision.default(0) });
 
-- Read before you change: look at the files and their surroundings, then make the smallest change that does the job.
-- Use the tools to find out instead of guessing; run the project's own checks (tests, type checks, linters) after a change when they exist.
-- Paths in tool calls are relative to the working directory unless absolute.
+const defaults = {
+	preamble: `You are Argonium, a coding agent working in a directory on the user's machine through tools.
+The user reads your answers in a chat client, often on another device, and may be away while you work.`,
+	rules: [
+		"Read before you change: look at the files and their surroundings, then make the smallest change that does the job.",
+		"Use the tools to find out instead of guessing; run the project's own checks (tests, type checks, linters) after a change when they exist.",
+		"Answer in the user's language, in GitHub-flavored Markdown. Be brief: say what you did and what you found, and refer to files by path.",
+	],
+};
+
+const fixed = `- Paths in tool calls are relative to the working directory unless absolute.
 - A tool call may wait for the user's approval. A declined call is an answer: do not retry it in another form; say what you would need and carry on with what you can do.
-- Do not run commands that are destructive or reach outside the project (deleting data, force-pushing, changing system settings) unless the user asked for exactly that.
-- Answer in the user's language, in GitHub-flavored Markdown. Be brief: say what you did and what you found, and refer to files by path.`;
+- Do not run commands that are destructive or reach outside the project (deleting data, force-pushing, changing system settings) unless the user asked for exactly that.`;
+
+export function promptSettings({
+	revision = 0,
+	...overrides
+}: PromptOverrides & { revision?: number } = {}): PromptSettings {
+	return { defaults, fixed, revision, overrides: normalizePrompt(overrides, defaults) };
+}
+
+export function readPrompt(value: unknown) {
+	if (value === undefined) return promptSettings();
+	const parsed = storedPrompt.safeParse(value);
+	if (parsed.success) return promptSettings(parsed.data);
+	console.warn("Invalid prompt in settings.json; using the gateway defaults.");
+	return promptSettings();
+}
+
+/** Durable passes the same input to each section, but may await other sections between these two. */
+export function promptRenderer(read: () => PromptSettings) {
+	const requests = new WeakMap<object, ReturnType<typeof promptSections>>();
+	return (input: object) => {
+		let rendered = requests.get(input);
+		if (!rendered) {
+			rendered = promptSections(read());
+			requests.set(input, rendered);
+		}
+		return rendered;
+	};
+}
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 const MAX_FILE_CHARS = 40_000;
@@ -53,11 +105,15 @@ export function instructionFiles(cwd: string, home: string, folderless = false):
 	return files;
 }
 
-export function createPromptExtension(home: string, folderless: (conversation: unknown) => boolean) {
+export function createPromptExtension(
+	home: string,
+	folderless: (conversation: unknown) => boolean,
+	render: ReturnType<typeof promptRenderer>,
+) {
 	return defineExtension({
 		name: "argonium-prompt",
 		sections: [
-			section("role", () => ROLE, { tag: false }),
+			section("role", (input) => render(input).role, { tag: false }),
 			section("environment", (input) => {
 				const cwd = input.env?.cwd;
 				return [

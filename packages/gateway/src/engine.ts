@@ -78,8 +78,9 @@ import { PATCH, planPatch } from "./patch.ts";
 import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions.ts";
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
-import { createPromptExtension } from "./prompt.ts";
+import { createPromptExtension, promptRenderer } from "./prompt.ts";
 import { configurePromptPredictions, PredictionUsage } from "./prompt-prediction.ts";
+import { installProxy } from "./proxy.ts";
 import { isMcp, Resources, resourceExtension, type ServerChoice } from "./resources.ts";
 import { RequestError } from "./server.ts";
 import { AiServices } from "./services/config.ts";
@@ -286,8 +287,22 @@ export interface Engine {
 export const sessionIdOf = (conversationId: number | string) => `c${conversationId}`;
 
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
-	const models = await setupModels(config.providerEnv, config.home);
 	const settings = openSettings(config);
+	const uninstall = installProxy(() => settings.argon.proxy, config.providerEnv);
+	try {
+		const engine = await createEngine(config, settings);
+		const close = engine.close.bind(engine);
+		engine.close = () => close().finally(uninstall);
+		return engine;
+	} catch (error) {
+		uninstall();
+		throw error;
+	}
+}
+
+async function createEngine(config: GatewayConfig, settings: SettingsStore): Promise<Engine> {
+	const renderPrompt = promptRenderer(() => settings.prompt);
+	const models = await setupModels(config.providerEnv, config.home);
 	const services = new AiServices(config, models);
 	const predictions = configurePromptPredictions(models.models);
 	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
@@ -857,16 +872,12 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				const id = sessionOfConversation(conversationId);
 				const record = index[id];
 				if (!record || record.deleted || record.parent) return;
-				if (
-					String(record.conversationId) !== String(conversationId) &&
-					settings.argon.subagents?.enableSkills === false
-				)
-					return;
 				return resources.skills.prompt(resources.state(id).skills);
 			}),
 			section("editing", ({ conversationId, agent }) =>
 				editingGuidance(agent.tools.filter(editorFilter(conversationId, agent.model)).map((t) => t.name)),
 			),
+			section("rules", (input) => renderPrompt(input).rules),
 		],
 		wraps: [
 			wrapSection("codemode", (original) => ({
@@ -1173,7 +1184,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 	const registry = createRegistry();
 	const resources = new Resources(config.home, settings, registry, (id) => index[id], allowsExternal);
-	const promptExtension = createPromptExtension(config.home, (id) => !!index[sessionOfConversation(id)]?.folderless);
+	const promptExtension = createPromptExtension(
+		config.home,
+		(id) => !!index[sessionOfConversation(id)]?.folderless,
+		renderPrompt,
+	);
 	registry.install(promptExtension);
 	const codingTools = defineExtension({
 		name: "coding-tools",

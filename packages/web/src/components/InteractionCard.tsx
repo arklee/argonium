@@ -3,7 +3,6 @@ import { ChevronDown, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DiffStat } from "@/components/DiffView";
-import { lazyFeature } from "@/components/lazyFeature";
 import { SignInLink } from "@/components/SignInLink";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,8 +22,6 @@ import { useIsAdmin, useIsCreator } from "@/stores/users";
 import { displayFor, rendererFor, type ToolView } from "@/tools";
 import { AskCard } from "./AskCard";
 import { PlanApprovalCard } from "./PlanApprovalCard";
-
-const TuiCard = lazyFeature(() => import("./TuiCard").then((m) => m.TuiCard));
 
 /** A pending request from the agent (tool approval or an extension dialog). Owned by the backend. */
 export function InteractionCard({
@@ -89,8 +86,6 @@ export function InteractionCard({
 	switch (interaction.kind) {
 		case "ask":
 			return <AskCard sessionId={sessionId} interaction={interaction} onRespond={onRespond} />;
-		case "tui":
-			return <TuiCard sessionId={sessionId} interaction={interaction} />;
 		case "plan_approval":
 			return (
 				<PlanApprovalCard sessionId={sessionId} interaction={interaction} cwd={sessionCwd} onRespond={onRespond} />

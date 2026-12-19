@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SubagentPresetInput } from "@argonium/shared";
 import { describe, expect, it } from "vitest";
 import {
 	agentInfo,
@@ -109,6 +110,46 @@ describe("agent types", () => {
 		expect(agentInfo(type).inheritContext).toBe(true);
 		writeFileSync(join(home, "agents", "codex.md"), "---\ntransport: acp\nprogram: test\n---\n");
 		expect(findAgent(discoverAgents(home, undefined, true), "codex")?.transport).toBeUndefined();
+	});
+
+	it.each([
+		["memory", "user"],
+		["deny", ["write"]],
+		["extensions", false],
+		["skills", ["a"]],
+		["mcp", false],
+		["permissionMode", "workspace-write"],
+		["permissionMode", "full-access"],
+		["maxTurns", 0],
+	])("rejects unsupported or invalid %s before overwriting a preset", (key, value) => {
+		const home = scratch();
+		const preset = { name: "review", description: "Review", systemPrompt: "Check." };
+		saveAgent(home, { ...preset, permissionMode: "read-only" });
+		expect(() => saveAgent(home, { ...preset, [key]: value } as SubagentPresetInput)).toThrow(key);
+		expect(findAgent(discoverAgents(home, undefined, true), "review")?.readOnly).toBe(true);
+	});
+
+	it("keeps worktree isolation through edits and renames, independent of the allowlist", () => {
+		const home = scratch();
+		mkdirSync(join(home, "agents"));
+		writeFileSync(join(home, "agents", "review.md"), "---\nisolation: worktree\ndescription: Review\n---\n");
+		const preset = {
+			name: "review",
+			description: "Review",
+			systemPrompt: "Check.",
+			tools: ["read", "bash", "grep", "find", "ls"],
+			maxTurns: 12,
+			inheritContext: false,
+		};
+		expect(saveAgent(home, preset)).toMatchObject({ ...preset, isolation: "worktree", readOnly: false });
+		const renamed = saveAgent(home, {
+			...preset,
+			originalName: "review",
+			name: "reviewer",
+			permissionMode: "read-only",
+		});
+		expect(renamed.isolation).toBe("worktree");
+		expect(agentInfo(renamed)).toMatchObject({ ...preset, name: "reviewer", permissionMode: "read-only" });
 	});
 
 	it("reads no files while custom types are off, and exports the built-in ones unchanged", () => {

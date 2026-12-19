@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import type { VoiceRoute } from "@/lib/live-route";
 import type { VoiceSource } from "@/lib/live-voice";
 import { getClient, useApp } from "@/stores/app";
-import { openSettings } from "@/stores/settings";
+import { canManageProviders, openSettings } from "@/stores/settings";
 
 type Preferences = {
 	route: VoiceRoute;
@@ -107,6 +107,7 @@ export function useVoiceSetup(open: boolean, listDevices = true) {
 function VoicePreferences({ setup }: { setup: ReturnType<typeof useVoiceSetup> }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "liveVoice" });
 	const { prefs, sources, source, devices, update } = setup;
+	const canManage = useApp((s) => canManageProviders(s.connection));
 	if (setup.failed)
 		return (
 			<Button className="my-3" variant="outline" type="button" onClick={setup.retry}>
@@ -118,9 +119,11 @@ function VoicePreferences({ setup }: { setup: ReturnType<typeof useVoiceSetup> }
 		return (
 			<div className="flex flex-wrap items-center justify-between gap-2 py-3">
 				<p className="text-muted-foreground">{t("empty")}</p>
-				<Button type="button" variant="outline" onClick={() => openSettings("accounts")}>
-					{t("accounts")}
-				</Button>
+				{canManage && (
+					<Button type="button" variant="outline" onClick={() => openSettings("accounts")}>
+						{t("accounts")}
+					</Button>
+				)}
 			</div>
 		);
 	const provider = (x: VoiceSource) =>

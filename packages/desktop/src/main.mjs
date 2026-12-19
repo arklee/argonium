@@ -20,8 +20,6 @@ import { dirname, extname, isAbsolute, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, nativeTheme, net, protocol, shell } from "electron";
 
-import { checkFeed } from "./updates.mjs";
-
 const here = dirname(fileURLToPath(import.meta.url));
 // A packaged app carries the web client and a bundled gateway next to this file (scripts/package.mjs).
 const BUNDLED_GATEWAY = join(here, "../gateway/gateway.mjs");
@@ -312,40 +310,6 @@ async function connectElsewhere() {
 	);
 }
 
-// ---- updates ----------------------------------------------------------------------------------------------------
-
-/** Where releases are announced: set `updateFeed` in desktop.json (or ARGONIUM_UPDATE_FEED). None by default. */
-const updateFeed = () => process.env.ARGONIUM_UPDATE_FEED ?? readSettings().updateFeed;
-
-/** `quiet`: at launch, say something only when there is an update. */
-async function checkForUpdates(quiet) {
-	const feed = updateFeed();
-	if (!feed) {
-		if (!quiet)
-			await dialog.showMessageBox({
-				message: "No update source is set",
-				detail: `Add "updateFeed" (a URL) to ${settingsFile()} to check for new versions.`,
-			});
-		return undefined;
-	}
-	const result = await checkFeed(feed, app.getVersion());
-	if (quiet && !result.available) return result;
-	if (result.error)
-		await dialog.showMessageBox({ type: "warning", message: "Could not check for updates", detail: result.error });
-	else if (!result.available) await dialog.showMessageBox({ message: `Argonium ${result.current} is up to date` });
-	else {
-		const { response } = await dialog.showMessageBox({
-			message: `Argonium ${result.latest} is available`,
-			detail: [`You have ${result.current}.`, result.notes].filter(Boolean).join("\n\n"),
-			buttons: result.url ? ["Download", "Later"] : ["OK"],
-			defaultId: 0,
-			cancelId: 1,
-		});
-		if (result.url && response === 0) void shell.openExternal(result.url);
-	}
-	return result;
-}
-
 function buildMenu() {
 	const template = [
 		...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
@@ -368,10 +332,6 @@ function buildMenu() {
 					click: (item) => writeSettings({ ...readSettings(), keepRunning: item.checked }),
 				},
 			],
-		},
-		{
-			label: "Help",
-			submenu: [{ label: "Check for Updates…", click: () => void checkForUpdates(false).catch(showError) }],
 		},
 		{ role: "editMenu" },
 		{ role: "viewMenu" },
@@ -474,9 +434,6 @@ async function openWindow() {
 		}
 	}
 
-	// A packaged app looks for a newer version once per launch.
-	if (PACKAGED && !SMOKE) void checkForUpdates(true).catch(() => undefined);
-
 	if (SMOKE) {
 		// Self-check for scripts: give the page time to connect, save what it shows, report, quit.
 		await new Promise((resolve) => setTimeout(resolve, Number(process.env.ARGONIUM_SMOKE_WAIT ?? 6000)));
@@ -497,8 +454,6 @@ async function openWindow() {
 			};
 			notifications.get("smoke")?.close();
 		}
-		// Without dialogs: what the update check would find.
-		const update = updateFeed() ? await checkFeed(updateFeed(), app.getVersion()) : undefined;
 		let gateway;
 		if (process.env.ARGONIUM_SMOKE_SWITCH) {
 			// The page's gateway switcher tells the shell which side it chose; switching to this computer reloads onto it.
@@ -520,7 +475,7 @@ async function openWindow() {
 		if (process.env.ARGONIUM_SMOKE_SHOT)
 			writeFileSync(process.env.ARGONIUM_SMOKE_SHOT, (await window.webContents.capturePage()).toPNG());
 		console.log(
-			`SMOKE ${JSON.stringify({ url: window.webContents.getURL(), text, ...(notification ? { notification } : {}), ...(update ? { update } : {}), ...(gateway ? { gateway } : {}) })}`,
+			`SMOKE ${JSON.stringify({ url: window.webContents.getURL(), text, ...(notification ? { notification } : {}), ...(gateway ? { gateway } : {}) })}`,
 		);
 		app.quit();
 	}

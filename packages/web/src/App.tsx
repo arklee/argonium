@@ -4,17 +4,12 @@ import { useTranslation } from "react-i18next";
 import { AddProjectDialog } from "@/components/AddProjectDialog";
 import { AdminSetup } from "@/components/AdminSetup";
 import { ChatView } from "@/components/ChatView";
-import { ConnectionFailed, connectionErrorText } from "@/components/ConnectionFailed";
+import { connectionErrorText } from "@/components/ConnectionFailed";
 import { ConnectScreen } from "@/components/ConnectScreen";
-import { DesktopUpdateDialog } from "@/components/DesktopUpdateDialog";
-import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
 import { MemberWorkspace } from "@/components/MemberWorkspace";
 import { Onboarding } from "@/components/Onboarding";
-import { RemoteStatusCard, useRemoteCardVisible } from "@/components/RemoteStatus";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { Sidebar, SidebarToggle } from "@/components/Sidebar";
-import { SshAuthDialog } from "@/components/SshAuthDialog";
-import { SshConnectionsDialog } from "@/components/SshConnectionsDialog";
 import { StatusBanner } from "@/components/StatusBanner";
 import { SettingsDialog } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
@@ -23,7 +18,6 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Welcome } from "@/components/Welcome";
 import { WindowControls } from "@/components/WindowControls";
-import { WslConnectionsDialog } from "@/components/WslConnectionsDialog";
 import { GuiDialogHost } from "@/gui/adapters/dialogs";
 import { DesktopOverlayHost } from "@/gui/surfaces/desktop";
 import { OverlayHost } from "@/gui/surfaces/overlay";
@@ -36,18 +30,14 @@ import {
 } from "@/lib/connection";
 import { shortcutLabels, useGlobalShortcuts } from "@/lib/shortcuts";
 import { useResolvedTheme } from "@/lib/theme";
-import { useExtensionClientSlots } from "@/slots/extension-clients";
-import { useGlobalExtensionsSync } from "@/slots/hooks";
+import { useBuiltinSlots } from "@/slots/builtin-gui";
 import { useActiveSession, useApp } from "@/stores/app";
-import { useActiveConnection, useDesktop } from "@/stores/desktop";
 import { useSidebar } from "@/stores/sidebar";
 import { useUsers } from "@/stores/users";
 
 export function App() {
 	const theme = useResolvedTheme();
-	const desktopConnections = useDesktop((s) => s.available);
-	useGlobalExtensionsSync();
-	useExtensionClientSlots();
+	useBuiltinSlots();
 	return (
 		<TooltipProvider delayDuration={300}>
 			<div data-tauri-drag-region="" className="window-drag-strip" aria-hidden="true" />
@@ -55,8 +45,6 @@ export function App() {
 			<RenderBoundary fallback={(error) => <AppCrashFallback error={error} />}>
 				<Shell />
 			</RenderBoundary>
-			{desktopConnections && <SshAuthDialog />}
-			<DesktopUpdateDialog />
 			<Toaster position="top-center" theme={theme} />
 		</TooltipProvider>
 	);
@@ -64,7 +52,6 @@ export function App() {
 
 function AppCrashFallback({ error }: { error: Error }) {
 	const { t } = useTranslation();
-	const desktopConnections = useDesktop((s) => s.available);
 	return (
 		<div className="flex h-full items-center justify-center p-6">
 			<div className="w-full max-w-md space-y-4">
@@ -81,11 +68,6 @@ function AppCrashFallback({ error }: { error: Error }) {
 						{t("desktop.crash.reload")}
 					</Button>
 				</div>
-				{desktopConnections && (
-					<div className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs text-muted-foreground">
-						<EnvironmentSwitcher />
-					</div>
-				)}
 			</div>
 		</div>
 	);
@@ -103,13 +85,7 @@ function Shell() {
 	const connect = useApp((s) => s.connect);
 	const disconnect = useApp((s) => s.disconnect);
 	const connection = useApp((s) => s.connection);
-	const remoteCard = useRemoteCardVisible();
 	const hasActive = useApp((s) => Boolean(s.activeSessionId && s.sessionStates[s.activeSessionId]));
-	const { t } = useTranslation();
-	const desktopConnections = useDesktop((s) => s.available);
-	const link = useDesktop((s) => s.link);
-	const activeConnection = useActiveConnection();
-	const environmentName = useApp((s) => s.environment?.name);
 
 	// Opening a new `#token=` link in an already loaded tab only changes the hash.
 	useEffect(() => {
@@ -133,24 +109,6 @@ function Shell() {
 		return () => disconnect();
 	}, [config, connect, disconnect]);
 
-	if (desktopConnections && remoteCard) {
-		return (
-			<>
-				<SshConnectionsDialog />
-				<WslConnectionsDialog />
-				<RemoteStatusCard />
-			</>
-		);
-	}
-	if (desktopConnections && connection?.status === "failed") {
-		return (
-			<>
-				<SshConnectionsDialog />
-				<WslConnectionsDialog />
-				<ConnectionFailed error={connection.error} />
-			</>
-		);
-	}
 	if (!config || connection?.status === "failed") {
 		return (
 			<ConnectScreen
@@ -178,27 +136,13 @@ function Shell() {
 			<OverlayHost />
 			<DesktopOverlayHost />
 			<AddProjectDialog />
-			{desktopConnections && (
-				<>
-					<SshConnectionsDialog />
-					<WslConnectionsDialog />
-				</>
-			)}
 			<Sidebar />
 			<main inert={drawer} className="window-workspace flex min-w-0 flex-1 flex-col">
 				<div className="window-offline-banner">
 					<StatusBanner />
 				</div>
-				{connection?.status === "connected" && link?.state === "connected" && link.persistent === false && (
-					<div className="window-offline-banner">
-						<div role="status" className="border-b bg-amber-500/10 px-4 py-1.5 text-sm">
-							{t("connection.notPersistent", { name: environmentName ?? activeConnection?.label ?? "" })}
-						</div>
-					</div>
-				)}
 				{hasActive ? <ActiveChat /> : <Welcome />}
 			</main>
-			{/* Last in the DOM: Electron resolves app-region overlaps in document order, not by z-index. */}
 			<SidebarToggle />
 		</div>
 	);

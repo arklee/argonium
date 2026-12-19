@@ -24,18 +24,12 @@ export type SessionNotificationListener = (
 	event: Extract<SessionEvent, { type: "notification" }>,
 ) => void;
 
-export type SessionEditorTextListener = (
-	sessionId: string,
-	event: Extract<SessionEvent, { type: "editor_text" }>,
-) => void;
-
 export class SessionMirror {
 	private readonly tracked = new Map<string, Tracked>();
 	private readonly detaching = new Map<string, { sessionPath?: string; done: Promise<void> }>();
 	private readonly opening = new Set<{ sessionId?: string; sessionPath?: string }>();
 	private readonly listeners = new Set<SessionMirrorListener>();
 	private readonly notificationListeners = new Set<SessionNotificationListener>();
-	private readonly editorTextListeners = new Set<SessionEditorTextListener>();
 	private wasConnected = false;
 	private instanceId?: string;
 	private readonly disposers: Array<() => void> = [];
@@ -171,11 +165,6 @@ export class SessionMirror {
 		return () => this.notificationListeners.delete(listener);
 	}
 
-	onEditorText(listener: SessionEditorTextListener): () => void {
-		this.editorTextListeners.add(listener);
-		return () => this.editorTextListeners.delete(listener);
-	}
-
 	/** `{ folderless: true }` needs the backend's "sessions.folderless" capability (decisions D53). */
 	async create(target: { cwd: string } | { folderless: true }): Promise<SessionState> {
 		return this.load({}, () => this.client.request("sessions.create", target));
@@ -249,7 +238,6 @@ export class SessionMirror {
 		this.tracked.clear();
 		this.listeners.clear();
 		this.notificationListeners.clear();
-		this.editorTextListeners.clear();
 	}
 
 	/** `force` replaces even a newer local state (the backend restarted and its seq began again). */
@@ -305,9 +293,6 @@ export class SessionMirror {
 		tracked.seq = envelope.seq;
 		if (envelope.event.type === "notification") {
 			for (const listener of this.notificationListeners) listener(envelope.sessionId, envelope.event);
-		}
-		if (envelope.event.type === "editor_text") {
-			for (const listener of this.editorTextListeners) listener(envelope.sessionId, envelope.event);
 		}
 	}
 

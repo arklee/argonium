@@ -29,7 +29,7 @@ export function NotificationSettingsGroup() {
 	const system = !blocked && prefs.enabled;
 	const routed = channels.some((c) => c.id === prefs.channel);
 	const delivery = routed ? `${prefs.channel}\n${prefs.channelMode}` : "system";
-	const switches = ["completed", "input", "error", "extension", ...(system ? ["sound" as const] : [])] as const;
+	const switches = ["completed", "input", "error", ...(system ? ["sound" as const] : [])] as const;
 	async function authorize() {
 		const result = await availability(true);
 		setStatus(result);
