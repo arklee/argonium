@@ -13,6 +13,7 @@ import { MarkdownFileLink } from "@/components/FileLink";
 import { ImageContextMenu } from "@/components/Images";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { t } from "@/i18n";
+import { openWebLink } from "@/lib/external-links";
 import { fileLinkTarget, isWrappedFileLink, rehypeFileLinks } from "@/lib/file-links";
 import { prepareMath } from "@/lib/math-delimiters";
 import { useSmoothText } from "@/lib/smooth-text";
@@ -74,7 +75,7 @@ function markdownComponents(cwd: string | undefined, remoteName: string | undefi
 							onClick={() =>
 								toast.warning(t("markdown.remoteLocalhost", { name: remoteName }), {
 									duration: 10_000,
-									action: { label: t("markdown.openAnyway"), onClick: () => window.open(href, "_blank") },
+									action: { label: t("markdown.openAnyway"), onClick: () => void openWebLink(href) },
 								})
 							}
 							className="wrap-anywhere appearance-none text-start font-medium text-primary underline decoration-dashed"

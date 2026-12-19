@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { useVoiceSetup } from "@/components/VoicePreferences";
 import { isLoopbackGateway } from "@/lib/connection";
 import { startLive, type VoiceSource } from "@/lib/live-voice";
-import { microphoneHint, stopOnWindowHide } from "@/lib/microphone";
+import { microphoneHint } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { openSettings } from "@/stores/settings";
@@ -110,7 +110,6 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 		setCaptions(setup.prefs.captions);
 		const c = new AbortController();
 		current.current = c;
-		stopOnWindowHide(c.signal, () => c.abort());
 		setCall({ controller: c, source });
 		c.signal.addEventListener(
 			"abort",

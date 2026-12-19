@@ -1,4 +1,5 @@
-import { toBase64 } from "./base64";
+import { decodeBase64, saveDownload } from "./download";
+import { openWebLink } from "./external-links";
 
 const MIME_EXTENSIONS: Record<string, string> = {
 	"image/png": "png",
@@ -14,18 +15,18 @@ const MIME_EXTENSIONS: Record<string, string> = {
 const KNOWN_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i;
 const BASE64_DATA_URL_RE = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/;
 
-export function parseDataUrl(src: string): { mimeType: string; bytes: Uint8Array<ArrayBuffer> } | null {
+function base64Image(src: string) {
 	const match = BASE64_DATA_URL_RE.exec(src.trim());
 	if (!match) return null;
 	const mimeType = match[1]?.trim().toLowerCase();
 	const base64 = match[2]?.replace(/\s+/g, "");
 	if (!mimeType || !base64) return null;
-	const binary = atob(base64);
-	const bytes = new Uint8Array(new ArrayBuffer(binary.length));
-	for (let i = 0; i < binary.length; i++) {
-		bytes[i] = binary.charCodeAt(i);
-	}
-	return { mimeType, bytes };
+	return { mimeType, data: base64.padEnd(Math.ceil(base64.length / 4) * 4, "=") };
+}
+
+export function parseDataUrl(src: string) {
+	const image = base64Image(src);
+	return image && { mimeType: image.mimeType, bytes: decodeBase64(image.data) };
 }
 
 export function extensionForMime(mimeType: string): string {
@@ -161,35 +162,19 @@ export async function copyImageToClipboard(src: string): Promise<void> {
 	await navigator.clipboard.write([item]);
 }
 
-function triggerAnchorDownload(href: string, download: string): void {
-	const anchor = document.createElement("a");
-	anchor.href = href;
-	anchor.download = download;
-	document.body.appendChild(anchor);
-	anchor.click();
-	anchor.remove();
-}
-
 export async function saveImage(src: string, filename?: string): Promise<void> {
+	const image = base64Image(src);
+	if (image) {
+		await saveDownload({ name: resolveImageFilename(src, filename, image.mimeType), ...image });
+		return;
+	}
 	let blob: Blob;
 	try {
 		blob = await imageSrcToBlob(src);
 	} catch (error) {
-		if (src.startsWith("http://") || src.startsWith("https://")) {
-			// The fetch failed (usually CORS). Browsers ignore `download` on cross-origin links and would
-			// navigate the app away, so open the image in a new window instead (desktop hands it to the OS).
-			window.open(src, "_blank", "noopener,noreferrer");
-			return;
-		}
+		// Cross-origin images can render even when the server forbids reading their bytes.
+		if (/^https?:\/\//i.test(src)) return openWebLink(src);
 		throw error;
 	}
-	const name = resolveImageFilename(src, filename, blob.type);
-	const save = globalThis.window?.argonDesktop?.saveFile;
-	if (save) {
-		await save(name, toBase64(new Uint8Array(await blob.arrayBuffer())));
-		return;
-	}
-	const url = URL.createObjectURL(blob);
-	triggerAnchorDownload(url, name);
-	setTimeout(() => URL.revokeObjectURL(url), 60_000);
+	await saveDownload({ name: resolveImageFilename(src, filename, blob.type), data: blob });
 }

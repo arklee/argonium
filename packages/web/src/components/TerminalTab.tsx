@@ -22,6 +22,7 @@ import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { newTerminal } from "@/gui/adapters/panel-commands";
 import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
+import { openWebLink } from "@/lib/external-links";
 import { mac } from "@/lib/shortcuts";
 import { terminalFileLinks } from "@/lib/terminal-links";
 import { followTerminal, type TerminalSession, watchTerminals } from "@/lib/terminal-session";
@@ -254,6 +255,10 @@ function TerminalView({
 	const onTitleChangeRef = useRef(onTitleChange);
 	onTitleChangeRef.current = onTitleChange;
 	const files = useFileNavigation(cwd);
+	// OSC 8 can display an unrelated label. Preserve xterm’s confirmation for these links.
+	const confirmLink = useEffectEvent((url: string) => {
+		if (window.confirm(`${t("markdown.openExternalLink")}\n\n${url}`)) void openWebLink(url);
+	});
 	const filesRef = useRef(files);
 	filesRef.current = files;
 
@@ -267,11 +272,12 @@ function TerminalView({
 			cursorBlink: true,
 			scrollback: 5000,
 			allowProposedApi: false,
+			linkHandler: { activate: (_, url) => confirmLink(url) },
 			theme: readTheme(),
 		});
 		const fitAddon = new FitAddon();
 		const searchAddon = new SearchAddon();
-		const webLinksAddon = new WebLinksAddon();
+		const webLinksAddon = new WebLinksAddon((_, url) => void openWebLink(url));
 		instance.loadAddon(fitAddon);
 		instance.loadAddon(searchAddon);
 		instance.loadAddon(webLinksAddon);

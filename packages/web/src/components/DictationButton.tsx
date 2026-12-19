@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { captureComposer } from "@/lib/composer-insert";
 import { dictationHint, startDictation } from "@/lib/dictation";
-import { stopOnWindowHide } from "@/lib/microphone";
 import { getClient, useApp } from "@/stores/app";
 import { openSettings } from "@/stores/settings";
 
@@ -104,7 +103,6 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 		const controller = new AbortController();
 		active.current = controller;
 		const signal = AbortSignal.any([controller.signal, target.signal]);
-		const detachHide = stopOnWindowHide(signal, () => controller.abort());
 		signal.addEventListener(
 			"abort",
 			() => {
@@ -130,6 +128,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 			// No language hint: people often mix languages, and the provider detects it.
 			const started = await startDictation(client, {
 				signal,
+				onHide: () => controller.abort(),
 				onLevel: (peak) => setLevels((list) => [...list.slice(1), Math.min(1, peak * 1.6)]),
 				onError: fail,
 			});
@@ -141,7 +140,6 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 				since,
 				async finish() {
 					if (signal.aborted) return;
-					detachHide();
 					setPhase({ kind: "transcribing" });
 					try {
 						const text = (await started.finish()).trim();

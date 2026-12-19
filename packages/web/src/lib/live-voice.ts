@@ -2,7 +2,7 @@ import type { AgentClient, MethodResult, SessionEvent } from "@argonium/shared";
 import { toBase64 } from "./base64";
 import { LIVE_BUFFER } from "./live-buffer";
 import { preferGateway, rememberRoute, tryDirect, type VoiceRoute } from "./live-route";
-import { checkMicrophoneSupport, openMicrophone, requestMicrophone } from "./microphone";
+import { prepareMicrophone } from "./microphone";
 export type VoiceSource = MethodResult<"audio.liveSources">[number];
 type Task = (id: string, text: string) => void;
 type Reply = (id: string, text: string) => void;
@@ -179,43 +179,32 @@ export async function startLive(
 		}),
 	);
 	window.addEventListener("pagehide", () => controller.abort(), { signal });
-	checkMicrophoneSupport();
 	const route = options.route ?? "direct";
 	const fallback = source.transport === "webrtc" && route === "auto" && !!source.gatewayOpus;
 	const cached = fallback && !options.local && preferGateway(client, source.id);
 	const canOffer =
 		typeof RTCPeerConnection === "function" &&
+		typeof AudioContext !== "undefined" &&
 		typeof AudioContext.prototype.createMediaStreamDestination === "function";
 	const pcm = source.transport !== "webrtc" || route === "gateway" || cached || (fallback && !canOffer);
 	if (!pcm && !canOffer) throw new Error("WebRTC unavailable. Choose automatic routing with a compatible Gateway.");
 	if (route === "gateway" && source.transport === "webrtc" && !source.gatewayOpus)
 		throw new Error("Update Gateway to use voice forwarding");
-	const consent = requestMicrophone();
-	if (consent) {
-		await consent;
-		signal.throwIfAborted();
-	}
+	const microphone = prepareMicrophone(signal, () => controller.abort());
+	if (microphone.consent) await microphone.consent;
+	signal.throwIfAborted();
 	const timeout = setTimeout(() => die(new Error("Voice connection timed out")), 30000);
 	clean(() => clearTimeout(timeout));
 	// Only a call already routed through the Gateway needs a fixed-rate context.
 	const context = new AudioContext(pcm ? { sampleRate: 24000 } : {});
 	clean(() => void context.close());
 	const url = URL.createObjectURL(new Blob([LIVE_BUFFER], { type: "text/javascript" }));
-	const capture = openMicrophone(
-		{
-			...(options.device ? { deviceId: { exact: options.device } } : {}),
-			channelCount: 1,
-			echoCancellation: true,
-			noiseSuppression: true,
-		},
-		(stream) => {
-			clean(() => {
-				for (const track of stream.getTracks()) track.stop();
-			});
-			return stream;
-		},
-		signal,
-	);
+	const capture = microphone.open({
+		...(options.device ? { deviceId: { exact: options.device } } : {}),
+		channelCount: 1,
+		echoCancellation: true,
+		noiseSuppression: true,
+	});
 	const [stream] = await Promise.all([
 		capture,
 		context.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url)),

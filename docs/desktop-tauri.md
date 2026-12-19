@@ -48,10 +48,12 @@ tar -xzf argonium-gateway-0.1.0-offline-linux-x64.tar.gz
 ## 宿主边界
 
 - Tauri 使用普通不透明窗口。独立原生壳的 Liquid Glass、Mica、`native.css` 和 `native-host.js` 不参与 Tauri 构建。冒烟测试检查实际页面、侧栏与工作区的背景滤镜，以及是否误加载原生材质样式。
-- [host.js](../packages/desktop-tauri/host.js) 在 React 加载前安装 `window.argonDesktop`。打包只替换桌面副本的入口，Gateway 托管的 Web 仍走普通浏览器入口。Web 不导入 Tauri SDK。
-- [main.rs](../packages/desktop-tauri/src-tauri/src/main.rs) 管理窗口、菜单、通知、主题、文件系统对话框和外链。窗口仅加载随包的界面，远端地址只用于网络连接。主窗口可通过系统浏览器打开 HTTP 和 HTTPS 链接。登录页若未打开，可复制登录链接到浏览器。Client 和远端模式不提供打开、定位、删除本机路径的接口。三端均可通过系统对话框保存下载文件和图片。远端只能提供建议文件名，由用户选择本机目标路径，取消不写入。Gateway 文件下载上限为 20 MiB，桌面保存接口的 Base64 数据上限为 64 MiB（原始数据 48 MiB）。
+- [host.ts](../packages/desktop-tauri/host.ts) 编译成桌面专用的 `host.js`，在 React 加载前安装 [window.argonDesktop](../packages/shared/src/desktop-bridge.ts)。Web 不导入 Tauri SDK。网关提供的网页保留普通浏览器入口。增加系统功能时，先定义最小的桥接口，让 Web 根据实际提供的方法决定是否显示，最后在 Rust 端核对调用窗口、来源和权限。
+- [外链](../packages/web/src/lib/external-links.ts)统一传递完整网址。登录、终端、普通链接和图片跨域读取失败后的跳转共用 `open_external`。[主窗口](../packages/desktop-tauri/src-tauri/src/main.rs)处理第三方组件的弹窗请求时复用同一规则，只把 HTTP 和 HTTPS 交给系统浏览器。用 opener 的 Rust 接口，不再让插件注入第二个点击处理器。打开失败时可手动复制链接。
+- [本机文件](../packages/desktop-tauri/src-tauri/src/files.rs)只在 Desktop 连接本机网关时可用。文件树、Git 和聊天文件菜单[按当前连接判断](../packages/web/src/stores/desktop.ts)，不依赖 SSH 或 WSL 管理器。本机删除走系统废纸篓，失败时保留错误，不自动改为永久删除。浏览器、Client 和远端模式使用网关的删除确认。
+- [文件和图片另存为](../packages/web/src/lib/download.ts)独立于本机路径权限。桌面各模式都通过[系统对话框](../packages/desktop-tauri/src-tauri/src/downloads.rs)选目标，网关只给出建议文件名。取消不写入，保存失败不再触发浏览器下载。Gateway 文件下载上限为 20 MiB，桌面保存接口的 Base64 数据上限为 64 MiB（原始数据 48 MiB）。
 - Desktop 和 Client 共用 48px 顶部工具栏。macOS 叠加原生红绿灯，Windows 和 Linux 默认由 [WindowControls](../packages/web/src/components/WindowControls.tsx) 显示窗口按钮和原生菜单入口。Linux 可在「设置 → 外观 → 窗口」开启系统标题栏，立即生效并保存在本机 desktop.json。两种模式都可从右上角菜单进入 Gateway。空白处可拖动、双击切换最大化，标签拖拽和会话重命名仍交给页面处理。
-- Linux 的 WebKitGTK 由 [linux.rs](../packages/desktop-tauri/src-tauri/src/linux.rs) 处理麦克风授权。首次听写或语音通话前会弹出确认框，授权仅对本次应用进程有效。拒绝后可重新点击麦克风。若允许后仍无声音，请检查系统的声音输入、麦克风隐私设置和虚拟机的麦克风转发。
+- 听写、试录和通话由[同一个采集模块](../packages/web/src/lib/microphone.ts)管理授权、音轨和关窗清理。Linux 的 WebKitGTK 由 [linux.rs](../packages/desktop-tauri/src-tauri/src/linux.rs) 处理麦克风授权。首次听写或语音通话前会弹出确认框，授权仅对本次应用进程有效。拒绝后可重新点击麦克风。若允许后仍无声音，请检查系统的声音输入、麦克风隐私设置和虚拟机的麦克风转发。
 - [gateway.rs](../packages/desktop-tauri/src-tauri/src/gateway.rs) 管理本机网关。默认探测 `127.0.0.1:7979`，端口可由 `ARGONIUM_PORT` 指定。只停止自己的子进程。Gateway 菜单可切换连接、开启局域网共享或关窗常驻。共享切换会重启本应用管理的网关，可能打断工作。关窗常驻会先静音，隐藏窗口后结束听写、试录和语音通话。若隐藏失败则恢复原来的麦克风状态，最小化不触发。再次启动可唤回，退出应用会停止其子进程。Linux 菜单中的 Gateway → Quit Argonium 可完整退出。独立常驻请运行 Gateway。
 - 网关仍需验证令牌。连接旧网关时需更新网关或在 `ARGONIUM_ALLOWED_ORIGINS` 现有列表中补入 `tauri://localhost`（macOS/Linux）及 `http://tauri.localhost`（Windows）。不要放行任意来源。
 - 更换壳时保持 Web 桥的调用语义、网关命令和产物目录约定，替换宿主、原生 IPC 和安装包构建，再登记新来源。用相同的启动、配对、权限与退出用例验收。
@@ -64,7 +66,9 @@ bun run package:client --skip-web --bundles app
 bun run smoke:desktop:mac
 ```
 
-测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。开发构建只需准备资源时使用 `bun run desktop --prepare`，再到 `packages/desktop-tauri/src-tauri` 运行 `cargo test --locked --all-features`。
+测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。[桌面启动检查](../packages/desktop-tauri/smoke-webview.ts)会验证窗口控件和麦克风 API，并用非法网址和无效下载数据实际调用原生命令，确认请求被拒绝。它不会请求录音或弹出保存框。
+
+开发时可先运行 `bun run check`（包含桌面桥的类型检查）。再用 `bun run client --prepare` 准备资源，运行 `cargo test --manifest-path packages/desktop-tauri/src-tauri/Cargo.toml --locked --all-features`。打包工作流也在各目标平台运行 Rust 测试。
 
 ## 桌面端回归检查清单
 
@@ -72,11 +76,11 @@ bun run smoke:desktop:mac
 
 三端都要检查首次录音、拒绝后重试、无输入设备、通话中关窗、中文选词回车、终端多行粘贴、图片复制、文件拖放、另存为取消和写入失败。测试通知要分别点击正文、按钮和关闭，确认只有前两种情况唤回目标会话。外链要检查浏览器启动失败时的提示。
 
-| 平台 | 需要在目标系统确认的行为 |
-| --- | --- |
-| macOS | 系统麦克风授权、窗口红绿灯、跨屏缩放、通知授权和关窗后唤回 |
-| Windows | WebView2 麦克风请求、NSIS 安装后的通知身份、窗口贴靠、不同 DPI 显示器间移动 |
-| Linux | GNOME 和 KDE 下分别抽查 Wayland 与 X11，核对系统标题栏切换、菜单定位、拖动缩放、无通知服务、声音输入和 GPU 渲染 |
+| 平台    | 需要在目标系统确认的行为                                                                                        |
+| ------- | --------------------------------------------------------------------------------------------------------------- |
+| macOS   | 系统麦克风授权、窗口红绿灯、跨屏缩放、通知授权和关窗后唤回                                                      |
+| Windows | WebView2 麦克风请求、NSIS 安装后的通知身份、窗口贴靠、不同 DPI 显示器间移动                                     |
+| Linux   | GNOME 和 KDE 下分别抽查 Wayland 与 X11，核对系统标题栏切换、菜单定位、拖动缩放、无通知服务、声音输入和 GPU 渲染 |
 
 ## 当前限制
 

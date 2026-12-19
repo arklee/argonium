@@ -1,6 +1,11 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { microphoneHint, openMicrophone, requestMicrophone, stopOnWindowHide } from "./microphone";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { microphoneHint, prepareMicrophone } from "./microphone";
 
+beforeEach(() => {
+	vi.stubGlobal("AudioContext", class {});
+	vi.stubGlobal("AudioWorkletNode", class {});
+	vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn() } });
+});
 afterEach(() => vi.unstubAllGlobals());
 
 it.each([
@@ -11,7 +16,7 @@ it.each([
 ])("only diagnoses capture failures for %s", async (name, hint) => {
 	const error = new DOMException("capture", name);
 	vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue(error) } });
-	await expect(openMicrophone({}, vi.fn())).rejects.toBe(error);
+	await expect(prepareMicrophone().open({})).rejects.toBe(error);
 	expect(microphoneHint(error)).toBe(hint);
 	expect(microphoneHint(new DOMException("playback", name))).toBeUndefined();
 });
@@ -19,7 +24,7 @@ it.each([
 it("distinguishes native microphone consent from playback denial", async () => {
 	const error = new DOMException("prompt", "NotAllowedError");
 	vi.stubGlobal("window", { argonDesktop: { requestMicrophone: vi.fn().mockRejectedValue(error) } });
-	await expect(requestMicrophone()).rejects.toBe(error);
+	await expect(prepareMicrophone().consent).rejects.toBe(error);
 	expect(microphoneHint(error)).toBe("dictation.micDeniedLinux");
 	expect(microphoneHint(new DOMException("playback", "NotAllowedError"))).toBeUndefined();
 });
@@ -30,12 +35,12 @@ it.each([true, false])(
 		vi.stubGlobal("window", new EventTarget());
 		const active = { enabled: true, readyState: "live" };
 		const silent = { enabled: false, readyState: "live" };
-		const stream = { getAudioTracks: () => [active, silent] };
+		const stream = { getTracks: () => [], getAudioTracks: () => [active, silent] };
 		vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => stream } });
 		const c = new AbortController();
 		const stop = vi.fn(() => c.abort());
-		stopOnWindowHide(c.signal, stop);
-		const grant = openMicrophone({}, (media) => media, c.signal);
+		const mic = prepareMicrophone(c.signal, stop);
+		const grant = mic.open({});
 		if (!pending) await grant;
 		window.dispatchEvent(new Event("argon-window-prepare-hide"));
 		await grant;

@@ -18,7 +18,7 @@ import { useComposer } from "@/lib/composer-insert";
 import { fileLinkIconName, resolveFileLinkPaths, resolveFilePaths } from "@/lib/file-links";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
-import { useDesktop } from "@/stores/desktop";
+import { useDesktopActions } from "@/stores/desktop";
 
 /** A path that opens in the file panel. */
 export function FileLink({
@@ -92,16 +92,13 @@ export function OpenFileButton({
  */
 export function FilePathMenuItems({ target, cwd, markdown }: { target: string; cwd?: string; markdown?: boolean }) {
 	const { t } = useTranslation();
-	const isLocalDesktop = useDesktop((s) => s.available && (!s.connections.length || s.activeId === "local"));
-	const openLocalPath = useDesktop((s) => s.openLocalPath);
-	const revealLocalPath = useDesktop((s) => s.revealLocalPath);
+	const { canOpenLocal, openLocalPath, revealLocalPath } = useDesktopActions();
 	const { absolutePath, relativePath, fileName } = markdown
 		? resolveFileLinkPaths(target, cwd, true)
 		: resolveFilePaths(target, cwd);
 	const composer = useComposer();
 
-	const copy = (text: string) =>
-		void copyClipboardText(text, () => toast(t("files.pathCopied")));
+	const copy = (text: string) => void copyClipboardText(text, () => toast(t("files.pathCopied")));
 	const addToChat = () => {
 		if (!composer?.addPath({ path: absolutePath, ref: relativePath, name: fileName, isDir: false }))
 			toast(t("files.noComposer"));
@@ -114,7 +111,7 @@ export function FilePathMenuItems({ target, cwd, markdown }: { target: string; c
 			<ContextMenuItem onSelect={() => copy(absolutePath)}>{t("files.copyAbsolutePath")}</ContextMenuItem>
 			<ContextMenuItem onSelect={() => copy(relativePath)}>{t("files.copyRelativePath")}</ContextMenuItem>
 			<ContextMenuItem onSelect={() => copy(fileName)}>{t("files.copyFileName")}</ContextMenuItem>
-			{isLocalDesktop && !absolutePath.startsWith("~") && (
+			{canOpenLocal && !absolutePath.startsWith("~") && (
 				<>
 					<ContextMenuSeparator />
 					<ContextMenuItem onSelect={() => void openLocalPath(absolutePath)}>{t("files.openInSystem")}</ContextMenuItem>

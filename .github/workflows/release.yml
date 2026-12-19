@@ -71,6 +71,7 @@ jobs:
       - run: bun packages/gateway/scripts/verify-bun-pty.ts
       - run: bun run build
       - run: bun scripts/release.mjs build ${{ matrix.target }}
+      - run: cargo test --manifest-path packages/desktop-tauri/src-tauri/Cargo.toml --locked --release --all-features
       - if: runner.os == 'macOS'
         run: bun run smoke:desktop:mac
       - if: runner.os == 'Windows'

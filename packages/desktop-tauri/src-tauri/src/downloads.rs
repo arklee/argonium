@@ -1,4 +1,4 @@
-use super::{err, trusted};
+use super::{err, require_main};
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use std::{io::Write, path::Path};
 use tauri::WebviewWindow;
@@ -67,14 +67,15 @@ pub async fn save_file(
     filename: String,
     data: String,
 ) -> Result<bool, String> {
-    if window.label() != "main" || !trusted(&window.url().map_err(err)?) {
-        return Err("Unexpected download origin".into());
-    }
+    require_main(&window)?;
     // Bound the decoded allocation. The file API currently caps raw files at 20 MiB.
     if data.len() > 64 * 1024 * 1024 {
         return Err("Download too large".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        let bytes = BASE64_STANDARD
+            .decode(data)
+            .map_err(|_| "Invalid download data")?;
         let Some(selected) = window
             .dialog()
             .file()
@@ -85,7 +86,6 @@ pub async fn save_file(
             return Ok(false);
         };
         let path = selected.into_path().map_err(err)?;
-        let bytes = BASE64_STANDARD.decode(data).map_err(err)?;
         write_download(&path, &bytes)?;
         Ok(true)
     })

@@ -5,7 +5,7 @@
 
 import type { AgentClient } from "@argonium/shared";
 import { toBase64 } from "./base64";
-import { checkMicrophoneSupport, microphoneHint, openMicrophone, requestMicrophone } from "./microphone";
+import { microphoneHint, prepareMicrophone } from "./microphone";
 
 export function dictationHint(error: unknown) {
 	// Older Gateways returned the generic service error on this path.
@@ -57,25 +57,21 @@ export async function startDictation(
 	client: AgentClient,
 	options: {
 		signal?: AbortSignal;
+		onHide?: () => void;
 		language?: string;
 		onLevel?: (peak: number) => void;
 		onError?: (error: unknown) => void;
 	} = {},
 ): Promise<Dictation> {
-	const { signal } = options;
-	signal?.throwIfAborted();
-	checkMicrophoneSupport();
-	const consent = requestMicrophone();
-	if (consent) {
-		await consent;
-		signal?.throwIfAborted();
-	}
+	const microphone = prepareMicrophone(options.signal, options.onHide);
+	const { signal, consent } = microphone;
+	if (consent) await consent;
+	signal.throwIfAborted();
 	// Ask the backend for a stream while the microphone opens: connecting to the provider takes about a second, and
 	// people start talking as soon as they click. Audio recorded meanwhile is buffered and sent once the stream exists.
 	const connection = client.connection;
 	const requestedId = crypto.randomUUID();
 	const opening = client.request("audio.start", { streamId: requestedId, language: options.language });
-	let stream: MediaStream | undefined;
 	let context: AudioContext | undefined;
 	let source: MediaStreamAudioSourceNode | undefined;
 	let node: AudioWorkletNode | undefined;
@@ -98,7 +94,7 @@ export async function startDictation(
 		if (node) node.port.onmessage = null;
 		source?.disconnect();
 		node?.disconnect();
-		for (const track of stream?.getTracks() ?? []) track.stop();
+		microphone.stop();
 		void context?.close().catch(() => undefined);
 	};
 
@@ -111,13 +107,13 @@ export async function startDictation(
 	const cancel = () => {
 		if (cancelled) return;
 		cancelled = true;
-		signal?.removeEventListener("abort", cancel);
+		signal.removeEventListener("abort", cancel);
 		pending = [];
 		pendingBytes = 0;
 		stop();
 		cancelStream(streamId ?? requestedId);
 	};
-	signal?.addEventListener("abort", cancel);
+	signal.addEventListener("abort", cancel);
 
 	const takeBatch = (): Uint8Array => {
 		const size = Math.min(pendingBytes, MAX_APPEND_BYTES);
@@ -189,23 +185,14 @@ export async function startDictation(
 	);
 
 	try {
-		const mic = openMicrophone(
-			{
-				channelCount: 1,
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-			(media) => {
-				if (cancelled) {
-					for (const track of media.getTracks()) track.stop();
-				} else stream = media;
-				return media;
-			},
-			signal,
-		);
+		const mic = microphone.open({
+			channelCount: 1,
+			echoCancellation: true,
+			noiseSuppression: true,
+			autoGainControl: true,
+		});
 		const media = await Promise.race([mic, opening.then(() => mic)]);
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		if (hasFailed) throw failed;
 		// The browser resamples the microphone to the context's rate.
 		context = new AudioContext({ sampleRate: SAMPLE_RATE });
@@ -215,9 +202,9 @@ export async function startDictation(
 		} finally {
 			URL.revokeObjectURL(url);
 		}
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		if (context.state === "suspended") await context.resume();
-		signal?.throwIfAborted();
+		signal.throwIfAborted();
 		source = context.createMediaStreamSource(media);
 		node = new AudioWorkletNode(context, "argon-pcm-capture");
 		source.connect(node);
@@ -260,7 +247,7 @@ export async function startDictation(
 				cancel();
 				throw error;
 			} finally {
-				signal?.removeEventListener("abort", cancel);
+				signal.removeEventListener("abort", cancel);
 			}
 		},
 		cancel,

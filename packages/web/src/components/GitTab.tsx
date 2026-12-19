@@ -57,7 +57,7 @@ import { joinPath } from "@/lib/review-format";
 import { unifiedToDisplay } from "@/lib/unified-diff";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
-import { useDesktop } from "@/stores/desktop";
+import { useDesktop, useDesktopActions } from "@/stores/desktop";
 import { useGitWorkspace } from "@/stores/git-workspace";
 import { useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
 
@@ -78,13 +78,6 @@ function commitMessage(commit: GitCommit): string {
 	return commit.body ? `${commit.subject}\n\n${commit.body}` : commit.subject;
 }
 
-function useDesktopActions() {
-	const isLocalDesktop = useDesktop((s) => s.available && (!s.connections.length || s.activeId === "local"));
-	const openLocalPath = useDesktop((s) => s.openLocalPath);
-	const revealLocalPath = useDesktop((s) => s.revealLocalPath);
-	return { isLocalDesktop, openLocalPath, revealLocalPath };
-}
-
 function RepoHeaderMenu({
 	repoRoot,
 	status,
@@ -95,7 +88,7 @@ function RepoHeaderMenu({
 	onRefresh: () => void;
 }) {
 	const { t } = useTranslation();
-	const { isLocalDesktop, revealLocalPath } = useDesktopActions();
+	const { canOpenLocal, revealLocalPath } = useDesktopActions();
 	const branchOrHead = status?.branch ?? status?.head;
 	return (
 		<ContextMenuContent>
@@ -108,7 +101,7 @@ function RepoHeaderMenu({
 				{t("git.copyRepoPath")}
 			</ContextMenuItem>
 			<ContextMenuItem onSelect={onRefresh}>{t("files.refresh")}</ContextMenuItem>
-			{isLocalDesktop && (
+			{canOpenLocal && (
 				<>
 					<ContextMenuSeparator />
 					<ContextMenuItem onSelect={() => void revealLocalPath(repoRoot)}>
@@ -523,7 +516,7 @@ function RepoList({
 	const setCollapsed = useGitWorkspace((s) => s.setGitCollapsed);
 	const files = useFileNavigation(cwd);
 	const openFileHistory = useGitWorkspace((s) => s.openFileHistory);
-	const { isLocalDesktop, openLocalPath, revealLocalPath } = useDesktopActions();
+	const { canOpenLocal, openLocalPath, revealLocalPath } = useDesktopActions();
 	const lightweight = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("git.commitFiles"),
 	);
@@ -607,7 +600,7 @@ function RepoList({
 						<ContextMenuSeparator />
 						<ContextMenuItem onSelect={() => copy(path)}>{t("files.copyRelativePath")}</ContextMenuItem>
 						<ContextMenuItem onSelect={() => copy(absolute)}>{t("files.copyAbsolutePath")}</ContextMenuItem>
-						{isLocalDesktop && canOpen && (
+						{canOpenLocal && canOpen && (
 							<>
 								<ContextMenuSeparator />
 								{work && (

@@ -1,8 +1,7 @@
 /**
- * The desktop shell's preload bridge (`window.argonDesktop`), shared by packages/desktop (implements
- * it) and packages/web (uses it when present). Not part of the Argon protocol. Notification
- * destinations are opaque routing hints, not authorization to open a path. Plain
- * JSON values and callbacks only; no shell commands, paths for IO, or tokens cross it.
+ * Desktop capabilities installed before the Web app loads. Tauri implements a subset.
+ * Connection management, local paths, downloads and window controls are independent.
+ * The host must check permissions again when a method is called.
  */
 
 /** "dev-socket" exists only when main was started with ARGON_DEV_REMOTE_SOCKET. */
@@ -342,7 +341,7 @@ export interface DesktopUpdatesBridge {
 	onState(listener: (state: DesktopUpdateState) => void): () => void;
 }
 
-/** Linux window chrome and background behaviour (decisions D40). */
+/** Window controls on Linux and Windows. Only Linux can change the system title bar. */
 export interface DesktopWindowState {
 	/** Native frame and title bar; when false the window is frameless and the renderer draws the window buttons. */
 	systemTitleBar: boolean;
@@ -359,7 +358,7 @@ export interface DesktopWindowBridge {
 	get(): Promise<DesktopWindowState>;
 	showMenu?(): void;
 	/** `keepInBackground: null` goes back to following tray detection. */
-	setPreferences(patch: { systemTitleBar?: boolean; keepInBackground?: boolean | null }): Promise<DesktopWindowState>;
+	setPreferences?(patch: { systemTitleBar?: boolean; keepInBackground?: boolean | null }): Promise<DesktopWindowState>;
 	minimize(): void;
 	toggleMaximize(): void;
 	close(): void;
@@ -448,6 +447,9 @@ export interface ArgonDesktopBridge {
 	overlays?: DesktopOverlaysBridge;
 	notifications?: DesktopNotificationsBridge;
 	setTheme(theme: unknown): void;
+	setGatewayMode?(mode: "local" | "remote"): void;
+	/** The active URL and credential still match the local gateway from startup. */
+	isLocalGateway?(): boolean;
 	/** Open the host OS folder picker (only meaningful when the active connection is "local"). */
 	pickDirectory?(defaultPath?: string): Promise<string | null>;
 	/** Open a local file with the OS default app; programs and scripts are revealed instead of run. Local environment only. */
@@ -460,7 +462,7 @@ export interface ArgonDesktopBridge {
 	connections?: DesktopConnectionsBridge;
 	/** Absent in plain browser builds. */
 	updates?: DesktopUpdatesBridge;
-	/** Linux only. */
+	/** Present when the Web toolbar owns window controls. */
 	window?: DesktopWindowBridge;
 	/** Native consent before opening a microphone stream on WebKitGTK. */
 	requestMicrophone?(): Promise<void>;
@@ -468,9 +470,10 @@ export interface ArgonDesktopBridge {
 	openExternal?(url: string): Promise<void>;
 	/** Prompt for a local destination. Resolves false on cancellation, true after writing. */
 	saveFile?(filename: string, data: string): Promise<boolean>;
-	/** Window buttons for shells that draw their own Windows title bar. */
-	caption?: Pick<DesktopWindowBridge, "minimize" | "toggleMaximize" | "close"> & {
-		isMaximized(): Promise<boolean>;
-		showMenu(): void;
-	};
+}
+
+declare global {
+	interface Window {
+		argonDesktop?: ArgonDesktopBridge;
+	}
 }

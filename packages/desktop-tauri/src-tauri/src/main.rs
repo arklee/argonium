@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod downloads;
+mod files;
 mod gateway;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -8,7 +9,7 @@ use gateway::{err, Gateway};
 use serde_json::{json, Value};
 use std::{
     env,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -20,7 +21,6 @@ use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tauri_plugin_opener::OpenerExt;
 
 struct Host {
     gateway: Mutex<Gateway>,
@@ -33,7 +33,13 @@ struct Host {
 }
 
 #[tauri::command]
-async fn bootstrap(app: AppHandle, remote: bool, active: Option<String>) -> Result<Value, String> {
+async fn bootstrap(
+    window: WebviewWindow,
+    remote: bool,
+    active: Option<String>,
+) -> Result<Value, String> {
+    require_main(&window)?;
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<Host>();
         let mut gateway = host.gateway.lock().unwrap();
@@ -77,34 +83,6 @@ fn theme(app: AppHandle, theme: &str) {
         "light" => Some(tauri::Theme::Light),
         _ => None,
     });
-}
-
-#[tauri::command]
-async fn files(
-    app: AppHandle,
-    action: String,
-    path: Option<String>,
-) -> Result<Option<String>, String> {
-    if !app.state::<Host>().local.load(Ordering::Acquire) {
-        return Err("Local gateway required".into());
-    }
-    if action == "pick" {
-        let mut dialog = app.dialog().file();
-        if let Some(dir) = path.filter(|p| Path::new(p).is_absolute() && Path::new(p).is_dir()) {
-            dialog = dialog.set_directory(dir);
-        }
-        return Ok(dialog.blocking_pick_folder().map(|p| p.to_string()));
-    }
-    let path = path
-        .filter(|p| Path::new(p).is_absolute() && Path::new(p).exists())
-        .ok_or("Invalid local path")?;
-    match action.as_str() {
-        "open" => app.opener().open_path(path, None::<String>).map_err(err)?,
-        "reveal" => app.opener().reveal_item_in_dir(path).map_err(err)?,
-        "trash" => trash::delete(path).map_err(err)?,
-        _ => return Err("Unknown file action".into()),
-    }
-    Ok(None)
 }
 
 fn notification_clicked(response: &notify_rust::NotificationResponse) -> bool {
@@ -166,6 +144,9 @@ fn smoke_result(app: AppHandle, result: Value) {
             && result["chrome"] == json!(window_chrome())
             && result["controls"] == true
             && result["saveDialog"] == true
+            && result["browser"] == true
+            && result["paths"] == true
+            && result["microphone"] == true
             && (!(expected_local || env::var_os("ARGONIUM_OPEN_FRAGMENT").is_some())
                 || result["connected"] == true);
         app.exit(if ok { 0 } else { 1 });
@@ -208,10 +189,45 @@ fn focus(app: &AppHandle) {
 }
 
 fn trusted(url: &tauri::Url) -> bool {
-    matches!(
-        (url.scheme(), url.host_str(), url.port()),
-        ("tauri", Some("localhost"), None) | ("http", Some("tauri.localhost"), None)
-    )
+    let origin = if cfg!(windows) {
+        ("http", "tauri.localhost")
+    } else {
+        ("tauri", "localhost")
+    };
+    (url.scheme(), url.host_str()) == (origin.0, Some(origin.1))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" && trusted(&window.url().map_err(err)?) {
+        Ok(())
+    } else {
+        Err("Expected the embedded main window".into())
+    }
+}
+
+// Both explicit actions and WebView popup requests use the same browser policy.
+// Never include an authorization URL in an error returned to the page or a dialog.
+fn external(url: &tauri::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.host_str() != Some("tauri.localhost")
+}
+
+fn open_browser(url: &tauri::Url) -> Result<(), String> {
+    if !external(url) {
+        return Err("Invalid external URL".into());
+    }
+    tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
+        .map_err(|_| "Could not open the system browser".into())
+}
+
+#[tauri::command]
+async fn open_external(window: WebviewWindow, url: String) -> Result<(), String> {
+    require_main(&window)?;
+    open_browser(&url.parse().map_err(|_| "Invalid external URL")?)
 }
 
 fn menu(app: &AppHandle, settings: gateway::Settings) -> tauri::Result<Menu<tauri::Wry>> {
@@ -290,7 +306,7 @@ fn check_updates(app: &AppHandle, quiet: bool) -> Result<(), String> {
             ))
             .blocking_show()
         {
-            app.opener().open_url(url, None::<String>).map_err(err)?;
+            open_browser(&url.parse().map_err(|_| "Invalid update URL")?)?;
         }
     } else {
         msg.show(|_| {});
@@ -384,9 +400,9 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .disable_drag_drop_handler()
         .on_navigation(trusted)
         .on_new_window(move |url, _| {
-            if matches!(url.scheme(), "https" | "http") && !trusted(&url) {
-                if let Err(error) = handle.opener().open_url(url.as_str(), None::<String>) {
-                    handle.dialog().message(error.to_string()).show(|_| {});
+            if external(&url) {
+                if let Err(error) = open_browser(&url) {
+                    handle.dialog().message(error).show(|_| {});
                 }
             }
             tauri::webview::NewWindowResponse::Deny
@@ -499,11 +515,11 @@ fn main() {
     }
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             theme,
-            files,
+            open_external,
+            files::files,
             downloads::save_file,
             notify,
             focus_main,
@@ -561,17 +577,45 @@ mod tests {
 
     #[test]
     fn navigation_stays_inside_the_embedded_app() {
-        for url in ["tauri://localhost/index.html", "http://tauri.localhost/"] {
-            assert!(trusted(&url.parse().unwrap()));
-        }
+        assert_eq!(
+            trusted(&"tauri://localhost/index.html".parse().unwrap()),
+            !cfg!(windows)
+        );
+        assert_eq!(
+            trusted(&"http://tauri.localhost/".parse().unwrap()),
+            cfg!(windows)
+        );
         for url in [
             "https://example.org",
+            "tauri://localhost.example",
+            "tauri://localhost:443",
+            "tauri://user@localhost/",
+            "http://user@tauri.localhost/",
             "http://tauri.localhost.attacker.test/",
             "http://tauri.localhost:7979",
             "http://127.0.0.1:7979",
             "file:///tmp/page.html",
         ] {
             assert!(!trusted(&url.parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn the_browser_only_receives_external_web_urls() {
+        for url in [
+            "https://example.org/authorize?one=2#test",
+            "http://127.0.0.1:7979/",
+        ] {
+            assert!(external(&url.parse().unwrap()));
+        }
+        for url in [
+            "file:///tmp/test",
+            "about:blank",
+            "mailto:x@y",
+            "tauri://localhost",
+            "http://tauri.localhost/",
+        ] {
+            assert!(!external(&url.parse().unwrap()));
         }
     }
 }

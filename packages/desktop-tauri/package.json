@@ -3,7 +3,11 @@
 	"version": "0.1.0",
 	"private": true,
 	"type": "module",
+	"scripts": {
+		"typecheck": "bun --bun tsc -p tsconfig.json"
+	},
 	"devDependencies": {
+		"@argonium/shared": "*",
 		"@tauri-apps/api": "2.13.0",
 		"@tauri-apps/cli": "2.13.1"
 	}

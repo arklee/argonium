@@ -1,4 +1,3 @@
-import type { ArgonDesktopBridge } from "@argonium/shared";
 import { useSyncExternalStore } from "react";
 import {
 	BUILTIN_SCHEMES,
@@ -21,13 +20,6 @@ export type ResolvedTheme = "light" | "dark";
 export interface SchemePreferences {
 	light: string;
 	dark: string;
-}
-
-declare global {
-	interface Window {
-		/** Present only in the desktop shell: presentation hints and environment switching, nothing else. */
-		argonDesktop?: ArgonDesktopBridge;
-	}
 }
 
 const THEME_STORAGE_KEY = "argon.theme";

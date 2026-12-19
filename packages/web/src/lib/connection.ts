@@ -19,7 +19,7 @@ const TOKEN_KEY = `${namespace}.token`;
 const URL_KEY = `${namespace}.backendUrl`;
 
 function sameOriginBackend(): string | undefined {
-	if (import.meta.env.DEV || !/^https?:$/.test(window.location.protocol)) return undefined;
+	if (import.meta.env.DEV || window.argonDesktop || !/^https?:$/.test(window.location.protocol)) return undefined;
 	return `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`;
 }
 
@@ -163,7 +163,7 @@ export async function gatewayHealth(url: string): Promise<{ online: boolean; nam
 /** Show another saved gateway: the whole page reloads onto it. */
 export function switchGateway(gateway: ConnectionConfig): void {
 	saveConnectionConfig(gateway);
-	const desktop = (window as { argonDesktop?: { setGatewayMode?(mode: "local" | "remote"): void } }).argonDesktop;
+	const desktop = window.argonDesktop;
 	const local = isLoopbackGateway(gateway.url);
 	desktop?.setGatewayMode?.(local ? "local" : "remote");
 	// The desktop app starts its own gateway and loads the page onto it.
@@ -190,17 +190,18 @@ function deviceName(): string {
 						: /Linux/.test(agent)
 							? "Linux"
 							: "Device";
-	const shell = /Electron/.test(agent)
-		? "desktop app"
-		: /Edg\//.test(agent)
-			? "Edge"
-			: /Chrome\//.test(agent)
-				? "Chrome"
-				: /Firefox\//.test(agent)
-					? "Firefox"
-					: /Safari\//.test(agent)
-						? "Safari"
-						: "browser";
+	const shell =
+		window.argonDesktop || /Electron/.test(agent)
+			? "desktop app"
+			: /Edg\//.test(agent)
+				? "Edge"
+				: /Chrome\//.test(agent)
+					? "Chrome"
+					: /Firefox\//.test(agent)
+						? "Firefox"
+						: /Safari\//.test(agent)
+							? "Safari"
+							: "browser";
 	return `${system} · ${shell}`;
 }
 

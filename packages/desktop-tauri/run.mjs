@@ -44,7 +44,7 @@ const html = readFileSync(index, "utf8");
 const entry = html.match(/<script type="module"[^>]* src="(\/assets\/[^"]+\.js)"><\/script>/);
 if (!entry) throw new Error("Could not locate the Vite entry module");
 writeFileSync(index, html.replace(entry[0], `<script type="module" src="/host.js" data-entry="${entry[1]}"></script>`));
-buildSync({ entryPoints: [join(here, "host.js")], bundle: true, format: "esm", outfile: join(web, "host.js") });
+buildSync({ entryPoints: [join(here, "host.ts")], bundle: true, format: "esm", outfile: join(web, "host.js") });
 
 const config = `src-tauri/${variant}.json`;
 const features = full ? ["--features", aot ? "aot-gateway" : "bundled-gateway"] : [];

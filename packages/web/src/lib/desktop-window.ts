@@ -1,16 +1,17 @@
-import type { DesktopWindowBridge, DesktopWindowState } from "@argonium/shared";
+import type { DesktopWindowState } from "@argonium/shared";
 import { useEffect, useState } from "react";
 
-/** Linux window chrome bridge (decisions D40); absent elsewhere and in plain browsers. */
-export function desktopWindowBridge(): DesktopWindowBridge | undefined {
-	return window.argonDesktop?.window;
+/** Only show title-bar preferences when the host can change them. */
+export function desktopWindowBridge() {
+	const controls = window.argonDesktop?.window;
+	if (controls?.setPreferences) return { setPreferences: controls.setPreferences };
 }
 
 /** Live window state from the desktop shell, or undefined when the bridge is absent or still loading. */
 export function useDesktopWindow(): DesktopWindowState | undefined {
 	const [state, setState] = useState<DesktopWindowState>();
 	useEffect(() => {
-		const bridge = desktopWindowBridge();
+		const bridge = window.argonDesktop?.window;
 		if (!bridge) return;
 		let live = true;
 		void bridge.get().then(

@@ -348,3 +348,15 @@ describe("dictation bound to the initiating composer", () => {
 		expect(mic.calls()).toEqual(["audio.start", "audio.finish"]);
 	});
 });
+
+it("discards an in-flight microphone grant on resident close even without a component listener", async () => {
+	const audio = setupAudioEnv();
+	vi.stubGlobal("window", new EventTarget());
+	const request = vi.fn(async () => ({ streamId: "mic" }));
+	const starting = startDictation({ request } as unknown as AgentClient);
+	window.dispatchEvent(new Event("argon-window-hide"));
+	audio.grantMic();
+	await expect(starting).rejects.toMatchObject({ name: "AbortError" });
+	expect(audio.trackStop).toHaveBeenCalledOnce();
+	expect(request).toHaveBeenCalledWith("audio.cancel", { streamId: "mic" });
+});

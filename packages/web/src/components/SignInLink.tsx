@@ -1,20 +1,14 @@
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { copyClipboardText } from "@/lib/clipboard";
+import { openWebLink, webDestination } from "@/lib/external-links";
 
 export function SignInLink({ url, showHost }: { url: string; showHost?: boolean }) {
 	const { t } = useTranslation();
 	const [opening, setOpening] = useState(false);
-	let destination: URL;
-	try {
-		destination = new URL(url);
-		if (!["http:", "https:"].includes(destination.protocol)) throw new Error();
-	} catch {
-		return <span role="alert">{t("common.invalidSignInLink")}</span>;
-	}
+	const destination = webDestination(url);
+	if (!destination) return <span role="alert">{t("common.invalidSignInLink")}</span>;
 	return (
 		<Button size="sm" asChild>
 			<a
@@ -22,20 +16,11 @@ export function SignInLink({ url, showHost }: { url: string; showHost?: boolean 
 				target="_blank"
 				rel="noopener noreferrer"
 				onClick={(event) => {
-					const open = window.argonDesktop?.openExternal;
-					if (!open || event.defaultPrevented) return;
-					// Prevent the opener plugin's window listener from launching a second tab.
+					if (!window.argonDesktop?.openExternal || event.defaultPrevented) return;
 					event.preventDefault();
 					if (opening) return;
 					setOpening(true);
-					void open(url)
-						.catch(() => {
-							// Never display or log OAuth parameters in an error.
-							toast.error(t("common.browserFailed"), {
-								action: { label: t("common.copySignInLink"), onClick: () => void copyClipboardText(url) },
-							});
-						})
-						.finally(() => setOpening(false));
+					void openWebLink(url, "sign-in").finally(() => setOpening(false));
 				}}
 			>
 				<ExternalLink />

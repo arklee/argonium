@@ -1,4 +1,4 @@
-use super::{err, gateway, Host};
+use super::{err, gateway, require_main, trusted, Host};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     webview::{PermissionKind, PermissionResponse},
@@ -16,17 +16,11 @@ pub async fn notifications_supported() -> bool {
 #[derive(Default)]
 pub struct Microphone(AtomicBool);
 
-fn embedded(url: &tauri::Url) -> bool {
-    url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none()
-}
-
 // WebKitGTK silently denies unhandled capture requests. Its Tauri callback is
 // synchronous, so ask before opening the stream, off the GTK event loop.
 #[tauri::command]
 pub async fn request_microphone(window: WebviewWindow, chinese: bool) -> Result<bool, String> {
-    if window.label() != "main" || !embedded(&window.url().map_err(err)?) {
-        return Ok(false);
-    }
+    require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let microphone = window.state::<Microphone>();
         if microphone.0.load(Ordering::Acquire) {
@@ -63,7 +57,7 @@ pub fn permission(view: Webview, kind: PermissionKind) -> PermissionResponse {
         kind == PermissionKind::Microphone
             && view.label() == "main"
             && view.state::<Microphone>().0.load(Ordering::Acquire)
-            && view.url().is_ok_and(|url| embedded(&url)),
+            && view.url().is_ok_and(|url| trusted(&url)),
     )
 }
 
@@ -94,15 +88,6 @@ mod tests {
 
     #[test]
     fn only_the_embedded_app_gets_microphone_consent() {
-        assert!(embedded(&"tauri://localhost/index.html".parse().unwrap()));
-        for url in [
-            "tauri://localhost:443",
-            "tauri://localhost.example",
-            "https://localhost",
-            "http://tauri.localhost",
-        ] {
-            assert!(!embedded(&url.parse().unwrap()));
-        }
         assert_eq!(
             decision(PermissionKind::Microphone, false),
             PermissionResponse::Deny

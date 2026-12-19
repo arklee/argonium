@@ -26,9 +26,11 @@ import type {
 } from "@argonium/shared";
 import { toast } from "sonner";
 import { create } from "zustand";
+import { gatewayHost, isLoopbackGateway } from "@/lib/connection";
 import { useApp } from "@/stores/app";
 
 interface DesktopState {
+	/** Whether this shell manages SSH / WSL connections. Independent of file operations. */
 	available: boolean;
 	/** The shell can list and add SSH connections (not on Windows in 3.2). */
 	sshAvailable: boolean;
@@ -88,8 +90,6 @@ interface DesktopState {
 	 */
 	pickLocalDirectory(defaultPath?: string): Promise<string | null | undefined>;
 	openLocalPath(path: string): Promise<boolean>;
-	/** Whether deleting from the file tree can move to the OS trash (desktop, local environment). */
-	canTrash(): boolean;
 	/** Move a local path to the OS trash; throws with a readable message on failure. */
 	trashLocalPath(path: string): Promise<void>;
 	revealLocalPath(path: string): Promise<boolean>;
@@ -98,6 +98,19 @@ interface DesktopState {
 const desktopBridge = typeof window === "undefined" ? undefined : window.argonDesktop;
 const bridge = desktopBridge?.connections;
 const updatesBridge = desktopBridge?.updates;
+
+// Tauri supplies local methods directly. Older hosts also track the active environment.
+export function localFiles({ activeId }: Pick<DesktopState, "activeId">) {
+	if ((bridge && activeId !== "local") || desktopBridge?.isLocalGateway?.() === false) return;
+	return desktopBridge;
+}
+
+export function useDesktopActions() {
+	const files = useDesktop(localFiles);
+	const openLocalPath = useDesktop((s) => s.openLocalPath);
+	const revealLocalPath = useDesktop((s) => s.revealLocalPath);
+	return { canOpenLocal: !!files?.openPath && !!files.showItemInFolder, openLocalPath, revealLocalPath };
+}
 
 const DISMISSED_UPDATE_VERSION_KEY = "argon:update:dismissedVersion";
 
@@ -351,7 +364,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
 				.catch(() => undefined);
 			activeId = get().activeId;
 		}
-		if (bridge && activeId !== "local") return undefined;
+		if (!localFiles({ activeId })) return undefined;
 		try {
 			return await desktopBridge.pickDirectory(defaultPath);
 		} catch (error) {
@@ -360,32 +373,30 @@ export const useDesktop = create<DesktopState>((set, get) => ({
 		}
 	},
 	async openLocalPath(path) {
-		if (!desktopBridge?.openPath) return false;
-		if (bridge && get().activeId !== "local") return false;
+		const files = localFiles(get());
+		if (!files?.openPath) return false;
 		try {
-			await desktopBridge.openPath(path);
+			await files.openPath(path);
 			return true;
 		} catch (error) {
 			toast.error(cleanIpcError(error));
 			return false;
 		}
 	},
-	canTrash() {
-		return !!desktopBridge?.trashItem && (!bridge || get().activeId === "local");
-	},
 	async trashLocalPath(path) {
-		if (!get().canTrash()) throw new Error("The trash is only available for the local environment");
+		const files = localFiles(get());
+		if (!files?.trashItem) throw new Error("The trash is only available for the local environment");
 		try {
-			await desktopBridge!.trashItem!(path);
+			await files.trashItem(path);
 		} catch (error) {
 			throw new Error(cleanIpcError(error));
 		}
 	},
 	async revealLocalPath(path) {
-		if (!desktopBridge?.showItemInFolder) return false;
-		if (bridge && get().activeId !== "local") return false;
+		const files = localFiles(get());
+		if (!files?.showItemInFolder) return false;
 		try {
-			await desktopBridge.showItemInFolder(path);
+			await files.showItemInFolder(path);
 			return true;
 		} catch (error) {
 			toast.error(cleanIpcError(error));
@@ -402,6 +413,8 @@ export function useActiveConnection(): DesktopConnection | undefined {
 export function useRemoteEnvironmentName(): string | undefined {
 	const remote = useActiveConnection();
 	const environmentName = useApp((s) => s.environment?.name);
+	const url = useApp((s) => s.gatewayUrl);
+	if (!bridge && desktopBridge && url && !isLoopbackGateway(url)) return environmentName ?? gatewayHost(url);
 	return remote && remote.kind !== "local"
 		? remote.kind === "wsl"
 			? remote.label

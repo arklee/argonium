@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { VoiceSettings } from "@/components/VoicePreferences";
 import { type Dictation, dictationHint, startDictation } from "@/lib/dictation";
-import { stopOnWindowHide } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
@@ -487,8 +486,7 @@ function VoiceTest() {
 				if (!c.signal.aborted) result(text || t("dictation.empty"));
 				reset();
 			} else {
-				stopOnWindowHide(c.signal, reset);
-				const started = await startDictation(getClient(), { signal: c.signal, onError: fail });
+				const started = await startDictation(getClient(), { signal: c.signal, onHide: reset, onError: fail });
 				if (!c.signal.aborted) {
 					set(started);
 					wait(false);

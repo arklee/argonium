@@ -364,7 +364,7 @@ export const zhCN = {
 		newSession: "新建会话",
 		no: "否",
 		copySignInLink: "复制登录链接",
-		browserFailed: "无法打开浏览器，请复制登录链接并在浏览器中打开。",
+		browserFailed: "无法打开浏览器，请复制链接后手动打开。",
 		invalidSignInLink: "登录链接无效。",
 		openSignIn: "打开登录页面",
 		save: "保存",

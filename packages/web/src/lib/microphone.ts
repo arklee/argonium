@@ -7,22 +7,26 @@ function captureFailure(error: unknown): never {
 	throw error;
 }
 
-export function requestMicrophone() {
-	return globalThis.window?.argonDesktop?.requestMicrophone?.().catch(captureFailure);
-}
-
-// The native host waits for prepare before hiding a resident window. Mute
-// even a late grant during this interval, and restore only tracks we muted
-// if hiding fails. A successful hide ends the session through its owner.
-const captures = new WeakMap<AbortSignal, (stream: MediaStream) => void>();
-
-export function stopOnWindowHide(signal: AbortSignal, stop: () => void) {
+// One owner for consent, tracks and resident-window events. Ending a recording
+// detaches the hide listeners without cancelling a pending transcription.
+export function prepareMicrophone(parent?: AbortSignal, onHide?: () => void) {
+	parent?.throwIfAborted();
+	checkMicrophoneSupport();
+	const hidden = new AbortController();
+	const signal = parent ? AbortSignal.any([parent, hidden.signal]) : hidden.signal;
 	const listeners = new AbortController();
 	const options = { signal: listeners.signal };
 	let preparing = false;
 	let current: MediaStream | undefined;
 	const muted = new Set<MediaStreamTrack>();
-	const pause = () => {
+
+	function stop() {
+		listeners.abort();
+		for (const track of current?.getTracks() ?? []) track.stop();
+		current = undefined;
+		muted.clear();
+	}
+	function pause() {
 		preparing = true;
 		for (const track of current?.getAudioTracks() ?? []) {
 			if (track.enabled) {
@@ -30,48 +34,51 @@ export function stopOnWindowHide(signal: AbortSignal, stop: () => void) {
 				muted.add(track);
 			}
 		}
-	};
-	captures.set(signal, (stream) => {
-		current = stream;
-		if (preparing) pause();
-	});
-	window.addEventListener("argon-window-prepare-hide", pause, options);
-	window.addEventListener(
-		"argon-window-hide-cancelled",
-		() => {
-			preparing = false;
-			for (const track of muted) if (track.readyState === "live") track.enabled = true;
-			muted.clear();
-		},
-		options,
-	);
-	window.addEventListener("argon-window-hide", stop, options);
-	const detach = () => {
-		captures.delete(signal);
-		listeners.abort();
-	};
-	signal.addEventListener("abort", detach, { once: true });
-	return detach;
-}
-
-// Install cleanup on the original capture promise, including late grants
-// that arrive after the caller has already aborted the session.
-export function openMicrophone(
-	audio: MediaTrackConstraints,
-	onStream: (stream: MediaStream) => MediaStream,
-	signal?: AbortSignal,
-) {
-	try {
-		return navigator.mediaDevices.getUserMedia({ audio }).then((stream) => {
-			if (signal) captures.get(signal)?.(stream);
-			return onStream(stream);
-		}, captureFailure);
-	} catch (error) {
-		return captureFailure(error);
 	}
+	function restore() {
+		preparing = false;
+		for (const track of muted) if (track.readyState === "live") track.enabled = true;
+		muted.clear();
+	}
+	function hide() {
+		hidden.abort();
+		onHide?.();
+	}
+	signal.addEventListener("abort", stop, options);
+	const view = globalThis.window;
+	view?.addEventListener?.("argon-window-prepare-hide", pause, options);
+	view?.addEventListener?.("argon-window-hide-cancelled", restore, options);
+	view?.addEventListener?.("argon-window-hide", hide, options);
+
+	// Keep the user gesture on platforms without a native consent step.
+	const consent = view?.argonDesktop?.requestMicrophone?.().then(
+		() => signal.throwIfAborted(),
+		(error) => {
+			stop();
+			captureFailure(error);
+		},
+	);
+	async function open(audio: MediaTrackConstraints) {
+		if (consent) await consent;
+		listeners.signal.throwIfAborted();
+		try {
+			current = await navigator.mediaDevices.getUserMedia({ audio });
+		} catch (error) {
+			stop();
+			return captureFailure(error);
+		}
+		// The OS can grant access after cancellation or a failed Gateway handshake.
+		if (listeners.signal.aborted) {
+			stop();
+			throw new DOMException("Recording ended", "AbortError");
+		}
+		if (preparing) pause();
+		return current;
+	}
+	return { signal, consent, open, stop };
 }
 
-export function checkMicrophoneSupport() {
+function checkMicrophoneSupport() {
 	if (
 		globalThis.isSecureContext === false ||
 		!navigator.mediaDevices?.getUserMedia ||

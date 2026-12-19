@@ -43,12 +43,13 @@ import { gitHistory, openTerminal } from "@/gui/adapters/panel-commands";
 import { moveWorkspacePath, removeWorkspacePath } from "@/gui/adapters/workspaces";
 import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
+import { saveDownload } from "@/lib/download";
 import { claimTreeRowDrop, hasDraggedPath, readDraggedPath, setDraggedPath } from "@/lib/file-drag";
 import { scheduleFileTree } from "@/lib/file-tree-refresh";
 import { basename } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
-import { useDesktop } from "@/stores/desktop";
+import { localFiles, useDesktop, useDesktopActions } from "@/stores/desktop";
 import { fileWorkspace, useFileWorkspace } from "@/stores/file-workspace";
 import { useSidePanel } from "@/stores/side-panel";
 import { under } from "@/stores/workspace";
@@ -88,20 +89,19 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	const composer = useComposer(cwd);
 	const history = gitHistory.useCommand(cwd);
 	const terminal = openTerminal.useCommand(cwd);
-	const isLocalDesktop = useDesktop((s) => s.available && (!s.connections.length || s.activeId === "local"));
-	const openLocalPath = useDesktop((s) => s.openLocalPath);
-	const revealLocalPath = useDesktop((s) => s.revealLocalPath);
+	const { canOpenLocal, openLocalPath, revealLocalPath } = useDesktopActions();
 	const trashLocalPath = useDesktop((s) => s.trashLocalPath);
-	// Like VS Code: the OS trash where there is one (local desktop), otherwise a permanent delete.
-	const useTrash = useDesktop((s) => s.available && s.canTrash());
+	const canTrash = useDesktop((s) => !!localFiles(s)?.trashItem);
 	const [dirs, setDirs] = useState<Record<string, Dir>>({});
 	const [root, setRoot] = useState<string>();
 	const [clipboard, setClipboard] = useState<{ mode: "cut" | "copy"; items: { path: string; name: string }[] }>();
 	const [modal, setModal] = useState<
 		| { kind: "newFile" | "newFolder"; dir: string }
 		| { kind: "rename"; entry: DirEntry }
-		| { kind: "delete"; entries: DirEntry[] }
+		| { kind: "delete"; entries: DirEntry[]; trash: boolean }
 	>();
+	// Keep the confirmed operation fixed even if a connection changes with the dialog open.
+	const useTrash = modal?.kind === "delete" && modal.trash;
 	const [modalName, setModalName] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [focusedPath, setFocusedPath] = useState<string>();
@@ -337,20 +337,9 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 	const handleDownload = async (path: string) => {
 		try {
 			const res = await getClient().request("fs.downloadFile", { path });
-			if (window.argonDesktop?.saveFile) {
-				if (await window.argonDesktop.saveFile(res.name, res.data)) toast(t("files.downloaded"));
-				return;
-			}
-			const bytes = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
-			const blob = new Blob([bytes], { type: res.mimeType });
-			const url = URL.createObjectURL(blob);
-			const a = document.createElement("a");
-			a.href = url;
-			a.download = res.name;
-			a.click();
-			// Revoking right away can cancel the download in some browsers.
-			setTimeout(() => URL.revokeObjectURL(url), 60_000);
-			toast(t("files.downloadStarted"));
+			if (stale()) return;
+			const result = await saveDownload(res);
+			if (result !== "cancelled") toast(t(result === "saved" ? "files.downloaded" : "files.downloadStarted"));
 		} catch (error) {
 			toast.error(error instanceof Error ? error.message : String(error));
 		}
@@ -623,7 +612,8 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 							} else if ((e.key === "Delete" || e.key === "Backspace") && (selectedPaths.size > 1 || current)) {
 								e.preventDefault();
 								const targets = actionTargets(current);
-								if (targets.length > 0) setModal({ kind: "delete", entries: targets.map((r) => r.entry) });
+								if (targets.length > 0)
+									setModal({ kind: "delete", trash: canTrash, entries: targets.map((r) => r.entry) });
 							} else if (mod && e.key.toLowerCase() === "c" && (selectedPaths.size > 1 || current)) {
 								e.preventDefault();
 								const targets = actionTargets(current);
@@ -809,7 +799,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 													variant="destructive"
 													onSelect={() => {
 														const targets = actionTargets(row);
-														setModal({ kind: "delete", entries: targets.map((r) => r.entry) });
+														setModal({ kind: "delete", trash: canTrash, entries: targets.map((r) => r.entry) });
 													}}
 												>
 													{t("files.delete")}
@@ -838,8 +828,8 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 														{t("files.openInTerminal")}
 													</ContextMenuItem>
 												)}
-												{(isLocalDesktop || !row.entry.isDir) && <ContextMenuSeparator />}
-												{isLocalDesktop ? (
+												{(canOpenLocal || !row.entry.isDir) && <ContextMenuSeparator />}
+												{canOpenLocal && (
 													<>
 														<ContextMenuItem onSelect={() => void openLocalPath(row.entry.path)}>
 															{t("files.openInSystem")}
@@ -848,12 +838,11 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 															{t("files.revealInExplorer")}
 														</ContextMenuItem>
 													</>
-												) : (
-													!row.entry.isDir && (
-														<ContextMenuItem onSelect={() => void handleDownload(row.entry.path)}>
-															{t("files.download")}
-														</ContextMenuItem>
-													)
+												)}
+												{!row.entry.isDir && (
+													<ContextMenuItem onSelect={() => void handleDownload(row.entry.path)}>
+														{t("files.download")}
+													</ContextMenuItem>
 												)}
 											</ContextMenuContent>
 										}
@@ -880,7 +869,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 							{t("files.openInTerminal")}
 						</ContextMenuItem>
 					)}
-					{isLocalDesktop && (
+					{canOpenLocal && (
 						<ContextMenuItem onSelect={() => void revealLocalPath(cwd)}>{t("files.revealInExplorer")}</ContextMenuItem>
 					)}
 					<ContextMenuSeparator />

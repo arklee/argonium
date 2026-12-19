@@ -371,7 +371,7 @@ export const en = {
 		newSession: "New session",
 		no: "No",
 		copySignInLink: "Copy sign-in link",
-		browserFailed: "Could not open the browser. Copy the sign-in link and open it manually.",
+		browserFailed: "Could not open the browser. Copy the link and open it manually.",
 		invalidSignInLink: "Invalid sign-in link.",
 		openSignIn: "Open sign-in page",
 		save: "Save",
@@ -444,7 +444,8 @@ export const en = {
 		cancel: "Discard recording (Esc)",
 		transcribing: "Transcribing…",
 		unavailable: "Voice input is unavailable. Check the transcription source in Settings → AI Services.",
-		endpointMissing: "The speech service returned HTTP 404. Check support for /audio/transcriptions and the selected model, or change the dictation source.",
+		endpointMissing:
+			"The speech service returned HTTP 404. Check support for /audio/transcriptions and the selected model, or change the dictation source.",
 		micMissing: "Microphone not found. Check system sound input or select an available device.",
 		micBusy: "Could not read the microphone. Check the connection and whether another app is using it.",
 		micUnsupported: "Recording is unavailable. Update your system webview or open over HTTPS or localhost.",
