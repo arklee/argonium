@@ -22,6 +22,7 @@ import { OWNER_ID } from "./devices.ts";
 import { eventsBetween } from "./diff.ts";
 import { context, type Engine, type SessionRecord } from "./engine.ts";
 import { jobIdOf } from "./exec/jobs.ts";
+import { createChatFolder, folderInfo, removeChatFolder, sharedWith } from "./folderless.ts";
 import type { ModelChoice } from "./models.ts";
 import {
 	type DurableView,
@@ -35,7 +36,7 @@ import {
 	USER_ENTRY,
 } from "./project.ts";
 import { RequestError } from "./server.ts";
-import { subagentSessionId } from "./subagents.ts";
+import { perParent, subagentSessionId } from "./subagents.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
 
 const REPLAY_BUFFER = 2000;
@@ -49,6 +50,7 @@ export class LoadedSession {
 	view!: DurableView;
 	private readonly buffer: SessionEventEnvelope[] = [];
 	private stop: (() => Promise<void>) | undefined;
+	private reloadPending = false;
 
 	private constructor(
 		readonly id: string,
@@ -128,6 +130,13 @@ export class LoadedSession {
 		this.refresh();
 	}
 
+	reloadResources() {
+		this.reloadPending = this.running;
+		if (!this.running) this.engine.resources.sync(this.id);
+		this.refresh();
+		return { pending: this.reloadPending };
+	}
+
 	/** Recompute the state from committed data and publish whatever changed. */
 	refresh() {
 		if (!this.view) return;
@@ -162,6 +171,20 @@ export class LoadedSession {
 			},
 			approvals,
 		);
+		if (this.record.folderless) target.folderless = true;
+		if (!this.record.parent && !this.record.deleted) {
+			if (this.reloadPending && target.status !== "running") {
+				this.reloadPending = false;
+				this.engine.resources.sync(this.id);
+			}
+			Object.assign(target, this.engine.resources.state(this.id));
+			if (this.reloadPending && target.skills) {
+				target.skills = target.skills.map((s) => {
+					const enabled = this.record.skillChoices?.[s.path];
+					return enabled === undefined || enabled === s.enabled ? s : { ...s, enabled, pending: true };
+				});
+			}
+		}
 		// A subagent's conversation, opened to read what it did.
 		const parent = this.record.parent;
 		if (parent) {
@@ -255,6 +278,8 @@ export class LoadedSession {
 
 export class SessionRegistry {
 	private readonly loaded = new Map<string, Promise<LoadedSession>>();
+	// Creating another reference and removing the last one must not race across clients.
+	private readonly byFolder = perParent();
 	/** In-process subscribers (chat channels): every session's events, whoever is attached. Set by the gateway. */
 	onEvent: (listener: (envelope: SessionEventEnvelope) => void) => () => void = () => () => undefined;
 
@@ -265,6 +290,9 @@ export class SessionRegistry {
 		/** A session started another one that clients showing it should open. */
 		private readonly sessionRequested: (fromSessionId: string, sessionPath: string) => void = () => {},
 	) {
+		engine.resources.onChange = (sessionId) => {
+			void this.loaded.get(sessionId)?.then((session) => session.refresh());
+		};
 		engine.jobs.onChanged((sessionId) => {
 			void this.loaded.get(sessionId)?.then((session) => session.refresh());
 		});
@@ -285,10 +313,31 @@ export class SessionRegistry {
 		for (const id of Object.keys(this.engine.sessions())) await this.open(id).catch(() => undefined);
 	}
 
-	async create(cwd: string, createdBy?: string): Promise<LoadedSession> {
-		const { id } = await this.engine.createSession(cwd, createdBy);
+	async create(cwd: string, createdBy?: string, folderless?: string): Promise<LoadedSession> {
+		const { id } = await this.engine.createSession(cwd, createdBy, folderless);
 		this.sessionsChanged();
 		return this.open(id);
+	}
+
+	async createFolderless(root: string, user: string) {
+		const folder = createChatFolder(root);
+		try {
+			return await this.create(folder.cwd, user, folder.folderless);
+		} catch (error) {
+			if (!Object.values(this.engine.sessions()).some((s) => s.cwd === folder.cwd))
+				await removeChatFolder(folder, false).catch(() => undefined);
+			throw error;
+		}
+	}
+
+	private withFolder<T>(id: string, action: (record: SessionRecord) => Promise<T>) {
+		const run = () => {
+			const record = this.engine.sessions()[id];
+			if (!record || record.deleted) throw new SessionNotFound(id);
+			return action(record);
+		};
+		const key = this.engine.sessions()[id]?.folderless;
+		return key ? this.byFolder(key, run) : run();
 	}
 
 	open(id: string): Promise<LoadedSession> {
@@ -336,6 +385,7 @@ export class SessionRegistry {
 				...(record.shared ? { shared: true } : {}),
 				sessionPath: sessionPathOf(id),
 				cwd: record.cwd,
+				...(record.folderless ? { folderless: true } : {}),
 				...(record.name === undefined ? {} : { name: record.name }),
 				firstMessage: record.firstMessage,
 				messageCount: record.messageCount,
@@ -378,6 +428,14 @@ export class SessionRegistry {
 		if (this.engine.sessions()[id]?.parent) throw new Error("A subagent's conversation is read here, not written in.");
 		const session = await this.open(id);
 		const busy = session.running;
+		const resources = this.engine.resources;
+		if (!busy) await resources.prepare(id);
+		const original = text;
+		try {
+			text = resources.skills.expand(text, resources.state(id).skills);
+		} catch (error) {
+			throw new RequestError("bad_request", error instanceof Error ? error.message : "Invalid skill.");
+		}
 		// The user is back: what ends in the background may start replies again.
 		if (this.engine.sessions()[id]?.jobsQuiet)
 			await this.engine.updateSession(id, (record) => {
@@ -401,7 +459,17 @@ export class SessionRegistry {
 				requestId: clientMessageId,
 				...(steer ? { whenBusy: "steer" as const, onAbort: "keep" as const } : {}),
 				// Who wrote it travels with the entry itself, so it holds through forks, rewinds and restarts.
-				...(author ? { entry: { kind: USER_ENTRY, data: { author } } } : {}),
+				...(author || original !== text
+					? {
+							entry: {
+								kind: USER_ENTRY,
+								data: {
+									...(author ? { author } : {}),
+									...(original !== text ? { skillCommand: original } : {}),
+								},
+							},
+						}
+					: {}),
 			},
 			context,
 		);
@@ -415,6 +483,7 @@ export class SessionRegistry {
 	async continue(id: string, clientMessageId: string) {
 		const session = await this.open(id);
 		if (session.running) throw new RequestError("conflict", "The session is still working.");
+		await this.engine.resources.prepare(id);
 		await session.conversation.submit({ type: "continue", requestId: clientMessageId }, context);
 		return "started" as const;
 	}
@@ -458,7 +527,7 @@ export class SessionRegistry {
 		const item = session.state.items.find((candidate) => candidate.id === itemId);
 		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
 		const before = entryBefore(session.view, item.entryId);
-		const fork = await this.engine.forkSession(id, before.previous, session.view);
+		const fork = await this.withFolder(id, () => this.engine.forkSession(id, before.previous, session.view));
 		await this.adopt(fork.id, session);
 		return { sessionPath: sessionPathOf(fork.id), text: item.text };
 	}
@@ -466,7 +535,7 @@ export class SessionRegistry {
 	/** A new session holding a copy of this one's transcript. */
 	async clone(id: string) {
 		const session = await this.open(id);
-		const fork = await this.engine.forkSession(id, lastEntryId(session.view), session.view);
+		const fork = await this.withFolder(id, () => this.engine.forkSession(id, lastEntryId(session.view), session.view));
 		await this.adopt(fork.id, session);
 		return { sessionPath: sessionPathOf(fork.id) };
 	}
@@ -794,9 +863,9 @@ export class SessionRegistry {
 
 	/** Start a session in the same directory that implements an approved plan, and tell clients to open it. */
 	private async implementFresh(from: string, plan: { plan: string; planPath: string; title?: string }) {
-		const source = this.engine.sessions()[from];
-		if (!source) return;
-		const session = await this.create(source.cwd, source.createdBy);
+		const session = await this.withFolder(from, (source) =>
+			this.create(source.cwd, source.createdBy, source.folderless),
+		);
 		// Keep the source permission level. A new conversation does not inherit session-only grants.
 		await this.setPermissionMode(session.id, this.engine.permissionMode(from));
 		if (plan.title) {
@@ -808,7 +877,29 @@ export class SessionRegistry {
 		this.sessionRequested(from, sessionPathOf(session.id));
 	}
 
-	async remove(id: string) {
+	folderlessInfo(id: string) {
+		const sessions = this.engine.sessions();
+		const record = sessions[id];
+		if (!record?.folderless || record.parent || record.deleted) throw new SessionNotFound(id);
+		return folderInfo(record, sharedWith(sessions, id, record.cwd));
+	}
+
+	remove(id: string, deleteFiles = false) {
+		return this.withFolder(id, async (record) => {
+			await this.drop(id);
+			if (record.folderless && !record.parent && !sharedWith(this.engine.sessions(), id, record.cwd)) {
+				try {
+					await removeChatFolder(record, deleteFiles);
+				} catch (error) {
+					log("Could not clean up session folder", record.cwd, error);
+					return { folderCleanupFailed: true as const };
+				}
+			}
+			return {};
+		});
+	}
+
+	private async drop(id: string) {
 		const session = await this.loaded.get(id)?.catch(() => undefined);
 		if (session?.running) await session.conversation.abort(context);
 		await session?.close();

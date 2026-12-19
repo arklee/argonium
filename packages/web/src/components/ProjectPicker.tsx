@@ -14,8 +14,9 @@ import { draftKey, loadDraft, saveDraft } from "@/lib/drafts";
 import { FOLDERLESS, targetOf } from "@/lib/folderless";
 import { displayPath, projectTitle } from "@/lib/format";
 import { expandPastes } from "@/lib/pastes";
-import { groupByProject, visibleProjects } from "@/lib/session-order";
+import { groupByProject, projectSections, visibleProjects } from "@/lib/session-order";
 import { useApp } from "@/stores/app";
+import { useProjectLayout } from "@/stores/project-layout";
 
 /**
  * Project switch for a session that has no messages yet: moves to (or opens) a blank session in the chosen
@@ -24,6 +25,8 @@ import { useApp } from "@/stores/app";
 export function ProjectPicker({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
 	const environment = useApp((s) => s.environment);
+	const gateway = useApp((s) => s.gatewayUrl);
+	const { labels, order } = useProjectLayout(gateway, environment?.id);
 	const sessions = useApp((s) => s.sessions);
 	const projects = useApp((s) => s.projects);
 	const newSession = useApp((s) => s.newSession);
@@ -33,8 +36,11 @@ export function ProjectPicker({ session }: { session: SessionState }) {
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("sessions.folderless"),
 	);
 	const groups = useMemo(
-		() => visibleProjects(groupByProject(sessions, projects, "")).filter((g) => g.cwd !== FOLDERLESS),
-		[sessions, projects],
+		() =>
+			projectSections(visibleProjects(groupByProject(sessions, projects, "")), labels, order)
+				.map(({ group }) => group)
+				.filter((g) => g.cwd !== FOLDERLESS),
+		[sessions, projects, labels, order],
 	);
 	const target = targetOf(session);
 	const folderless = target === FOLDERLESS;

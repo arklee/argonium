@@ -5,6 +5,23 @@ interface RowProjection {
 	rows: Row[];
 }
 
+/** Only animate appends, not virtual remounts, branch replacements or confirmation of an optimistic send. */
+export function isAppendedRow(rows: readonly Row[], index: number, previous?: readonly Row[]): boolean {
+	const row = rows[index];
+	if (!row || row.kind === "status" || row.kind === "footer") return false;
+	// A first send mounts the list itself. Its first virtual rows may render after the list commits.
+	if (row.kind === "user" && row.item.id === "sending") return true;
+	if (!previous?.length) return false;
+	const start = previous.length - Number(previous.at(-1)?.kind === "status");
+	if (index < start) return false;
+	const tail = previous[start - 1];
+	const current = rows[start - 1];
+	// A confirmation can arrive in the same batch as the first reply.
+	return (
+		tail?.key === current?.key || (tail?.kind === "user" && tail.item.id === "sending" && current?.kind === "user")
+	);
+}
+
 /** One row per visible block. A tool disclosure never removes surrounding replies. */
 function rowsOf(segment: Segment, last: boolean): Row[] {
 	if (segment.type === "item") {

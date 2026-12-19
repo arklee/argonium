@@ -5,6 +5,7 @@ import { setLanguagePreference } from "@/i18n";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
+import * as disclosure from "./Collapse";
 import { JobDock, openLog } from "./JobsPanel";
 import { SubagentDock } from "./subagents/SubagentDock";
 import { taskDeadlines } from "./TaskDock";
@@ -31,21 +32,42 @@ const job: SessionJob = {
 };
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	useApp.setState(useApp.getInitialState(), true);
 	useSidePanel.setState(useSidePanel.getInitialState(), true);
 	await setLanguagePreference("system");
 });
 
-it("keeps each live command actionable, including alongside a broader permission warning", async () => {
+it("summarizes only running commands without mounting their controls or replaying finished commands", async () => {
 	await setLanguagePreference("zh-CN");
-	const other = { ...job, id: "a9af9b", command: "bun lint", permissionMode: "full-access" as const };
+	const foreground = { ...job, id: "a9af9b", background: false };
+	const done = { ...job, id: "fe9d2e", status: "exited" as const };
+	const html = renderToStaticMarkup(<JobDock session={{ ...session, jobs: [job, done, foreground] }} />);
+	expect(html).toContain('aria-expanded="false"');
+	expect(html).toContain("2 条命令 · 前台运行 1 · 后台运行 1");
+	expect(html).not.toContain("bun test");
+	expect(html).not.toContain("停止命令");
+	expect(renderToStaticMarkup(<JobDock session={{ ...session, jobs: [done] }} />)).toBe("");
+});
+
+it("keeps the permission warning visible while folded and every running command actionable when opened", async () => {
+	await setLanguagePreference("zh-CN");
+	const other = {
+		...job,
+		id: "a9af9b",
+		command: "bun lint",
+		background: false,
+		permissionMode: "full-access" as const,
+	};
 	const old = { ...job, id: "fe9d2e", command: "old command", status: "exited" as const };
-	const html = renderToStaticMarkup(
-		<JobDock session={{ ...session, permissionMode: "workspace-write", jobs: [job, old, other] }} />,
-	);
-	expect(html).toContain("较高权限");
+	const dock = <JobDock session={{ ...session, permissionMode: "workspace-write", jobs: [job, old, other] }} />;
+	expect(renderToStaticMarkup(dock)).toContain("较高权限");
+	const { Collapse } = disclosure;
+	vi.spyOn(disclosure, "Collapse").mockImplementationOnce((props) => <Collapse {...props} open />);
+	const html = renderToStaticMarkup(dock);
 	expect(html).toContain("bun test");
 	expect(html).toContain("bun lint");
+	expect(html).toContain("转入后台");
 	expect(html).not.toContain("old command");
 	expect(html.match(/aria-label="停止命令"/g)).toHaveLength(2);
 	openLog(session.sessionId, other);
@@ -65,12 +87,15 @@ it("shows individual subagent activity and keeps held results deliverable", asyn
 				{ ...agent, activity: "reading files", stop: vi.fn() },
 				{ ...agent, id: "b", handle: "bravo", description: "test", waitingApproval: true, stop: vi.fn() },
 				{ ...agent, id: "c", delivery: "held", status: "completed" },
+				{ ...agent, id: "d", handle: "delta", description: "build", stop: vi.fn() },
 			]}
 		/>,
 	);
-	expect(html).toContain("reading files");
+	expect(html).toContain(">reading files</span>");
+	expect(html).toContain(">等待审批</span>");
+	expect(html).toContain('class="sr-only">运行中</span>');
 	expect(html).toContain("bravo");
-	expect(html.match(/aria-label="停止子代理"/g)).toHaveLength(2);
+	expect(html.match(/aria-label="停止子代理"/g)).toHaveLength(3);
 	expect(html).toContain("现在交给 agent");
 });
 

@@ -62,6 +62,9 @@ export const SkillPicker = memo(function SkillPicker({
 	const canReload = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("sessions.reloadResources"),
 	);
+	const canManage = useApp(
+		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("resources.manage"),
+	);
 	const reload = useApp((s) => s.reloadSessionResources);
 	const [reloading, setReloading] = useState(false);
 	const enabled = skills.filter((s) => s.enabled).length;
@@ -139,18 +142,20 @@ export const SkillPicker = memo(function SkillPicker({
 						</span>
 					</Button>
 				)}
-				<Button
-					variant="ghost"
-					size="sm"
-					className="justify-start"
-					onClick={() => {
-						setOpen(false);
-						openSettings("resources");
-					}}
-				>
-					<Settings2 />
-					{t("skillPicker.manage")}
-				</Button>
+				{canManage && (
+					<Button
+						variant="ghost"
+						size="sm"
+						className="justify-start"
+						onClick={() => {
+							setOpen(false);
+							openSettings("resources");
+						}}
+					>
+						<Settings2 />
+						{t("skillPicker.manage")}
+					</Button>
+				)}
 			</PopoverContent>
 		</Popover>
 	);

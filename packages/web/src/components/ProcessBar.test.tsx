@@ -16,16 +16,16 @@ describe("ProcessBar", () => {
 		expect(renderToStaticMarkup(<ProcessBar sessionId="s" processes={[]} />)).toBe("");
 	});
 
-	it("shows one process with a stop button, and collapses several to the newest", () => {
+	it("shows only the count by default for both single and multiple background commands", () => {
 		const one = renderToStaticMarkup(<ProcessBar sessionId="s" processes={[process(1, "npm run dev")]} />);
-		expect(one).toContain("npm run dev");
-		expect(one).toContain("Stop command");
-		expect(one).not.toContain("background command");
+		expect(one).toContain("1 background command");
+		expect(one).toContain('aria-expanded="false"');
+		expect(one).not.toContain("npm run dev");
 		const many = renderToStaticMarkup(
 			<ProcessBar sessionId="s" processes={[process(1, "npm run dev"), process(2, "npm test -- --watch")]} />,
 		);
 		expect(many).toContain("2 background commands");
-		expect(many).toContain("npm test -- --watch");
+		expect(many).not.toContain("npm test -- --watch");
 		expect(many).not.toContain("npm run dev");
 	});
 });

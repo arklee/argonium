@@ -2,7 +2,7 @@ import type { AgentClient, MethodResult, SessionEvent } from "@argonium/shared";
 import { toBase64 } from "./base64";
 import { LIVE_BUFFER } from "./live-buffer";
 import { preferGateway, rememberRoute, tryDirect, type VoiceRoute } from "./live-route";
-import { prepareMicrophone } from "./microphone";
+import { captureMeter, prepareMicrophone } from "./microphone";
 export type VoiceSource = MethodResult<"audio.liveSources">[number];
 type Task = (id: string, text: string) => void;
 type Reply = (id: string, text: string) => void;
@@ -12,6 +12,7 @@ export type VoiceOptions = {
 	local?: boolean;
 	connected?: (route: "direct" | "gateway") => void;
 	capturing?: (track: MediaStreamTrack, mute: (value: boolean) => void) => void;
+	onLevel?: (peak: number) => void;
 	caption?: (speaker: "user" | "assistant", text: string, append: boolean) => void;
 	confirm?: (text: string, steering: boolean, decide: (yes: boolean) => void) => void;
 	submitted?: (text: string, steering: boolean) => void;
@@ -232,8 +233,16 @@ export async function startLive(
 	}
 	const sender = uplink?.stream.getAudioTracks()[0];
 	let epoch = 0;
+	const meter = captureMeter(mic, context.sampleRate, options.onLevel);
+	let sendPacket: ((pcm: Int16Array) => void) | undefined;
 	node.onprocessorerror = offline;
-	node.port.onmessage = offline;
+	node.port.onmessage = ({ data }) => {
+		if (signal.aborted) return;
+		if (data === "overflow") return offline();
+		if (data.epoch !== epoch || !mic.enabled) return;
+		if (data.peak !== undefined) meter(data.peak, data.samples);
+		else sendPacket?.(data.pcm);
+	};
 	clean(() => {
 		sender?.stop();
 		input.disconnect();
@@ -305,14 +314,11 @@ export async function startLive(
 			}),
 		);
 		let pending = 0;
-		node.port.onmessage = ({ data }) => {
-			if (signal.aborted) return;
-			if (data === "overflow") return offline();
-			if (data.epoch !== epoch || !mic.enabled) return;
+		sendPacket = (packet) => {
 			if (++pending > 60) return die(new Error("Audio connection stalled"));
 			let audio: string;
 			try {
-				audio = toBase64(codec ? codec.encoder.encode(data.pcm) : new Uint8Array(data.pcm.buffer));
+				audio = toBase64(codec ? codec.encoder.encode(packet) : new Uint8Array(packet.buffer));
 			} catch (e) {
 				return die(e);
 			}

@@ -2,6 +2,7 @@ import { Loader2, RotateCw } from "lucide-react";
 import { useEffect, useReducer } from "react";
 import { useTranslation } from "react-i18next";
 import { Mark } from "@/components/conversation/Mark";
+import { ShimmerText } from "@/components/ShimmerText";
 import { humanizeError } from "@/lib/errors";
 import { formatElapsed } from "@/lib/format";
 import { useSteady } from "@/lib/steady";
@@ -47,8 +48,7 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 	}
 	const elapsed = startedAt !== undefined ? Math.max(0, now - startedAt) : undefined;
 	const timed = elapsed !== undefined && elapsed >= 1000;
-	// What the turn is doing is said by its group's title; here only the time, unless something outside any
-	// group needs words (compacting, an extension's message, or the first second before there is a time).
+	// Keep the timer separate from the animated label, including when an extension supplies the text.
 	const text = status.type === "compacting" ? t("chat.compacting") : (message ?? t("chat.working"));
 	return (
 		<div
@@ -59,9 +59,9 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 			{status.type === "compacting" ? (
 				<Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" />
 			) : (
-				<Mark className="size-3.5 shrink-0 text-primary motion-safe:animate-pulse" />
+				<Mark className="size-3.5 shrink-0 text-primary" />
 			)}
-			{text && <span className="argon-shimmer min-w-0 truncate">{text}</span>}
+			{text && <ShimmerText>{text}</ShimmerText>}
 			{timed && (
 				<span className="shrink-0 font-mono fs-code tabular-nums text-muted-foreground/70">
 					{formatElapsed(elapsed)}

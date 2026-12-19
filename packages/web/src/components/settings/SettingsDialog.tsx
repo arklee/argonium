@@ -913,21 +913,6 @@ function GeneralDefaults() {
 			{global && <SearchToolsSection />}
 			{global && has("browser.modes") && <BrowserSettingsGroup />}
 			{global && has("network.proxy") && <ProxySettingsGroup />}
-			{global && has("projects.trust") && (
-				<Group title={t("settings.general.projects")}>
-					<Row label={t("settings.general.trustNew")} description={t("settings.general.trustNewDescription")}>
-						<Choice
-							value={pi.defaultProjectTrust}
-							options={[
-								{ value: "ask", label: t("settings.general.ask") },
-								{ value: "always", label: t("settings.general.always") },
-								{ value: "never", label: t("settings.general.never") },
-							]}
-							onChange={(defaultProjectTrust) => void updatePi({ defaultProjectTrust })}
-						/>
-					</Row>
-				</Group>
-			)}
 		</>
 	);
 }

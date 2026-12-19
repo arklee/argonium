@@ -1,0 +1,15 @@
+{
+	"expo": {
+		"name": "Argonium",
+		"slug": "argonium-mobile",
+		"version": "0.1.0",
+		"orientation": "portrait",
+		"ios": {
+			"bundleIdentifier": "app.argonium.mobile",
+			"icon": "../web/public/apple-touch-icon.png",
+			"userInterfaceStyle": "automatic"
+		},
+		"android": { "package": "app.argonium.mobile" },
+		"web": { "bundler": "metro" }
+	}
+}

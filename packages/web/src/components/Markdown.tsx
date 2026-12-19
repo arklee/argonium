@@ -48,6 +48,9 @@ function useMarkdownPlugins(hasMath: boolean) {
 // Code blocks are flat cards without line numbers; copying is enough (see .argon-markdown in index.css).
 const controls = { code: { copy: true, download: false } } as const;
 
+// useSmoothText already paces bursts. Don't queue an extra delay per word (or per Chinese character).
+const revealWords = { animation: "fadeIn", duration: 160, easing: "ease-out", stagger: 0 } as const;
+
 // File links are wrapped before Streamdown's sanitize/harden steps would drop them (see file-links.ts).
 const rehypePlugins = [rehypeFileLinks, ...Object.values(defaultRehypePlugins)];
 
@@ -122,6 +125,8 @@ function isLoopbackUrl(href: string): boolean {
 interface MarkdownProps {
 	text: string;
 	streaming?: boolean;
+	/** Only fresh replies, never an in-progress message reopened from history. */
+	reveal?: boolean;
 	/** Base for relative file links; the active session's cwd when absent. */
 	cwd?: string;
 	/** Third-party conversation text carries no workspace authority, even for file:// links. */
@@ -137,7 +142,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
 	);
 });
 
-function MarkdownContent({ text, streaming, cwd, allowFiles = true }: MarkdownProps) {
+function MarkdownContent({ text, streaming, reveal, cwd, allowFiles = true }: MarkdownProps) {
 	const { t } = useTranslation();
 	const smooth = useSmoothText(text, Boolean(streaming));
 	const animating = Boolean(streaming) || smooth.pending;
@@ -169,6 +174,8 @@ function MarkdownContent({ text, streaming, cwd, allowFiles = true }: MarkdownPr
 			plugins={plugins}
 			// Keep the incomplete-markdown handling on while the paced text is still catching up.
 			isAnimating={animating}
+			// Bound the extra span count for long streams. Pacing continues without the word effect.
+			animated={reveal && text.length <= 2048 && revealWords}
 			parseMarkdownIntoBlocksFn={animating ? split : parseMarkdownIntoBlocks}
 			className="argon-markdown"
 			shikiTheme={shikiTheme}

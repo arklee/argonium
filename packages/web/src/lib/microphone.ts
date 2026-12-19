@@ -88,6 +88,31 @@ function checkMicrophoneSupport() {
 		captureFailure(new DOMException("Microphone capture unavailable", "NotSupportedError"));
 }
 
+// A granted track can still be warming up and outputting zeros. Drive the
+// recording indicator from the capture path, never gate the audio itself.
+export function captureMeter(track: MediaStreamTrack, rate: number, onLevel?: (peak: number) => void) {
+	let silentSamples = 0;
+	let started = false;
+	return (peak: number, samples: number) => {
+		if (!started) {
+			if (track.muted || !track.enabled) {
+				silentSamples = 0;
+				return;
+			}
+			// Noise suppression can also produce absolute silence in a quiet room.
+			silentSamples += samples;
+			if (peak === 0 && silentSamples < rate) return;
+			started = true;
+		}
+		onLevel?.(peak);
+	};
+}
+
+/** Bar height in CSS pixels for a normalized microphone peak. */
+export function meterBarHeight(peak: number) {
+	return Math.min(20, 3 + peak * 64);
+}
+
 export function microphoneHint(error: unknown) {
 	if (!(error instanceof DOMException) || !captureErrors.has(error)) return;
 	switch (error.name) {

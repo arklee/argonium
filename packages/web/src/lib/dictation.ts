@@ -5,7 +5,7 @@
 
 import type { AgentClient } from "@argonium/shared";
 import { toBase64 } from "./base64";
-import { microphoneHint, prepareMicrophone } from "./microphone";
+import { captureMeter, microphoneHint, prepareMicrophone } from "./microphone";
 
 export function dictationHint(error: unknown) {
 	// Older Gateways returned the generic service error on this path.
@@ -49,6 +49,21 @@ export interface Dictation {
 	cancel(): void;
 }
 
+// Neither a permission prompt nor Web Audio setup necessarily settles when
+// the user cancels. Stop waiting; prepareMicrophone still owns late tracks.
+async function waitForStartup<T>(signal: AbortSignal, ...pending: Promise<T>[]): Promise<T> {
+	let abort!: () => void;
+	const interrupted = new Promise<never>((_, reject) => {
+		abort = () => reject(signal.reason);
+	});
+	signal.addEventListener("abort", abort);
+	try {
+		return await Promise.race([...pending, interrupted]);
+	} finally {
+		signal.removeEventListener("abort", abort);
+	}
+}
+
 /**
  * Start recording. `onLevel` gets the input peak (0–1) about every chunk, for a level meter. Rejects when the
  * microphone is unavailable or denied, or the backend cannot start a stream.
@@ -65,7 +80,7 @@ export async function startDictation(
 ): Promise<Dictation> {
 	const microphone = prepareMicrophone(options.signal, options.onHide);
 	const { signal, consent } = microphone;
-	if (consent) await consent;
+	if (consent) await waitForStartup(signal, consent);
 	signal.throwIfAborted();
 	// Ask the backend for a stream while the microphone opens: connecting to the provider takes about a second, and
 	// people start talking as soon as they click. Audio recorded meanwhile is buffered and sent once the stream exists.
@@ -88,9 +103,25 @@ export async function startDictation(
 	let inFlight: Promise<void> | undefined;
 	let returned = false;
 
+	// Local diagnostics only: distinguish a slow permission/device request from
+	// Web Audio setup and a live track that hasn't delivered usable input yet.
+	let track: MediaStreamTrack | undefined;
+	let workletReady = false;
+	let inputReady = false;
+	const slowStart = setTimeout(() => {
+		console.warn("[dictation] Still waiting for microphone input after 3s", {
+			microphone: track?.readyState ?? "pending",
+			muted: track?.muted,
+			audioContext: context?.state,
+			workletReady,
+			connected: !!node,
+		});
+	}, 3000);
+
 	const stop = () => {
 		if (closed) return;
 		closed = true;
+		clearTimeout(slowStart);
 		if (node) node.port.onmessage = null;
 		source?.disconnect();
 		node?.disconnect();
@@ -184,31 +215,53 @@ export async function startDictation(
 		},
 	);
 
+	let meter: ReturnType<typeof captureMeter>;
 	try {
-		const mic = microphone.open({
-			channelCount: 1,
-			echoCancellation: true,
-			noiseSuppression: true,
-			autoGainControl: true,
-		});
-		const media = await Promise.race([mic, opening.then(() => mic)]);
-		signal.throwIfAborted();
-		if (hasFailed) throw failed;
-		// The browser resamples the microphone to the context's rate.
+		// Prepare the audio graph while the device opens, not after it starts delivering samples.
 		context = new AudioContext({ sampleRate: SAMPLE_RATE });
 		const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-		try {
-			await context.audioWorklet.addModule(url);
-		} finally {
-			URL.revokeObjectURL(url);
-		}
+		// macOS WebKit can interrupt other apps' playback when enabling voice processing
+		// (WebKit bugs 215965 and 294623). Dictation has no remote audio to cancel.
+		const macWebKit =
+			navigator.platform?.startsWith("Mac") && navigator.maxTouchPoints <= 1 && navigator.vendor?.startsWith("Apple");
+		const capture = Promise.all([
+			microphone
+				.open({
+					channelCount: 1,
+					echoCancellation: !macWebKit,
+					noiseSuppression: true,
+					autoGainControl: true,
+				})
+				.then((media) => {
+					track = media.getAudioTracks()[0];
+					return media;
+				}),
+			context.audioWorklet.addModule(url).finally(() => {
+				workletReady = true;
+				URL.revokeObjectURL(url);
+			}),
+			context.state === "suspended" ? context.resume() : undefined,
+		]);
+		const [media] = await waitForStartup(
+			signal,
+			capture,
+			opening.then(() => capture),
+		);
 		signal.throwIfAborted();
-		if (context.state === "suspended") await context.resume();
-		signal.throwIfAborted();
+		if (hasFailed) throw failed;
+		meter = captureMeter(track!, SAMPLE_RATE, (peak) => {
+			if (!inputReady) {
+				inputReady = true;
+				clearTimeout(slowStart);
+			}
+			options.onLevel?.(peak);
+		});
 		source = context.createMediaStreamSource(media);
 		node = new AudioWorkletNode(context, "argon-pcm-capture");
+		// Keep the graph pulled even on WebViews that skip disconnected nodes.
+		// The capture processor leaves the output silent.
+		node.connect(context.destination);
 		source.connect(node);
-		if (hasFailed) throw failed;
 	} catch (error) {
 		cancel();
 		throw error;
@@ -223,7 +276,7 @@ export async function startDictation(
 		// Meter cadence must not depend on the upload backlog (or network latency).
 		levelBytes += bytes.length;
 		if (levelBytes >= chunkBytes) {
-			options.onLevel?.(peak);
+			meter(peak, levelBytes / 2);
 			peak = 0;
 			levelBytes = 0;
 		}

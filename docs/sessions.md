@@ -21,6 +21,14 @@
 | 请求 `id` / `clientMessageId` / `seq`         | 分别用来配对一次 RPC 的响应、去重一次会话输入、排列同一会话的事件。RPC 成功和模型完成是两个时刻。                                                                                                                                                                                                |
 | `item.id` / `entryId` / `toolCallId`          | 界面条目、已写入的对话条目、工具调用。流式助手条目可先有界面 ID，写入后才有 `entryId`。工具状态通过调用 ID 关联。                                                                                                                                                                                |
 
+## 无文件夹会话
+
+在侧栏「无文件夹」旁点 `+`，或在发第一条消息前用输入框下方的选择器切换。桌面和远程 Web 都由网关创建目录，不会使用当前项目或默认工作目录。它不是隐私模式，也不改变工具的沙箱和审批规则。
+
+- `sessions.create { folderless: true }` 需要网关声明 `sessions.folderless`。每个新对话独立使用 `${ARGONIUM_HOME}-chats/chat-…`（通常在 `~/.argonium-chats`），与网关凭据分开。设置 → 常规可改成网关上的其他绝对路径，只影响新会话。
+- 切换、归档、重启不清理文件，也没有定时过期。复制、分叉和新会话实施计划沿用原目录。它们归到同一组，不出现在项目列表中，也不能按项目共享。
+- 删除前 `sessions.folderlessInfo` 提示路径、文件量或共享状态。最后一个引用删除时只自动清理空目录。有文件则默认保留，勾选一并删除才传 `deleteFolder: true`。网关会复核目录身份，不清理替换过的目录或普通项目。
+
 ## 从提问到显示
 
 假设 A、B 都已连接。以下为普通文本提问路径。以 `@类型` 开头的输入可能走[子代理分支](gateway.md#子代理的分支和工作树)。
@@ -90,12 +98,14 @@
 
 按 [Methods 和 Capability](../packages/shared/src/protocol.ts) → [网关处理表](../packages/gateway/src/methods.ts)及[工作区处理表](../packages/gateway/src/workspace/index.ts) → [授权](../packages/gateway/src/access.ts) → Web 调用点追踪。服务先查处理函数，缺失返回 `not_found`，有处理函数再检查权限，拒绝返回 `forbidden`。此外还需核对入参是否真的被使用。
 
-| 从代码看到的线索                                                                                 | 当前网关行为                                                                                                                            |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions.tree`                                                                                  | 有 `getTree`、导航与标签。没有 `getTreeSummary` 和 `getTreeNodeDetail`，Web [退回读取整棵树](../packages/web/src/stores/tree-view.ts)。 |
-| `fs.search`、`git`、`terminal`                                                                   | 有相应处理函数，分别按 rg、Git、原生 PTY 探测结果声明。`fs.findFiles` 在缺少 rg 时仍有目录遍历路径。                                    |
-| `sessions.commands`、`sessions.completeCommand`、`extensions.globalUi`                           | 返回空集合。内置斜杠命令由 Web 处理。                                                                                                   |
-| `sessions.unload`、`sessions.clearDiagnostics`、`sessions.reportEditorText`、`projects.setTrust` | 返回成功空对象，未执行名字所示的状态修改。`tools.install` 也只返回探测结果。                                                            |
-| `accounts.*`、`providers.save`、`models.refreshCatalog`、`mcp.config.*`、`audio.*`               | 协议仍声明，当前没有相应处理函数。模型目录另有网关启动时的后台刷新。                                                                    |
+| 从代码看到的线索                                                            | 当前网关行为                                                                                                                            |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.tree`                                                             | 有 `getTree`、导航与标签。没有 `getTreeSummary` 和 `getTreeNodeDetail`，Web [退回读取整棵树](../packages/web/src/stores/tree-view.ts)。 |
+| `fs.search`、`git`、`terminal`                                              | 有相应处理函数，分别按 rg、Git、原生 PTY 探测结果声明。`fs.findFiles` 在缺少 rg 时仍有目录遍历路径。                                    |
+| `sessions.commands`、`sessions.setSkillEnabled`、`sessions.reloadResources` | 返回启用的技能命令、切换技能和重新加载。内置斜杠命令由 Web 处理。                                                                       |
+| `projects.setTrust`、`mcp.config.*`、`sessions.mcpAction`                   | [项目授权、MCP 配置和会话覆盖](gateway.md#skills-与-mcp)。不支持登录操作。                                                              |
+| `sessions.completeCommand`、`extensions.globalUi`                           | 返回空集合。                                                                                                                            |
+| `sessions.unload`、`sessions.clearDiagnostics`、`sessions.reportEditorText` | 返回成功空对象，未执行名字所示的状态修改。`tools.install` 也只返回探测结果。                                                            |
+| `accounts.*`、`providers.save`、`models.refreshCatalog`                     | 协议仍声明，当前没有相应处理函数。模型目录另有网关启动时的后台刷新。                                                                    |
 
 总量与统计口径见[核验记录](sources.md#核验记录)。共享包的测试可以证明客户端兼容某事件，不能单凭它判断本服务正在发送该事件。

@@ -49,6 +49,7 @@ export function InteractionCard({
 	});
 	const badgeBg = agentColor(subagentRecord?.agentColor);
 	const sessionCwd = useApp((s) => s.sessionStates[sessionId]?.cwd);
+	const projectCwd = useApp((s) => s.sessionStates[sessionId]?.folderless) ? undefined : sessionCwd;
 
 	const fallback = useApp((s) => s.environment?.sandbox?.supported === false);
 	const onHost =
@@ -161,7 +162,7 @@ export function InteractionCard({
 						)}
 					</div>
 				</>,
-				<ApprovalActions key={interaction.id} cwd={sessionCwd} interaction={interaction} onRespond={onRespond} />,
+				<ApprovalActions key={interaction.id} cwd={projectCwd} interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "network_access": {
@@ -172,7 +173,7 @@ export function InteractionCard({
 			return frame(
 				t("approval.networkQuestion", { host }),
 				<p className="text-sm text-muted-foreground">{t("approval.networkDescription")}</p>,
-				<ApprovalActions key={interaction.id} cwd={sessionCwd} interaction={interaction} onRespond={onRespond} />,
+				<ApprovalActions key={interaction.id} cwd={projectCwd} interaction={interaction} onRespond={onRespond} />,
 			);
 		}
 		case "confirm":

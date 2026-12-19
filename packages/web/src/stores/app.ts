@@ -45,7 +45,6 @@ import { create } from "zustand";
 import { type ConnectionConfig, clearConnectionConfig } from "@/lib/connection";
 import { notificationService } from "@/lib/notifications/service";
 import { sessionListRefresh } from "@/lib/session-list-refresh";
-import { groupByProject, visibleProjects } from "@/lib/session-order";
 import { SessionRetention } from "@/lib/session-retention";
 import { canMention, routeMention } from "@/lib/subagent-mentions";
 import { canSaveMax } from "@/lib/thinking-options";
@@ -58,6 +57,7 @@ import {
 } from "@/lib/unseen-sessions";
 import { useGlobalExtensionUi } from "@/slots/global-ui";
 import { useDesktop } from "@/stores/desktop";
+import { orderedProjects } from "@/stores/project-layout";
 import { useSettings } from "@/stores/settings";
 
 interface AppState {
@@ -99,7 +99,7 @@ interface AppState {
 	refreshProjects(): Promise<void>;
 	updateProject(prefs: ProjectPrefs): Promise<void>;
 	duplicateSession(summary: SessionSummary): Promise<void>;
-	deleteSession(summary: SessionSummary): Promise<void>;
+	deleteSession(summary: SessionSummary, deleteFolder?: boolean): Promise<void>;
 	/** Take a project off the sidebar; its sessions stay, and adding the folder again brings it back. */
 	removeProject(cwd: string): Promise<void>;
 	/** Delete every saved session of a project (archived and pinned ones too), then take it off the sidebar. */
@@ -290,11 +290,15 @@ function clearSending(sending: AppState["sendingPrompt"]): void {
 }
 
 /** Delete one saved session and forget local state about it; throws when the backend refuses. */
-async function deleteSessionFile(summary: SessionSummary) {
+async function deleteSessionFile(summary: SessionSummary, deleteFolder = false) {
 	const env = useApp.getState().environment;
 	const current = mirror;
-	await getClient().request("sessions.delete", { sessionPath: summary.sessionPath });
+	const result = await getClient().request("sessions.delete", {
+		sessionPath: summary.sessionPath,
+		...(summary.folderless && deleteFolder ? { deleteFolder: true } : {}),
+	});
 	if (current !== mirror) return;
+	if (result.folderCleanupFailed) toast.warning(t("sessionMenu.cleanupFailed", { dir: summary.cwd }));
 	clearTranscriptCache(summary.sessionId);
 	void current?.detach(summary.sessionId, summary.sessionPath);
 	useApp.setState((s) => ({ unseenSessions: clearUnseenSession(s.unseenSessions, summary.sessionId) }));
@@ -309,7 +313,7 @@ export const useApp = create<AppState>((set, get) => ({
 	setAddProjectOpen: (addProjectOpen) => set({ addProjectOpen }),
 	async promptAddProject() {
 		const s = get();
-		const defaultPath = s.sessions[0]?.cwd ?? s.projects[0]?.cwd;
+		const defaultPath = s.sessions.find((session) => !session.folderless)?.cwd ?? s.projects[0]?.cwd;
 		const picked = await useDesktop.getState().pickLocalDirectory(defaultPath);
 		if (picked === undefined) {
 			set({ addProjectOpen: true });
@@ -647,6 +651,8 @@ export const useApp = create<AppState>((set, get) => ({
 			const epoch = navigationEpoch;
 			const sessionPath = localStorage.getItem(LAST_SESSION_KEY(envId));
 			if (!sessionPath) return;
+			// Don't let Welcome auto-create a folderless draft while the previous session is still opening.
+			set({ openingSession: true });
 			try {
 				const state = await m.open(sessionPath);
 				if (epoch === navigationEpoch && m === mirror && !get().activeSessionId)
@@ -659,6 +665,8 @@ export const useApp = create<AppState>((set, get) => ({
 					localStorage.getItem(LAST_SESSION_KEY(envId)) === sessionPath
 				)
 					localStorage.removeItem(LAST_SESSION_KEY(envId));
+			} finally {
+				if (epoch === navigationEpoch && m === mirror) set({ openingSession: false });
 			}
 		};
 	},
@@ -998,9 +1006,9 @@ export const useApp = create<AppState>((set, get) => ({
 			toast.error(errorMessage(e));
 		}
 	},
-	async deleteSession(summary) {
+	async deleteSession(summary, deleteFolder) {
 		try {
-			await deleteSessionFile(summary);
+			await deleteSessionFile(summary, deleteFolder);
 		} catch (e) {
 			toast.error(errorMessage(e));
 		}
@@ -1329,7 +1337,7 @@ function currentProject(): string | undefined {
 	const s = useApp.getState();
 	const active = s.activeSessionId ? s.sessionStates[s.activeSessionId] : undefined;
 	if (active?.cwd) return usableTarget(targetOf(active));
-	return usableTarget(visibleProjects(groupByProject(s.sessions, s.projects, ""))[0]?.cwd);
+	return usableTarget(orderedProjects(s, "")[0]?.group.cwd);
 }
 
 /** FOLDERLESS only works with backends that offer folderless sessions (e.g. not an older remote one). */

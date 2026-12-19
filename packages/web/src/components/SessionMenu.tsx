@@ -103,6 +103,7 @@ interface SessionAction {
 export function useSessionActions(session: SessionSummary, onRename: () => void, header = false) {
 	const { t } = useTranslation();
 	const [deleting, setDeleting] = useState(false);
+	const [deleteFiles, setDeleteFiles] = useState(false);
 	const pending = useRef<"rename" | "delete" | undefined>(undefined);
 	const app = useApp.getState;
 	const saved = Boolean(session.sessionPath);
@@ -148,8 +149,14 @@ export function useSessionActions(session: SessionSummary, onRename: () => void,
 		pending.current = undefined;
 	};
 	const folderlessDelete = useFolderlessDeleteInfo(deleting && session.folderless ? session.sessionPath : undefined);
+	const canDeleteFiles =
+		folderlessDelete.status === "ready" && !folderlessDelete.info.sharedWith && !folderlessDelete.info.empty;
+	const closeDelete = () => {
+		setDeleting(false);
+		setDeleteFiles(false);
+	};
 	const deleteDialog = (
-		<Dialog open={deleting} onOpenChange={setDeleting}>
+		<Dialog open={deleting} onOpenChange={closeDelete}>
 			<DialogContent>
 				<DialogHeader>
 					<DialogTitle>{t("sessionMenu.confirmDelete")}</DialogTitle>
@@ -157,16 +164,22 @@ export function useSessionActions(session: SessionSummary, onRename: () => void,
 				</DialogHeader>
 				<p className="truncate text-sm">{sessionTitle(session)}</p>
 				<FolderlessDeleteNote state={folderlessDelete} />
+				{canDeleteFiles && (
+					<label className="flex items-center gap-2 text-sm">
+						<input type="checkbox" checked={deleteFiles} onChange={(event) => setDeleteFiles(event.target.checked)} />
+						{t("sessionMenu.deleteFiles")}
+					</label>
+				)}
 				<DialogFooter>
-					<Button variant="outline" onClick={() => setDeleting(false)}>
+					<Button variant="outline" onClick={closeDelete}>
 						{t("common.cancel")}
 					</Button>
 					<Button
 						variant="destructive"
-						disabled={folderlessDelete.status === "loading"}
+						disabled={session.folderless && ["idle", "loading"].includes(folderlessDelete.status)}
 						onClick={() => {
-							setDeleting(false);
-							void useApp.getState().deleteSession(session);
+							closeDelete();
+							void useApp.getState().deleteSession(session, canDeleteFiles && deleteFiles);
 						}}
 					>
 						{t("sessionMenu.delete")}
@@ -205,7 +218,7 @@ function useFolderlessDeleteInfo(sessionPath: string | undefined): FolderlessDel
 	return state;
 }
 
-/** What deleting a folderless session does to its folder (decisions D53); asked when the dialog opens. */
+/** The gateway rechecks ownership and sharing when the user confirms. */
 function FolderlessDeleteNote({ state }: { state: FolderlessDeleteState }) {
 	const { t } = useTranslation();
 	const homeDir = useApp((s) => s.environment?.homeDir);
@@ -214,15 +227,12 @@ function FolderlessDeleteNote({ state }: { state: FolderlessDeleteState }) {
 		return <p className="text-sm text-muted-foreground">{t("common.loading")}</p>;
 	}
 	if (state.status === "error") {
-		return (
-			<div className="space-y-1 text-sm text-muted-foreground">
-				<p>{t("sessionMenu.deleteFolderFallback")}</p>
-				<p>{t("sessionMenu.deleteFolderOutside")}</p>
-			</div>
-		);
+		return <p className="text-sm text-muted-foreground">{t("sessionMenu.deleteFolderFallback")}</p>;
 	}
 	const { info } = state;
 	const dir = displayPath(info.dir, homeDir);
+	if (info.empty)
+		return <p className="break-all text-sm text-muted-foreground">{t("sessionMenu.emptyFolder", { dir })}</p>;
 	const summary =
 		info.sharedWith > 0
 			? t("sessionMenu.deleteFolderShared", { dir })

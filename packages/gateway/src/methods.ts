@@ -21,11 +21,13 @@ import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
 import type { Engine } from "./engine.ts";
+import { chatRoot, checkProjectPath } from "./folderless.ts";
 import { ONBOARDING_VERSION, onboardingState } from "./onboarding.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { liveHandlers } from "./services/live.ts";
+import { skydiveHandlers, skydivePlatform } from "./services/skydive.ts";
 import { audioHandlers } from "./services/voice.ts";
-import { SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
+import { type LoadedSession, SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
 
 export type Handlers = {
 	[M in MethodName]?: (params: MethodParams<M>, client: ClientConnection) => Promise<MethodResult<M>> | MethodResult<M>;
@@ -35,6 +37,7 @@ export type Handlers = {
 export const CAPABILITIES: string[] = [
 	"aiServices",
 	"audio.live",
+	...(skydivePlatform ? ["skydive.offer"] : []),
 	"audio.transcribe",
 	"permissions.scopes",
 	"heartbeat",
@@ -52,6 +55,7 @@ export const CAPABILITIES: string[] = [
 	"models.maxThinking",
 	"onboarding",
 	"sessions.continue",
+	"sessions.folderless",
 	"sessions.undoEdits",
 	"sessions.sendPending",
 	"system.notifications",
@@ -59,6 +63,10 @@ export const CAPABILITIES: string[] = [
 	"planMode",
 	"sessions.tree",
 	"sessions.contextBreakdown",
+	"sessions.skills",
+	"sessions.reloadResources",
+	"projects.trust",
+	"mcp",
 ];
 
 interface Prefs {
@@ -159,11 +167,35 @@ export function createHandler(options: {
 		const record = ruleContext(id);
 		return {
 			session: record?.grants ?? [],
-			project: record ? engine.settings.projectRules(record.cwd) : [],
+			project: record && !record.folderless ? engine.settings.projectRules(record.cwd) : [],
 			gateway: engine.settings.argon.permissions.rules,
 		};
 	};
 	const settingsOf = () => engine.settings;
+	const { resources } = engine;
+	const syncResources = (cwd?: string) => {
+		for (const [id, record] of Object.entries(engine.sessions())) {
+			if (!record.deleted && !record.parent && (!cwd || record.cwd === cwd)) resources.sync(id);
+		}
+	};
+	const resourceSession = async (id: string) => {
+		const session = await registry.open(id);
+		if (session.state.readOnly || engine.sessions()[id]?.parent)
+			throw new RequestError("bad_request", "Cannot configure a subagent session.");
+		return session;
+	};
+	const mcpConfig =
+		<M extends Extract<MethodName, `mcp.config.${string}`>>(method: M) =>
+		(params: MethodParams<M>): MethodResult<M> => {
+			const cwd = "cwd" in params ? params.cwd : undefined;
+			const trusted = typeof cwd === "string" && resources.trust(cwd).status === "trusted";
+			const result = resources.config.handle(method, params, trusted);
+			if (method !== "mcp.config.get" && method !== "mcp.config.getText") {
+				syncResources(cwd);
+				broadcast({ type: "mcp_config_changed" });
+			}
+			return result as MethodResult<M>;
+		};
 
 	const attach = (client: ClientConnection, sessionId: string) => void client.attached.add(sessionId);
 
@@ -177,6 +209,7 @@ export function createHandler(options: {
 		...sharing,
 		...audioHandlers(engine.services),
 		...liveHandlers(engine.services),
+		...skydiveHandlers(engine.services),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),
 		"aiServices.save": async (change) => {
@@ -197,10 +230,19 @@ export function createHandler(options: {
 		// ---- sessions ---------------------------------------------------------------------------------------------
 		"sessions.list": async ({ includeEmptyId }) => ({ sessions: await registry.list(includeEmptyId) }),
 		"sessions.create": async (params, client) => {
-			const cwd = "cwd" in params ? params.cwd : config.defaultCwd;
-			if (!existsSync(cwd) || !statSync(cwd).isDirectory())
-				throw new RequestError("bad_request", `Not a directory: ${cwd}`);
-			const session = await registry.create(cwd, client.userId);
+			let session: LoadedSession;
+			if ("folderless" in params) {
+				if (params.folderless !== true || "cwd" in params)
+					throw new RequestError("bad_request", "A folderless session cannot specify a project.");
+				const root = chatRoot(config.home, settingsOf().argon.folderlessRoot, engine.sessions());
+				session = await registry.createFolderless(root, client.userId);
+			} else {
+				const cwd = params.cwd ?? config.defaultCwd;
+				if (!existsSync(cwd) || !statSync(cwd).isDirectory())
+					throw new RequestError("bad_request", `Not a directory: ${cwd}`);
+				checkProjectPath(cwd, engine.sessions());
+				session = await registry.create(cwd, client.userId);
+			}
 			attach(client, session.id);
 			return session.snapshot();
 		},
@@ -281,7 +323,8 @@ export function createHandler(options: {
 				const session = await registry.open(sessionId);
 				await engine.changeSessionRule(sessionId, rule, false);
 				session.setRecord(engine.sessions()[sessionId]!);
-			} else if (scope === "project" && record) engine.settings.changeRule(rule, false, record.cwd);
+			} else if (scope === "project" && record && !record.folderless)
+				engine.settings.changeRule(rule, false, record.cwd);
 			else if (scope === "gateway") engine.settings.changeRule(rule, false);
 			else throw new RequestError("bad_request", "Invalid permission scope");
 			return permissionRules(sessionId);
@@ -347,12 +390,60 @@ export function createHandler(options: {
 			});
 			return empty;
 		},
-		"sessions.delete": async ({ sessionPath }) => {
-			await registry.remove(sessionIdOfPath(sessionPath));
+		"sessions.folderlessInfo": ({ sessionPath }) => registry.folderlessInfo(sessionIdOfPath(sessionPath)),
+		"sessions.delete": ({ sessionPath, deleteFolder }) =>
+			registry.remove(sessionIdOfPath(sessionPath), deleteFolder === true),
+		"sessions.commands": async ({ sessionId }) => {
+			const session = await registry.open(sessionId);
+			const skills = session.state.readOnly ? [] : resources.state(sessionId).skills;
+			return { commands: settingsOf().pi.enableSkillCommands ? resources.skills.commands(skills) : [] };
+		},
+		"sessions.setSkillEnabled": async ({ sessionId, path, enabled }) => {
+			const session = await resourceSession(sessionId);
+			if (typeof enabled !== "boolean" || !resources.state(sessionId).skills.some((s) => s.path === path))
+				throw new RequestError("bad_request", "Unknown skill or invalid choice.");
+			await registry.update(sessionId, (record) => {
+				record.skillChoices ??= {};
+				record.skillChoices[path] = enabled;
+			});
+			session.reloadResources();
 			return empty;
 		},
-		// The client runs /compact, /name and /new itself; there are no other commands until extensions exist.
-		"sessions.commands": () => ({ commands: [] }),
+		"sessions.reloadResources": async ({ sessionId }) => {
+			const session = await resourceSession(sessionId);
+			resources.skills.invalidate();
+			return session.reloadResources();
+		},
+		"sessions.mcpAction": async ({ sessionId, action, exposure, server }) => {
+			await resourceSession(sessionId);
+			if (action === "reconnect") return resources.reconnect(sessionId, server);
+			const entry = resources.sync(sessionId).servers.find((s) => s.name === server);
+			if (
+				!entry ||
+				!(
+					action === "enable" ||
+					action === "disable" ||
+					(action === "exposure" && exposure && ["hidden", "deferred", "direct"].includes(exposure))
+				)
+			)
+				throw new RequestError("bad_request", "Unknown MCP server or invalid action.");
+			await registry.update(sessionId, (record) => {
+				record.mcpChoices ??= {};
+				record.mcpChoices[entry.key] ??= {};
+				const choice = record.mcpChoices[entry.key]!;
+				if (action === "exposure") choice.exposure = exposure;
+				else choice.enabled = action === "enable";
+			});
+			resources.sync(sessionId);
+			return {};
+		},
+		"mcp.config.get": mcpConfig("mcp.config.get"),
+		"mcp.config.getText": mcpConfig("mcp.config.getText"),
+		"mcp.config.setText": mcpConfig("mcp.config.setText"),
+		"mcp.config.saveServer": mcpConfig("mcp.config.saveServer"),
+		"mcp.config.removeServer": mcpConfig("mcp.config.removeServer"),
+		"mcp.config.importServers": mcpConfig("mcp.config.importServers"),
+		"mcp.config.setEnabled": mcpConfig("mcp.config.setEnabled"),
 		"sessions.completeCommand": () => ({ items: [] }),
 		// Diagnostics are read from the conversation each time, and sessions stay loaded: nothing to do for either.
 		"sessions.clearDiagnostics": () => empty,
@@ -468,15 +559,16 @@ export function createHandler(options: {
 			return empty;
 		},
 		"projects.list": async () => {
-			// Every directory a session ran in is a project, plus the ones added by hand.
+			// Managed chat folders and child worktrees are not projects.
 			const projects = new Map<string, ProjectPrefs>();
 			for (const record of Object.values(engine.sessions())) {
-				if (!record.deleted) projects.set(record.cwd, { cwd: record.cwd });
+				if (!record.deleted && !record.folderless && !record.parent) projects.set(record.cwd, { cwd: record.cwd });
 			}
 			for (const [cwd, stored] of Object.entries(prefs.projects)) projects.set(cwd, stored);
 			return { projects: [...projects.values()] };
 		},
 		"projects.update": (params) => {
+			checkProjectPath(params.cwd, engine.sessions());
 			prefs.projects[params.cwd] = { ...prefs.projects[params.cwd], ...params };
 			save();
 			broadcast({ type: "projects_changed" });
@@ -492,20 +584,52 @@ export function createHandler(options: {
 			broadcast({ type: "onboarding_changed" });
 			return { state: prefs.onboarding };
 		},
-		// Every project is trusted: the gateway loads nothing from a project but its instruction files.
-		"projects.setTrust": () => empty,
-		"settings.get": (_, client) => ({
+		"projects.setTrust": ({ cwd, decision }) => {
+			if (!cwd || !["trust", "deny", "trust_session", "deny_session"].includes(decision))
+				throw new RequestError("bad_request", "Invalid trust decision.");
+			checkProjectPath(cwd, engine.sessions());
+			settingsOf().setResourceTrust(
+				cwd,
+				resources.config.projectFingerprint(cwd),
+				decision.startsWith("trust"),
+				decision.endsWith("_session"),
+			);
+			resources.skills.invalidate();
+			syncResources();
+			broadcast({ type: "mcp_config_changed" });
+			return empty;
+		},
+		"settings.get": ({ cwd }, client) => ({
 			pi: settingsOf().piFor(client.userId),
 			resources: [],
 			argon: settingsOf().argon,
+			...(cwd ? { argonProject: { mcpServers: settingsOf().mcpDefaults(cwd) } } : {}),
 		}),
+		"settings.updateArgonProject": ({ cwd, set, unset }) => {
+			const defaults = set?.mcpServers;
+			if (
+				!cwd ||
+				(!defaults && !unset?.includes("mcpServers")) ||
+				(defaults &&
+					(typeof defaults !== "object" ||
+						Array.isArray(defaults) ||
+						Object.values(defaults).some((enabled) => typeof enabled !== "boolean")))
+			)
+				throw new RequestError("bad_request", "Expected MCP server defaults.");
+			settingsOf().setMcpDefaults(cwd, defaults);
+			broadcast({ type: "mcp_config_changed" });
+			return empty;
+		},
 		"settings.update": async ({ pi, argon, defaultPermissionMode }) => {
+			if (argon?.folderlessRoot != null && argon.folderlessRoot !== "")
+				chatRoot(config.home, argon.folderlessRoot, engine.sessions());
 			if (defaultPermissionMode !== undefined) {
 				if (!["read-only", "workspace-write", "full-access"].includes(defaultPermissionMode))
 					throw new RequestError("bad_request", "Invalid permission mode");
 				argon = { ...argon, permissions: { ...engine.settings.argon.permissions, defaultMode: defaultPermissionMode } };
 			}
 			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
+			if (argon?.permissions || defaultPermissionMode) syncResources();
 			await engine.recheckApprovals();
 			// A new default permission mode shows in every session that follows it.
 			await registry.refreshAll();

@@ -213,6 +213,49 @@ body {
 	font-family: var(--code-font);
 }
 
+@keyframes argon-arrive {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+@keyframes argon-depart {
+	to {
+		opacity: 0;
+		transform: translateY(-3px);
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.argon-chat [data-arriving] {
+		animation: argon-arrive 180ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	[data-slot="collapsible-content"][data-state="open"] {
+		animation: argon-arrive 150ms ease-out;
+	}
+	[data-slot="collapsible-content"][data-state="closed"] {
+		animation: argon-depart 100ms ease-in;
+	}
+
+	/* Keep Radix's enter/exit keyframes (and unmount events), but let exits finish sooner. */
+	:is(
+		[data-slot="dialog-content"],
+		[data-slot="dialog-overlay"],
+		[data-slot="popover-content"],
+		[data-slot="select-content"],
+		[data-slot="tooltip-content"],
+		[data-slot="dropdown-menu-content"],
+		[data-slot="dropdown-menu-sub-content"],
+		[data-slot="context-menu-content"]
+	) {
+		animation-duration: 150ms;
+		animation-timing-function: cubic-bezier(0.2, 0.75, 0.25, 1);
+		&[data-state="closed"] {
+			animation-duration: 100ms;
+			animation-timing-function: ease-in;
+		}
+	}
+}
+
 /* Running sessions breathe slowly: dim and small, then bright and full size. */
 @keyframes argon-breathe {
 	0%,
@@ -230,33 +273,60 @@ body {
 	animation: argon-breathe 2s ease-in-out infinite;
 }
 
-/*
- * "Working" text pulses its opacity. A moving text-clipped gradient looked nicer but repaints the text every
- * frame (background-position cannot be composited) and kept the renderer + GPU at ~25% extra CPU while tools ran.
- * Opacity runs on the compositor, so this costs almost nothing.
- */
+/* Slide a fixed mask over a counter-translated copy. Only transforms move; animating background-position
+ * on text used to repaint every frame while tools ran. The underlying label stays readable throughout. */
 @keyframes argon-shimmer {
-	0%,
-	100% {
-		opacity: 1;
+	from {
+		transform: translateX(var(--travel));
 	}
-	50% {
-		opacity: 0.45;
+	80%,
+	100% {
+		transform: translateX(calc(-1 * var(--travel)));
+	}
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.argon-shimmer > span {
+		--travel: -100%;
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		mask-image: linear-gradient(105deg, transparent 18%, black 48%, black 52%, transparent 82%);
+		animation: argon-shimmer 2s linear infinite;
+	}
+	.argon-shimmer > span::before {
+		--travel: 100%;
+		content: attr(data-text);
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: color-mix(in oklab, var(--primary) 40%, var(--foreground));
+		animation: inherit;
 	}
 }
 
-.argon-shimmer {
-	color: var(--color-muted-foreground);
-	animation: argon-shimmer 1.6s ease-in-out infinite;
-	will-change: opacity;
+:is(:root[data-motion-paused], .window-sidebar[inert], .sliding-side-panel[inert])
+	:is(
+		.animate-spin,
+		.animate-pulse,
+		.motion-safe\:animate-spin,
+		.motion-safe\:animate-pulse,
+		.argon-breathe,
+		.argon-shimmer > span
+	) {
+	animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.argon-shimmer {
-		animation: none;
+	*,
+	*::before,
+	*::after,
+	.argon-markdown [data-sd-animate-marker]::marker {
+		/* biome-ignore lint/complexity/noImportantStyles: Includes inline Markdown animations and portal utilities. */
+		animation: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: The user's system preference overrides component transitions. */
+		transition: none !important;
 	}
 	.argon-breathe {
-		animation: none;
 		opacity: 0.7;
 	}
 }
@@ -596,23 +666,9 @@ body {
 .window-sidebar-header {
 	padding-left: var(--sidebar-toggle-space);
 }
-.window-chat-header {
-	transition:
-		padding-left 200ms ease-out,
-		padding-right 200ms ease-out;
-}
-.window-side-panel-header {
-	transition: padding-left 200ms ease-out;
-}
 :root[data-sidebar-collapsed] :where([data-review-expanded]) .window-side-panel-header,
 :root[data-sidebar-collapsed] .window-chat-header {
 	padding-left: calc(var(--sidebar-toggle-space) + 4px);
-}
-@media (prefers-reduced-motion: reduce) {
-	.window-chat-header,
-	.window-side-panel-header {
-		transition: none;
-	}
 }
 :root[data-window-chrome="win32"] {
 	--window-controls-space: max(
@@ -659,14 +715,25 @@ body {
 	padding-left: var(--sidebar-toggle-space);
 }
 
-/* Keep content at its expanded width while the outer panel slides shut. */
+/* Release flex space in one layout pass. Only the panel moves during the transition,
+ * so the transcript, editors and terminal don't rewrap on each frame. */
+.panel-motion {
+	transition:
+		translate 200ms cubic-bezier(0.22, 0.72, 0.24, 1),
+		visibility 200ms;
+}
+.window-sidebar[inert] {
+	translate: -100% 0;
+	visibility: hidden;
+}
 .sliding-side-panel {
 	--side-panel-expanded-width: max(20rem, min(var(--side-panel-width), calc(100cqw - 22.5rem)));
-	width: 0;
-}
-.sliding-side-panel[data-open="true"],
-.sliding-side-panel-content {
 	width: var(--side-panel-expanded-width);
+}
+.sliding-side-panel[data-open="false"] {
+	margin-left: calc(-1 * var(--side-panel-expanded-width));
+	translate: 100% 0;
+	visibility: hidden;
 }
 .sliding-side-panel[data-review-expanded] {
 	position: absolute;
@@ -677,9 +744,12 @@ body {
 [data-side-panel-open]:has(> [data-review-expanded]) > :first-child {
 	visibility: hidden;
 }
-@container panels (max-width: 42.5rem) {
+@container panels (width < 42.5rem) {
 	.sliding-side-panel {
 		--side-panel-expanded-width: 100cqw;
+	}
+	.sliding-side-panel[data-open="false"] {
+		margin-left: 0;
 	}
 	:root[data-sidebar-collapsed] .window-side-panel-header {
 		padding-left: calc(var(--sidebar-toggle-space) + 4px);

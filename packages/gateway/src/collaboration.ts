@@ -42,7 +42,7 @@ export function collaboration(
 	const key = (userId: string, id: string) => JSON.stringify([userId, id]);
 	function describe(userId: string, id: string, record: SessionRecord | undefined): SharedConversation | undefined {
 		const user = users.get(userId);
-		if (!record?.shared || record.parent || record.deleted || record.archived || !user) return;
+		if (!record?.shared || record.parent || record.folderless || record.deleted || record.archived || !user) return;
 		const matches = (p: string) => projectKey(p) === projectKey(record.cwd);
 		if (!isAdmin(user) && !user.projects?.some(matches)) return;
 		return {
@@ -93,7 +93,15 @@ export function collaboration(
 			const preview = previews.get(client);
 			const expected = branch ?? (preview?.sessionId === sessionId ? preview.branch : undefined);
 			const record = engine.sessions()[sessionId];
-			if (typeof shared !== "boolean" || !record || record.parent || record.deleted || record.archived) throw denied();
+			if (
+				typeof shared !== "boolean" ||
+				!record ||
+				record.parent ||
+				record.folderless ||
+				record.deleted ||
+				record.archived
+			)
+				throw denied();
 			await registry.update(sessionId, (stored) => {
 				if (stored.deleted || stored.parent || stored.archived) throw denied();
 				if (shared && expected !== String(stored.conversationId))

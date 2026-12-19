@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Mark } from "@/components/conversation/Mark";
 import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
@@ -43,8 +44,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { FOLDERLESS, targetOf } from "@/lib/folderless";
 import { basename, projectTitle, relativeTime, sessionTitle } from "@/lib/format";
 import {
+	canMoveProject,
 	groupByProject,
 	groupByStatus,
+	moveProject,
 	pinnedSessions,
 	projectSections,
 	SESSION_PAGE_SIZE,
@@ -52,12 +55,13 @@ import {
 	visibleProjects,
 } from "@/lib/session-order";
 import { shortcutLabels } from "@/lib/shortcuts";
+import { reducedMotion } from "@/lib/smooth-text";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { hasDesktopUpdate, useDesktop } from "@/stores/desktop";
+import { saveProjectLayout, useProjectLayout } from "@/stores/project-layout";
 import { openSettings } from "@/stores/settings";
 import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, useSidebar } from "@/stores/sidebar";
-import { useMe } from "@/stores/users";
 
 /** Dragging the edge this far below the minimum width hides the sidebar. */
 const COLLAPSE_DRAG_THRESHOLD = SIDEBAR_MIN_WIDTH - 80;
@@ -251,12 +255,11 @@ const SessionRow = memo(function SessionRow({
 	const archiveLabel = t("sessionMenu.archive");
 	const canArchive = Boolean(session.sessionPath) && !session.running;
 	const projectLabel = showProject ? projectTitle(targetOf(session), projects) : undefined;
-	// Archiving collapses the row first, then asks the backend; siblings slide up as the height animates to 0.
+	// Fade out without resizing every project below the row on every frame.
 	const [leaving, setLeaving] = useState(false);
 	const archive = async () => {
 		setLeaving(true);
-		const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-		if (!reduceMotion) await new Promise((resolve) => setTimeout(resolve, 220));
+		if (!document.hidden && !reducedMotion()) await new Promise((resolve) => setTimeout(resolve, 140));
 		await useApp.getState().setArchived(session, true);
 		// Still mounted means the request failed (the store already toasted): bring the row back.
 		setLeaving(false);
@@ -266,9 +269,9 @@ const SessionRow = memo(function SessionRow({
 		<li
 			inert={leaving}
 			className={cn(
-				"grid grid-rows-[1fr] transition-[grid-template-rows,opacity,translate] duration-200 ease-out motion-reduce:transition-none",
-				"in-data-ready:starting:grid-rows-[0fr] in-data-ready:starting:opacity-0",
-				leaving && "grid-rows-[0fr] -translate-x-3 opacity-0",
+				"motion-safe:transition-[opacity,translate] duration-150 ease-out",
+				"in-data-ready:starting:-translate-y-1 in-data-ready:starting:opacity-0",
+				leaving && "-translate-x-2 opacity-0",
 			)}
 		>
 			<div className="group/row relative min-h-0 overflow-hidden">
@@ -403,19 +406,6 @@ function DeleteProjectSessionsDialog({ cwd: requested, close }: { cwd: string | 
 	);
 }
 
-function readGroups(key: string) {
-	try {
-		const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
-		return new Map<string, string>(
-			entries.filter(
-				(entry: unknown) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string",
-			),
-		);
-	} catch {
-		return new Map<string, string>();
-	}
-}
-
 function dismissDrawer() {
 	const sidebar = useSidebar.getState();
 	if (sidebar.narrow) sidebar.setCollapsed(true);
@@ -447,19 +437,18 @@ export function Sidebar() {
 		[projects, canFolderless, t],
 	);
 	// Archived sessions are not listed here; they live in Settings → Archived sessions.
-	const all = useMemo(() => groupByProject(sessions, effectiveProjects, search), [sessions, effectiveProjects, search]);
-	const groups = visibleProjects(all);
+	const groups = useMemo(
+		() => visibleProjects(groupByProject(sessions, effectiveProjects, search)),
+		[sessions, effectiveProjects, search],
+	);
 	const pinned = useMemo(
 		() => pinnedSessions(sessions, search, effectiveProjects),
 		[sessions, search, effectiveProjects],
 	);
 	const [byStatus, setByStatus] = useState(false);
 	const gateway = useApp((s) => s.gatewayUrl);
-	const user = useMe();
-	const groupKey = `argonium.groups.${JSON.stringify([gateway, environment?.id, user?.id])}`;
-	const [version, refreshGroups] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reread this device's preferences after editing
-	const labels = useMemo(() => readGroups(groupKey), [groupKey, version]);
+	const { key: groupKey, labels, order } = useProjectLayout(gateway, environment?.id);
+	const rows = useMemo(() => projectSections(groups, labels, order), [groups, labels, order]);
 	const [editGroup, setEditGroup] = useState<{ key: string; cwd: string; name: string; error?: boolean }>();
 	const pendingGroup = useRef<string>(undefined);
 	const saveGroup = () => {
@@ -469,8 +458,7 @@ export function Sidebar() {
 		if (name) next.set(editGroup.cwd, name);
 		else next.delete(editGroup.cwd);
 		try {
-			localStorage.setItem(groupKey, JSON.stringify([...next]));
-			refreshGroups((n) => n + 1);
+			saveProjectLayout(groupKey, { labels: next });
 			setEditGroup(undefined);
 		} catch {
 			setEditGroup({ ...editGroup, error: true });
@@ -483,6 +471,24 @@ export function Sidebar() {
 		setLimits((current) => new Map(current).set(cwd, limit));
 	}, []);
 	const query = search.trim().toLowerCase();
+	const [drag, setDrag] = useState<{ key: string; cwd: string }>();
+	const [dropTarget, setDropTarget] = useState<string>();
+	const dragIndex = drag?.key === groupKey ? rows.findIndex(({ group }) => group.cwd === drag.cwd) : -1;
+	const endDrag = () => {
+		setDrag(undefined);
+		setDropTarget(undefined);
+	};
+	const reorder = (from: number, to: number) => {
+		// A filtered list would overwrite the saved positions of the missing rows.
+		if (query) return;
+		const next = moveProject(rows, from, to);
+		if (!next) return;
+		try {
+			saveProjectLayout(groupKey, { order: next });
+		} catch {
+			toast.error(t("sidebar.orderError"));
+		}
+	};
 	const sessionList = (sessions: SessionSummary[], cwd?: string, limitKey = cwd) => (
 		<SessionList
 			sessions={sessions}
@@ -528,15 +534,14 @@ export function Sidebar() {
 						dismissDrawer();
 				}}
 				inert={collapsed}
-				style={{ width: collapsed ? 0 : width }}
+				style={{ width, marginRight: collapsed && !narrow ? -savedWidth : 0 }}
 				className={cn(
 					"window-sidebar shrink-0 overflow-hidden bg-sidebar text-sidebar-foreground",
-					narrow && "fixed inset-y-0 left-0 z-30 shadow-xl",
-					!resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
+					narrow ? "fixed inset-y-0 left-0 z-30 shadow-xl" : "relative z-10",
+					!resizing && "panel-motion",
 				)}
 			>
-				{/* Keeps its width while the sidebar slides shut, so the content does not reflow. */}
-				<div style={{ width }} className="@container/sidebar flex h-full flex-col">
+				<div className="@container/sidebar flex h-full flex-col">
 					<div
 						data-tauri-drag-region="deep"
 						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
@@ -665,12 +670,41 @@ export function Sidebar() {
 							<h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">{t("sidebar.projectsTitle")}</h3>
 						)}
 						{!byStatus &&
-							projectSections(groups, labels).map(({ group, heading }) => {
+							rows.map(({ group, heading }, index) => {
 								const folderless = group.cwd === FOLDERLESS;
 								const GroupIcon = folderless ? MessageSquare : FolderOpen;
 								const displayName = group.name?.trim() || projectTitle(group.cwd);
+								const canMoveUp = !query && canMoveProject(rows[index], rows[index - 1]);
+								const canMoveDown = !query && canMoveProject(rows[index], rows[index + 1]);
+								const canDrop = !query && canMoveProject(rows[dragIndex], rows[index]);
 								return (
-									<section key={group.cwd} className="mb-4">
+									// biome-ignore lint/a11y/noStaticElementInteractions: the entire project is a drop zone; its menu also offers move actions.
+									<section
+										key={group.cwd}
+										className={cn(
+											"mb-4",
+											dragIndex === index && "opacity-50",
+											canDrop &&
+												dropTarget === group.cwd &&
+												(dragIndex > index ? "shadow-[0_-2px_var(--primary)]" : "shadow-[0_2px_var(--primary)]"),
+										)}
+										onDragOver={(e) => {
+											if (!canDrop) return;
+											e.preventDefault();
+											e.dataTransfer.dropEffect = "move";
+											setDropTarget(group.cwd);
+										}}
+										onDragLeave={(e) => {
+											if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropTarget === group.cwd)
+												setDropTarget(undefined);
+										}}
+										onDrop={(e) => {
+											if (!canDrop) return;
+											e.preventDefault();
+											reorder(dragIndex, index);
+											endDrag();
+										}}
+									>
 										{heading && (
 											<h3 className="mx-2 mb-1 truncate border-t pt-2 text-xs font-semibold" title={heading}>
 												{heading}
@@ -689,8 +723,19 @@ export function Sidebar() {
 											<ContextMenu>
 												<ContextMenuTrigger asChild>
 													<div className="group/project flex items-center justify-between rounded-md py-1 pr-1 pl-2 data-[state=open]:bg-sidebar-accent/60">
+														{/* biome-ignore lint/a11y/noStaticElementInteractions: drag handle with equivalent context menu actions */}
 														<span
-															className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-foreground/85"
+															draggable={canMoveUp || canMoveDown}
+															onDragStart={(e) => {
+																e.dataTransfer.effectAllowed = "move";
+																e.dataTransfer.setData("application/x-argonium-project", "move");
+																setDrag({ key: groupKey, cwd: group.cwd });
+															}}
+															onDragEnd={endDrag}
+															className={cn(
+																"flex min-w-0 flex-1 items-center gap-2 text-[13px] font-semibold text-foreground/85",
+																(canMoveUp || canMoveDown) && "cursor-grab",
+															)}
 															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
 														>
 															<GroupIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
@@ -700,8 +745,16 @@ export function Sidebar() {
 														<Button
 															variant="ghost"
 															size="icon-xs"
-															aria-label={t("sidebar.newInProject", { path: displayName })}
-															className="opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100"
+															aria-label={
+																folderless
+																	? t("sidebar.newGeneralSession")
+																	: t("sidebar.newInProject", { path: displayName })
+															}
+															className={
+																folderless
+																	? undefined
+																	: "opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100"
+															}
 															onClick={() => {
 																dismissDrawer();
 																void newSession(group.cwd);
@@ -765,6 +818,16 @@ export function Sidebar() {
 															>
 																{group.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
 															</ContextMenuItem>
+															{(canMoveUp || canMoveDown) && (
+																<>
+																	<ContextMenuItem disabled={!canMoveUp} onSelect={() => reorder(index, index - 1)}>
+																		{t("sidebar.moveUp")}
+																	</ContextMenuItem>
+																	<ContextMenuItem disabled={!canMoveDown} onSelect={() => reorder(index, index + 1)}>
+																		{t("sidebar.moveDown")}
+																	</ContextMenuItem>
+																</>
+															)}
 															<ContextMenuSeparator />
 															<ContextMenuItem onSelect={() => void removeProject(group.cwd)}>
 																{t("sidebar.removeProject")}
@@ -783,7 +846,7 @@ export function Sidebar() {
 												</ContextMenuContent>
 											</ContextMenu>
 										)}
-										{group.sessions.length === 0 && !pinned.some((session) => session.cwd === group.cwd) && (
+										{group.sessions.length === 0 && !pinned.some((session) => targetOf(session) === group.cwd) && (
 											<p className="py-1 pr-2 pl-7.5 text-xs text-muted-foreground/70">{t("sidebar.noSessions")}</p>
 										)}
 										{sessionList(group.sessions, group.cwd)}

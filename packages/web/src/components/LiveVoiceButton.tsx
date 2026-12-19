@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { DictationButton } from "@/components/DictationButton";
 import { Button } from "@/components/ui/button";
+import { useVoiceMeter, VoiceMeter } from "@/components/VoiceMeter";
 import { useVoiceSetup } from "@/components/VoicePreferences";
 import { isLoopbackGateway } from "@/lib/connection";
 import { startLive, type VoiceSource } from "@/lib/live-voice";
@@ -37,42 +38,6 @@ function Duration({ since }: { since: number }) {
 		</span>
 	);
 }
-function Level({ track }: { track: MediaStreamTrack }) {
-	const node = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		if (!node.current || !window.AudioContext) return;
-		const ctx = new AudioContext();
-		const input = ctx.createMediaStreamSource(new MediaStream([track]));
-		const meter = ctx.createAnalyser();
-		meter.fftSize = 256;
-		input.connect(meter);
-		const samples = new Uint8Array(meter.fftSize);
-		const bars = [...node.current.children] as HTMLElement[];
-		const timer = setInterval(() => {
-			meter.getByteTimeDomainData(samples);
-			let peak = 0;
-			for (const x of samples) peak = Math.max(peak, Math.abs(x - 128));
-			for (const [index, bar] of bars.entries())
-				bar.style.height = bars[index + 1]?.style.height || `${Math.min(20, 3 + peak * 0.5)}px`;
-		}, 75);
-		return () => {
-			clearInterval(timer);
-			input.disconnect();
-			void ctx.close();
-		};
-	}, [track]);
-	return (
-		<div
-			ref={node}
-			aria-hidden="true"
-			className="flex h-6 items-center gap-[2px] text-emerald-600 dark:text-emerald-400"
-		>
-			{Array.from({ length: 9 }, (_, i) => (
-				<span key={String(i)} className="h-[3px] w-[2px] rounded-full bg-current motion-safe:transition-[height]" />
-			))}
-		</div>
-	);
-}
 
 export function LiveVoiceButton({ session, dock }: { session: SessionState; dock: HTMLDivElement | null }) {
 	const { t, i18n } = useTranslation(undefined, { keyPrefix: "liveVoice" });
@@ -82,6 +47,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 	const setup = useVoiceSetup(supported, false);
 	const [call, setCall] = useState<Call>();
 	const [muted, setMuted] = useState(false);
+	const { meter, ready: hasLevels, push, reset } = useVoiceMeter(9);
 	const [captions, setCaptions] = useState(true);
 	const [lines, setLines] = useState<Caption[]>([]);
 	const [task, setTask] = useState("");
@@ -118,6 +84,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 				current.current = undefined;
 				setCall(undefined);
 				setMuted(false);
+				reset();
 				setLines([]);
 				setTask("");
 				setReview(undefined);
@@ -165,6 +132,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					setCall((prev) => (prev?.controller === c ? { ...prev, since, route } : prev));
 				},
 				capturing: (track, mute) => setCall({ controller: c, source, track, mute }),
+				onLevel: push,
 				canSteer: () => ready("running"),
 				submitted: (text) => setTask(text),
 				confirm:
@@ -239,10 +207,10 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 		call.controller.abort();
 		if (task && session.status === "running") toast.info(t("continues"));
 	};
-	const modeLabel = !track
-		? t("openingMic")
-		: muted
-			? t("muted")
+	const modeLabel = muted
+		? t("muted")
+		: !hasLevels
+			? t("openingMic")
 			: !call.since
 				? t("buffering")
 				: speaking
@@ -254,12 +222,12 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 			className="mb-2 rounded-2xl border border-foreground/10 bg-background px-3 py-2 shadow-sm"
 		>
 			<div className="flex items-center gap-2">
-				{!track ? (
-					<Loader2 className="size-4 animate-spin" />
-				) : muted ? (
+				{muted ? (
 					<MicOff className="size-4 text-muted-foreground" />
+				) : !hasLevels ? (
+					<Loader2 className="size-4 animate-spin" />
 				) : (
-					<Level track={track} />
+					<VoiceMeter meter={meter} className="h-6 text-emerald-600 dark:text-emerald-400" />
 				)}
 				<span className="truncate text-[13px] font-medium">{modeLabel}</span>
 				{call.since && <Duration since={call.since} />}
@@ -296,6 +264,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 							aria-label={t(muted ? "unmute" : "mute")}
 							onClick={() => {
 								call.mute?.(!muted);
+								reset();
 								setMuted(!muted);
 							}}
 						>
@@ -315,7 +284,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					<PhoneOff />
 				</Button>
 			</div>
-			{captions && track && (
+			{captions && (hasLevels || lines.length > 0) && (
 				<div className="space-y-1 py-1 text-[13px] leading-5">
 					{lines.length ? (
 						lines.map((line) => (

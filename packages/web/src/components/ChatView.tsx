@@ -1,5 +1,5 @@
 import type { SessionState } from "@argonium/shared";
-import { ChevronRight, Eye, Folder } from "lucide-react";
+import { ChevronRight, Eye, Folder, MessageSquare } from "lucide-react";
 import { Fragment, memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnsiBlock } from "@/components/AnsiBlock";
@@ -41,6 +41,14 @@ function Frame({ session }: { session: SessionState }) {
 	const writable = useApp((s) => s.connection?.status === "connected" && !s.syncingSessions[session.sessionId]);
 	const sending = useApp((s) => s.sendingPrompt?.sessionId === session.sessionId);
 	const mayWork = useCanWorkIn(session.cwd);
+	const canTrust =
+		!session.readOnly &&
+		mayWork &&
+		connection?.status === "connected" &&
+		connection.capabilities.includes("projects.trust") &&
+		(!connection.capabilities.includes("collaboration.roles") ||
+			connection.capabilities.includes("collaboration.owner"));
+	const ProjectIcon = session.folderless ? MessageSquare : Folder;
 	// A first message on its way (or a run without one) already shows in the transcript.
 	const empty =
 		session.items.length === 0 && !session.retry && !sending && session.status === "idle" && !session.compacting;
@@ -55,7 +63,7 @@ function Frame({ session }: { session: SessionState }) {
 	return (
 		<div
 			data-side-panel-open={panelVisible ? "true" : undefined}
-			className="@container/panels relative flex min-h-0 flex-1"
+			className="@container/panels relative flex min-h-0 flex-1 overflow-clip"
 		>
 			<div className={cn("flex min-w-0 flex-1 flex-col", panelVisible && "@max-[42.5rem]/panels:invisible")}>
 				<header
@@ -67,7 +75,7 @@ function Frame({ session }: { session: SessionState }) {
 							className="hidden max-w-[30%] items-center gap-2 text-[13px] text-muted-foreground @md/header:flex"
 							title={displayPath(session.cwd, environment?.homeDir)}
 						>
-							<Folder className="size-3.5 shrink-0" />
+							<ProjectIcon className="size-3.5 shrink-0" />
 							<span className="truncate">{projectTitle(targetOf(session), projects)}</span>
 							<ChevronRight className="size-3.5 shrink-0 opacity-60" />
 						</div>
@@ -99,18 +107,25 @@ function Frame({ session }: { session: SessionState }) {
 					</div>
 					<div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-0.5">
 						<HeaderActions sessionId={session.sessionId} position="status" />
-						<ProjectTrustIndicator session={session} />
-						{!session.readOnly && summary && mayWork && <ShareButton key={session.sessionId} session={summary} />}
+						{canTrust && <ProjectTrustIndicator session={session} />}
+						{!session.readOnly && summary && mayWork && (
+							<ShareButton key={`share:${session.sessionId}`} session={summary} />
+						)}
 						{!session.readOnly && mayWork && (
 							<>
 								<HeaderActions sessionId={session.sessionId} position="controls" />
-								{hasSkills && session.skills && (
-									<SkillPicker key={session.sessionId} skills={session.skills} disabled={!writable} />
+								{hasSkills && (
+									<SkillPicker key={session.sessionId} skills={session.skills ?? []} disabled={!writable} />
 								)}
 							</>
 						)}
 						{!session.readOnly && summary && (
-							<SessionMenu header session={summary} onRename={() => setRenaming(session.sessionId)} />
+							<SessionMenu
+								key={`menu:${session.sessionId}`}
+								header
+								session={summary}
+								onRename={() => setRenaming(session.sessionId)}
+							/>
 						)}
 						<ToolDisplayMenu />
 						<QuickOpenButton />
@@ -120,12 +135,10 @@ function Frame({ session }: { session: SessionState }) {
 				{empty ? (
 					// Over the top of a blank session, so it never moves the centered composer when switching projects.
 					<div className="relative z-10 h-0">
-						<div className="absolute inset-x-0 top-0">
-							<ProjectTrustBanner session={session} />
-						</div>
+						<div className="absolute inset-x-0 top-0">{canTrust && <ProjectTrustBanner session={session} />}</div>
 					</div>
 				) : (
-					<ProjectTrustBanner session={session} />
+					canTrust && <ProjectTrustBanner session={session} />
 				)}
 				{mainPane ?? (
 					<>

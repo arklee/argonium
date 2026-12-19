@@ -221,7 +221,6 @@ function ListView({
 					) : (
 						<SubagentRow
 							record={record}
-							compact
 							selected={record.id === selectedId}
 							onOpen={() => open(record.id)}
 							onStop={record.stop}

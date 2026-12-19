@@ -112,7 +112,12 @@ interface LiveDoc {
 	runFailure?: { reason: string; detail?: string };
 }
 interface InboxDoc {
-	items?: { id?: unknown; mode: string; content?: unknown; entry?: { kind: string } }[];
+	items?: { id?: unknown; mode: string; content?: unknown; entry?: { kind: string; data?: unknown } }[];
+}
+
+function userText(data: unknown, content: unknown) {
+	const command = (data as { skillCommand?: unknown } | undefined)?.skillCommand;
+	return typeof command === "string" ? command : textOf(content);
 }
 
 /** Job and subagent notices share the inbox but must not be editable or withdrawn by the composer. */
@@ -274,7 +279,7 @@ export function projectSession(
 				kind: "user",
 				id,
 				entryId,
-				text: textOf(message.content),
+				text: userText(entry.data, message.content),
 				imageCount: countImages(message.content),
 				timestamp: message.timestamp ?? 0,
 				...(author ? { author } : {}),
@@ -553,8 +558,8 @@ export function projectSession(
 	const followUp = inputs.filter((item) => item.mode === "followUp");
 	const queued = [...steering, ...followUp];
 	state.queue = {
-		steering: steering.map((item) => textOf(item.content)),
-		followUp: followUp.map((item) => textOf(item.content)),
+		steering: steering.map((item) => userText(item.entry?.data, item.content)),
+		followUp: followUp.map((item) => userText(item.entry?.data, item.content)),
 	};
 	if (queued.length) {
 		state.queue.pending = {

@@ -1,6 +1,7 @@
 import { ChevronRight, Layers2, TriangleAlert } from "lucide-react";
-import { memo, useRef } from "react";
+import { memo } from "react";
 import { useTranslation } from "react-i18next";
+import { Collapse } from "@/components/Collapse";
 import { ThinkingBlock } from "@/components/ThinkingBlock";
 import { callState, ToolCallCard, ToolWaitLabel } from "@/components/ToolCallCard";
 import { usePhrase } from "@/components/ToolSummary";
@@ -10,7 +11,6 @@ import { useToolLevel } from "@/lib/transcript/tool-level";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import type { CallRef, Group, Step, Tools } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
-import { showExecution } from "@/stores/execution";
 
 export function sameTools(a: Tools, b: Tools) {
 	if (a === b) return true;
@@ -44,26 +44,21 @@ const Action = memo(
 		a.container === b.container,
 );
 interface Props {
-	usePanel?: boolean;
 	group: Group;
 	tools: Tools;
 	pending: ReadonlySet<string>;
 	cwd?: string;
-	onToggle: (key: string) => void;
+	onToggle: (key: string, afterFold?: (row: HTMLElement) => void) => void;
 }
 
 /** One disclosure between visible replies. The evidence is only mounted while it is being read. */
-function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
+function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 	const { t } = useTranslation();
 	const phrase = usePhrase();
 	const id = useTranscriptSessionId();
 	const level = useToolLevel();
-	const [expanded, setOpen] = useItemOpen(`group:${group.key}`, level !== "compact");
-	const root = useRef<HTMLDivElement>(null);
+	const [open, setOpen] = useItemOpen(`group:${group.key}`, level !== "compact");
 	const operations = group.steps.flatMap((s) => (s.type === "thought" ? [] : [s]));
-	const target =
-		usePanel && level === "compact" && id && operations[0] ? { id, callId: operations[0].call.toolCallId } : undefined;
-	const open = !target && expanded;
 	const failed = operations.filter(({ call }) => ["error", "blocked"].includes(callState(tools[call.toolCallId])));
 	const approval = operations.find(({ call }) => pending.has(call.toolCallId));
 	const waiting = operations
@@ -80,26 +75,23 @@ function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 	const purpose = single && actionTitle(single.display, single.args, single.name, t, Boolean(approval));
 	const summary = purpose || phrase(group.summary.counts) || (operations.length ? t("tools.preferences") : undefined);
 	const toggle = () => {
-		if (target) return showExecution(target.id, target.callId);
 		onToggle(group.key);
 		setOpen(!open);
 	};
 	const revealFailure = () => {
-		if (target && failed[0]) return showExecution(target.id, failed[0].call.toolCallId, true);
-		onToggle(group.key);
+		// Scroll once the group is no longer clipped and its header is no longer anchored.
+		onToggle(group.key, (row) => {
+			row.querySelector<HTMLElement>("[data-failed]")?.scrollIntoView({ block: "nearest" });
+		});
 		setOpen(true);
 		for (const { call } of failed) setItemOpen(id, `call:${call.toolCallId}`, true);
-		requestAnimationFrame(() =>
-			root.current?.querySelector<HTMLElement>("[data-failed]")?.scrollIntoView({ block: "nearest" }),
-		);
 	};
 	return (
-		<div data-activity="" className="text-[13px]" ref={root}>
+		<div data-activity="" className="text-[13px]">
 			<div className="flex min-h-8 items-center gap-2">
 				<button
 					type="button"
-					aria-expanded={target ? undefined : open}
-					title={target ? t("execution.open") : undefined}
+					aria-expanded={open}
 					onClick={toggle}
 					className="-ml-1.5 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				>
@@ -116,9 +108,7 @@ function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 							)}
 						</>
 					)}
-					{(!target || !failed.length) && (
-						<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
-					)}
+					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
 				</button>
 				{failed.length > 0 && (
 					<button
@@ -128,13 +118,12 @@ function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 					>
 						<TriangleAlert className="size-3.5" />
 						{t("tools.failures", { count: failed.length })}
-						{target && <ChevronRight className="size-3.5 text-muted-foreground" />}
 					</button>
 				)}
 			</div>
-			{open && (
-				<div className="my-1 ml-1.5 space-y-0.5 border-l border-primary/25 pl-4">
-					{group.steps.map((step) =>
+			<Collapse open={open} moveRows className="my-1 ml-1.5 space-y-0.5 border-l border-primary/25 pl-4">
+				{() =>
+					group.steps.map((step) =>
 						step.type === "thought" ? (
 							<ThinkingBlock key={step.key} id={step.key} text={step.text} streaming={step.streaming} />
 						) : (
@@ -147,9 +136,9 @@ function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 								awaitingApproval={pending.has(step.call.toolCallId)}
 							/>
 						),
-					)}
-				</div>
-			)}
+					)
+				}
+			</Collapse>
 		</div>
 	);
 }
@@ -157,7 +146,6 @@ function Activity({ usePanel, group, tools, pending, onToggle, cwd }: Props) {
 export const ProcessGroup = memo(
 	Activity,
 	(a, b) =>
-		a.usePanel === b.usePanel &&
 		a.pending === b.pending &&
 		a.cwd === b.cwd &&
 		a.onToggle === b.onToggle &&

@@ -40,12 +40,13 @@ export function ModelPicker({ session }: { session: SessionState }) {
 	return (
 		<ModelCombobox
 			align="start"
+			compact
 			value={session.model}
 			cwd={session.cwd}
 			allowTemporary={allowTemporary}
 			running={session.status === "running" && allowTemporary}
 			onChange={(model, level, sessionOnly) => void setModel(model, level, sessionOnly)}
-			className={`${toolbarButton} min-w-0 max-w-48 gap-1 [&>svg]:size-3.5`}
+			className={`${toolbarButton} min-w-0 max-w-64 gap-1 [&>svg]:size-3.5`}
 		/>
 	);
 }

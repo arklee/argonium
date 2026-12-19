@@ -1,7 +1,63 @@
-import { X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpRight, ChevronRight, ShieldAlert, SquareTerminal, X } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Collapse } from "@/components/Collapse";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+/** One line per batch. Only mount the individual commands and their timers on demand. */
+export function CommandDock({
+	label,
+	warning,
+	onOpenTasks,
+	children,
+}: {
+	label: string;
+	warning?: string;
+	onOpenTasks?: () => void;
+	children: () => ReactNode;
+}) {
+	const { t } = useTranslation();
+	const [open, setOpen] = useState(false);
+	return (
+		<div className="mb-2 overflow-hidden rounded-xl border bg-muted/30 text-xs">
+			<div
+				className={cn(
+					"flex items-center text-muted-foreground",
+					warning && "bg-amber-500/10 text-amber-800 dark:text-amber-300",
+				)}
+			>
+				<button
+					type="button"
+					aria-expanded={open}
+					onClick={() => setOpen(!open)}
+					className="flex h-7 min-w-0 flex-1 items-center gap-2 px-2.5 text-left hover:bg-muted/60"
+				>
+					{warning ? <ShieldAlert className="size-3.5 shrink-0" /> : <SquareTerminal className="size-3.5 shrink-0" />}
+					<span role={warning ? "status" : undefined} className="truncate tabular-nums" title={warning ?? label}>
+						{warning ?? label}
+					</span>
+					<ChevronRight className={cn("ml-auto size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+				</button>
+				{onOpenTasks && (
+					<Button
+						variant="ghost"
+						size="icon-xs"
+						className="mr-1"
+						title={t("jobs.title")}
+						aria-label={t("jobs.title")}
+						onClick={onOpenTasks}
+					>
+						<ArrowUpRight />
+					</Button>
+				)}
+			</div>
+			<Collapse open={open} className="max-h-[min(9rem,22dvh)] divide-y overflow-y-auto overscroll-contain border-t">
+				{children}
+			</Collapse>
+		</div>
+	);
+}
 
 // Only linger after a live → finished transition in this composer. Never replay the
 // session's history on open, and don't compare a remote gateway's clock with ours.

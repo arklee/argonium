@@ -9,7 +9,6 @@ import {
 	CircleStop,
 	ListTodo,
 	Loader2,
-	ShieldAlert,
 	Square,
 	SquareTerminal,
 } from "lucide-react";
@@ -17,7 +16,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { lazyFeature } from "@/components/lazyFeature";
-import { DismissTask, useDockTasks } from "@/components/TaskDock";
+import { CommandDock } from "@/components/TaskDock";
 import { formatDuration } from "@/lib/format";
 import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
 import { actionTitle } from "@/lib/transcript/tool-title";
@@ -90,8 +89,16 @@ function Controls({ sessionId, job, compact = false }: { sessionId: string; job:
 
 export function JobDock({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
-	const { live, recent, dismiss } = useDockTasks(session.jobs ?? [], (job) => job.status === "running");
-	if (!live.length && !recent.length) return null;
+	const live = session.jobs?.filter((job) => job.status === "running");
+	if (!live?.length) return null;
+	const background = live.filter((job) => job.background).length;
+	const label = [
+		t("jobs.commands", { count: live.length }),
+		background < live.length && `${t("jobs.foreground")} ${live.length - background}`,
+		background > 0 && `${t("jobs.background")} ${background}`,
+	]
+		.filter(Boolean)
+		.join(" · ");
 	const wider = live.filter(
 		(j) =>
 			j.permissionMode &&
@@ -99,67 +106,49 @@ export function JobDock({ session }: { session: SessionState }) {
 				? j.permissionMode !== "read-only"
 				: session.permissionMode === "workspace-write" && j.permissionMode === "full-access"),
 	);
-	const rows = [...wider, ...live.filter((job) => !wider.includes(job)), ...recent.reverse()];
 	return (
-		<div className="mb-2 overflow-hidden rounded-xl border bg-muted/30 text-xs">
-			{wider.length > 0 && (
-				<button
-					type="button"
-					className="flex w-full items-center gap-2 bg-amber-500/10 px-3 py-2 text-left font-medium text-amber-800 dark:text-amber-300"
-					onClick={() => useSidePanel.getState().show("jobs")}
-				>
-					<ShieldAlert className="size-4 shrink-0" />
-					<span role="status">{t("access.olderJobs", { count: wider.length })}</span>
-					<ChevronRight className="ml-auto size-3.5 shrink-0" />
-				</button>
-			)}
-			{!wider.length && rows.length > 1 && (
-				<button
-					type="button"
-					className="flex w-full items-center gap-2 border-b px-2.5 py-1.5 text-muted-foreground hover:text-foreground"
-					onClick={() => useSidePanel.getState().show("jobs")}
-				>
-					<ListTodo className="size-3.5" />
-					{t("jobs.title")} · {t("jobs.commands", { count: rows.length })}
-					<ChevronRight className="ml-auto size-3.5" />
-				</button>
-			)}
-			<div className="max-h-[min(7rem,16dvh)] divide-y overflow-y-auto overscroll-contain">
-				{rows.map((job) => {
-					const elevated = wider.includes(job);
-					const tool = job.toolCallId ? session.tools[job.toolCallId] : undefined;
-					const title = elevated
-						? job.command
-						: actionTitle({ kind: "shell", title: "bash", command: job.command }, tool?.args, "bash", t);
-					return (
-						<div key={job.id} className="flex min-h-9 items-center pr-1">
-							<button
-								type="button"
-								className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left hover:bg-muted"
-								title={job.command}
-								onClick={() => openLog(session.sessionId, job)}
-							>
-								<JobIcon job={job} />
-								<span className="min-w-0 flex-1 truncate" dir="auto">
-									{title}
-								</span>
-								{elevated && (
-									<span className="shrink-0 text-amber-700 dark:text-amber-300">
-										{t(job.permissionMode === "full-access" ? "chat.fullAccess" : "chat.workspaceWrite")}
-									</span>
-								)}
-								<JobStatus job={job} compact />
-								<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-							</button>
-							{job.status === "running" ? (
-								<Controls sessionId={session.sessionId} job={job} compact />
-							) : (
-								<DismissTask onClick={() => dismiss(job.id)} />
-							)}
-						</div>
-					);
-				})}
-			</div>
+		<CommandDock
+			key={session.sessionId}
+			label={label}
+			warning={wider.length ? t("access.olderJobs", { count: wider.length }) : undefined}
+			onOpenTasks={() => useSidePanel.getState().show("jobs")}
+		>
+			{() =>
+				[...wider, ...live.filter((job) => !wider.includes(job))].map((job) => (
+					<CommandRow key={job.id} job={job} session={session} elevated={wider.includes(job)} />
+				))
+			}
+		</CommandDock>
+	);
+}
+
+function CommandRow({ session, job, elevated }: { session: SessionState; job: SessionJob; elevated: boolean }) {
+	const { t } = useTranslation();
+	const tool = job.toolCallId ? session.tools[job.toolCallId] : undefined;
+	const title = elevated
+		? job.command
+		: actionTitle({ kind: "shell", title: "bash", command: job.command }, tool?.args, "bash", t);
+	return (
+		<div className="flex min-h-8 items-center pr-1">
+			<button
+				type="button"
+				className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left hover:bg-muted"
+				title={job.command}
+				onClick={() => openLog(session.sessionId, job)}
+			>
+				<JobIcon job={job} />
+				<span className="min-w-0 flex-1 truncate" dir="auto">
+					{title}
+				</span>
+				{elevated && (
+					<span className="shrink-0 text-amber-700 dark:text-amber-300">
+						{t(job.permissionMode === "full-access" ? "chat.fullAccess" : "chat.workspaceWrite")}
+					</span>
+				)}
+				<JobStatus job={job} compact />
+				<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+			</button>
+			<Controls sessionId={session.sessionId} job={job} compact />
 		</div>
 	);
 }

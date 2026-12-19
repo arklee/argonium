@@ -49,9 +49,45 @@
 
 [补丁](../packages/gateway/src/patch.ts)每个路径只接受一个文件头，支持多个修改块。新增和移动不能覆盖现有文件。原文和改后文本合计限 4 MiB。先验证全部修改，再依次落盘。外部程序仍可并发写入，磁盘错误可能留下部分更改，工具会报告已完成的路径。
 
+## Skills 与 MCP
+
+网关自己管理[资源目录](../packages/gateway/src/resources.ts)，不依赖 `pi-coding-agent` 或 `pi-mcp-adapter`。`$ARGONIUM_HOME` 默认是 `~/.argonium`。
+
+**Skills**　将一个技能放在 `skills/<name>/SKILL.md`。全局目录为 `$ARGONIUM_HOME/skills`、`~/.agents/skills`、`~/.claude/skills`；受信任的工作目录下依次检查 `.argonium/skills`、`.agents/skills`、`.claude/skills`。同名时项目优先，同一范围按上述顺序取第一个。不跟随技能目录内的符号链接。
+
+```markdown
+---
+
+name: review-diff
+description: Review the current git diff for missing tests and risky behavior.
+---
+
+先读 diff 和相关测试，再给出带文件位置的审查结论。
+```
+
+系统提示词只列名称、描述、路径；匹配时模型用 `read` 读取正文。`disable-model-invocation: true` 仅保留手动入口。输入 `/skill:review-diff 检查本次修改` 可显式展开；聊天记录显示原命令。会话顶部可开关技能和重新扫描。关闭命令补全不影响手动输入。技能不会增加命令权限，关闭技能也不等于限制对普通项目文件的读取。
+
+**MCP**　在设置的 MCP 页编辑或导入，也可以修改 `$ARGONIUM_HOME/mcp.json` 或 `<cwd>/.argonium/mcp.json`。支持 stdio 和 Streamable HTTP；当前读取文本和结构化结果，不包含 OAuth 登录、MCP Apps、图片返回或服务端提示词。`env` 和 `headers` 是字面值，不做 shell 插值，勿将凭据提交到项目仓库。
+
+```json
+{
+	"mcpServers": {
+		"docs": { "url": "https://example.org/mcp", "exposure": "deferred", "description": "Search product docs" },
+		"local": { "command": "my-mcp-server", "args": ["--stdio"], "exposure": "direct" }
+	}
+}
+```
+
+- 默认 `deferred`：会话起初只有服务器简述和 `tool_search`。精确名称优先，否则按 BM25 匹配，默认加载两个、最多三个。搜索不到时返回可分页的工具名，而不是判定工具不存在。用 `server` 指定服务、空查询浏览、`offset` 翻页、完整名称精确加载、`refresh: true` 强制更新指定服务。多于三个冷服务时，不会因一次通用搜索全部启动。每轮结束最多保留六个最近加载的工具定义，必要时可再次搜索。
+- `direct`：在发送消息前准备服务的全部可用工具，适合少量高频工具或不擅长搜索的模型。`hidden`：不注册工具，脚本也不能访问。会话顶部或 `/mcp` 的切换只覆盖本会话；设置页编辑服务器可保存默认模式。开启 Code Mode 后脚本可调用已注册的工具，仍走同一个审批入口。
+- [客户端](../packages/gateway/src/mcp-client.ts)按会话隔离连接，空闲十分钟关闭。工具目录按工作目录和服务器配置缓存，支持 `tools/list_changed` 更新；工具结果过长会截断。打开历史记录不启动进程。`tools/list` 本身就会启动本地命令，**只配置和信任自己审阅过的服务器**，全局配置也会在工作目录下启动。信任项目不代表批准后续工具操作。
+- 项目信任记录保存在网关侧；项目 MCP 文件内容变化后需重新确认。未信任项目不能启用其 Skills 和 MCP。只读模式、规划模式和子代理不执行 MCP。停用、隐藏、改变权限或替换服务后，旧审批不能用来调用新服务。
+
+设计参考：[Pi Skills](https://docs.pi.dev/latest/skills)、[pi-mcp-adapter 的缓存与懒连接](https://pi.dev/packages/pi-mcp-adapter)、[Codex 的直接/延迟分流](https://github.com/openai/codex/blob/8aedba0c4f5e0f52abb8e49388d9cc8b1f84ec1e/codex-rs/core/src/mcp_tool_exposure.rs#L158-L162)、[OpenCode 的工具目录保留](https://github.com/anomalyco/opencode/blob/ac31884e0c86bb879844f2832257c6fa8d503314/packages/core/src/mcp/index.ts#L758-L785)和 [Gemini CLI 的目录更新](https://github.com/google-gemini/gemini-cli/blob/84cf74b131c2fce9c57d6f7aa7fff2602149b146/packages/core/src/tools/mcp-client.ts#L508-L525)。
+
 ## 一次需要审批的调用
 
-1. [prompt.ts](../packages/gateway/src/prompt.ts) 组合角色、环境和指令文件。先读网关目录的 `AGENTS.md`，再由外向内读到工作目录，每层优先 `AGENTS.md`，其次 `CLAUDE.md`。这些是模型上下文。当前 `projects.setTrust` 只是空处理。
+1. [prompt.ts](../packages/gateway/src/prompt.ts) 组合角色、环境和指令文件。先读网关目录的 `AGENTS.md`，再由外向内读到工作目录，每层优先 `AGENTS.md`，其次 `CLAUDE.md`。这些指令文件不受 Skills 与 MCP 的项目信任开关影响。
 2. [openEngine](../packages/gateway/src/engine.ts) 注册读写编辑、命令、交互、子代理等工具。工具任务进入 `Approvals` 扩展的 `beforeTool`。例如需要人工决定的写入会先尝试生成[差异预览](../packages/gateway/src/diffs.ts)，然后记录待决项，等待 Durable 信号，期限一天。这里没有预先拉起一个空等审批的命令进程。
 3. [投影](../packages/gateway/src/project.ts)把待决项变成 `pendingInteractions`。主会话用休眠任务过滤过期项，子代理的审批也可出现在父会话。[PendingInteractions](../packages/web/src/components/PendingInteractions.tsx) 检查连接、同步和成员权限，提交 `interactions.respond`。
 4. `SessionRegistry.respond` 检查当前是否还在等待，按任务找到原调用，通过 `answerApproval` 或 `answerQuestion` 发信号。正常重复回答只有首次送达返回 `accepted: true`。重启时 Durable 重新执行等待中的判断，重建内存里的待决项。网关的进程内字典本身不持久化。

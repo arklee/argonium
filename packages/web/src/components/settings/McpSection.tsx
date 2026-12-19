@@ -1,14 +1,22 @@
 /**
  * Settings → MCP (decisions D16): the servers in the global mcp.json and, in project scope, the
- * project's `.argon/mcp.json`, plus whether new sessions start with each server on. Each session can
+ * project's mcp.json, plus whether new sessions start with each server on. Each session can
  * still switch servers for itself in the composer.
  */
 
-import type { McpConfigFile, McpConfigServer, McpConfigTarget, McpServerForm, MethodResult } from "@argonium/shared";
+import type {
+	McpConfigFile,
+	McpConfigServer,
+	McpConfigTarget,
+	McpExposure,
+	McpServerForm,
+	MethodResult,
+} from "@argonium/shared";
 import { FileJson, Loader2, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { createContext, type FormEvent, type ReactNode, use, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { McpExposureSelect } from "@/components/McpExposureSelect";
 import { JsonFileEditor } from "@/components/settings/ModelsJsonEditor";
 import { Group, Loading, ScopeSwitch } from "@/components/settings/parts";
 import { Badge } from "@/components/ui/badge";
@@ -64,7 +72,7 @@ export function McpSection({ service, config: mcp }: { service: McpConfig; confi
 
 	return (
 		<Service value={service}>
-			<ScopeSwitch />
+			<ScopeSwitch mcp />
 			{projectTarget && mcp.project ? (
 				<ProjectView global={mcp.global} project={mcp.project} target={projectTarget} {...actions} onJson={setJson} />
 			) : (
@@ -295,11 +303,6 @@ function ServerRow({
 							{server.form.transport === "stdio" ? "stdio" : "HTTP"}
 						</Badge>
 					)}
-					{server.authProvider && (
-						<Badge variant="outline" className="shrink-0 font-normal">
-							{t("settings.mcp.authProvider", { provider: server.authProvider })}
-						</Badge>
-					)}
 				</div>
 				<div
 					className="mt-0.5 truncate font-mono text-xs text-muted-foreground"
@@ -435,6 +438,9 @@ function ServerDialog({
 	const { t } = useTranslation();
 	const form = server?.form;
 	const [name, setName] = useState(server?.name ?? "");
+	const [exposure, setExposure] = useState<McpExposure>(
+		server?.exposure === "direct" || server?.exposure === "hidden" ? server.exposure : "deferred",
+	);
 	const [transport, setTransport] = useState<McpServerForm["transport"]>(form?.transport ?? "stdio");
 	const [command, setCommand] = useState(form?.transport === "stdio" ? form.command : "");
 	const [args, setArgs] = useState(form?.transport === "stdio" ? (form.args ?? []).join("\n") : "");
@@ -486,6 +492,7 @@ function ServerDialog({
 				name: trimmed,
 				...(server ? { previousName: server.name } : {}),
 				form: built,
+				exposure,
 				create: !server,
 			});
 			await service.refresh();
@@ -507,7 +514,7 @@ function ServerDialog({
 
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="sm:max-w-lg">
+			<DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>{server ? t("settings.mcp.editor.titleEdit") : t("settings.mcp.editor.titleAdd")}</DialogTitle>
 					<DialogDescription>
@@ -527,6 +534,10 @@ function ServerDialog({
 						t("settings.mcp.editor.nameHint"),
 						<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus spellCheck={false} />,
 					)}
+					<div className="flex items-center justify-between gap-2 text-sm">
+						{t("mcp.exposure")}
+						<McpExposureSelect value={exposure} onChange={setExposure} disabled={busy || service.offline} />
+					</div>
 					<fieldset className="m-0 flex rounded-lg border-0 bg-muted p-0.5">
 						<legend className="sr-only">{t("settings.mcp.editor.transport")}</legend>
 						{(["stdio", "http"] as const).map((value) => (
@@ -578,7 +589,7 @@ function ServerDialog({
 								<Textarea
 									value={env}
 									onChange={(e) => setEnv(e.target.value)}
-									placeholder="API_TOKEN=${API_TOKEN}"
+									placeholder="LOG_LEVEL=info"
 									rows={2}
 									className="font-mono text-xs md:text-xs"
 									spellCheck={false}
@@ -594,7 +605,7 @@ function ServerDialog({
 						<>
 							{field(
 								t("settings.mcp.editor.url"),
-								t("settings.mcp.editor.oauthHint"),
+								undefined,
 								<Input
 									value={url}
 									onChange={(e) => setUrl(e.target.value)}
@@ -609,7 +620,7 @@ function ServerDialog({
 								<Textarea
 									value={headers}
 									onChange={(e) => setHeaders(e.target.value)}
-									placeholder="Authorization: Bearer ${DOCS_TOKEN}"
+									placeholder="X-Client: Argonium"
 									rows={2}
 									className="font-mono text-xs md:text-xs"
 									spellCheck={false}

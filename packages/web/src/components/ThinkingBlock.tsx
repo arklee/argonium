@@ -2,6 +2,7 @@ import { Brain, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
 import { Markdown } from "@/components/Markdown";
+import { ShimmerText } from "@/components/ShimmerText";
 import { PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
 import { useSteady } from "@/lib/steady";
 import { thoughtTitle } from "@/lib/transcript/build";
@@ -33,9 +34,11 @@ export function ThinkingBlock({ id, text, streaming }: { id: string; text: strin
 				className={cn("group/think", PROCESS_ROW, PROCESS_ROW_HOVER)}
 			>
 				<Brain className="size-3.5 shrink-0" />
-				<span className={cn("shrink-0", streaming && "argon-shimmer")}>
-					{streaming ? t("chat.thinkingInProgress") : t("chat.thought")}
-				</span>
+				{streaming ? (
+					<ShimmerText className="shrink-0">{t("chat.thinkingInProgress")}</ShimmerText>
+				) : (
+					<span className="shrink-0">{t("chat.thought")}</span>
+				)}
 				{heading && <span className="min-w-0 truncate text-muted-foreground/75">· {heading}</span>}
 				<ChevronRight
 					className={cn(

@@ -21,7 +21,7 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-function setupAudioEnv() {
+function setupAudioEnv(platform = "", vendor = "", maxTouchPoints = 0) {
 	const worklet = deferred<void>();
 	const trackStop = vi.fn();
 	const contextClose = vi.fn(async () => undefined);
@@ -34,6 +34,9 @@ function setupAudioEnv() {
 	const getUserMediaDeferred = deferred<MediaStream>();
 
 	vi.stubGlobal("navigator", {
+		platform,
+		vendor,
+		maxTouchPoints,
 		mediaDevices: {
 			getUserMedia: vi.fn(() => getUserMediaDeferred.promise),
 		},
@@ -59,6 +62,7 @@ function setupAudioEnv() {
 		"AudioWorkletNode",
 		class {
 			port = port;
+			connect = vi.fn();
 			disconnect = nodeDisconnect;
 		},
 	);
@@ -70,21 +74,76 @@ function setupAudioEnv() {
 	const grantMic = () => {
 		getUserMediaDeferred.resolve({
 			getTracks: () => [{ stop: trackStop }],
+			getAudioTracks: () => [{ enabled: true, muted: false, readyState: "live" }],
 		} as unknown as MediaStream);
 	};
-	const emitPcm = (samples = 2400) => {
-		const pcm = new Int16Array(samples);
-		port.onmessage?.({ data: { pcm, peak: 0.5 } } as MessageEvent<{ pcm: Int16Array; peak: number }>);
+	const emitPcm = (samples = 2400, value = 16384) => {
+		const pcm = new Int16Array(samples).fill(value);
+		port.onmessage?.({ data: { pcm, peak: Math.abs(value) / 32768 } } as MessageEvent<{
+			pcm: Int16Array;
+			peak: number;
+		}>);
 	};
 
 	return { worklet: worklet.promise, grantMic, emitPcm, trackStop, contextClose, contextResume };
 }
 
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 describe("startDictation", () => {
+	it.each(["permission", "first input", "ready", "cancelled"])(
+		"reports only stalled local startup, not a pending gateway (%s)",
+		async (stage) => {
+			vi.useFakeTimers();
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const env = setupAudioEnv();
+			const request = vi.fn(() => new Promise(() => {}));
+			const controller = new AbortController();
+			const pending = startDictation({ request } as unknown as AgentClient, { signal: controller.signal });
+			if (stage !== "permission") {
+				env.grantMic();
+				await pending;
+			}
+			if (stage === "ready") env.emitPcm();
+			if (stage === "cancelled") controller.abort();
+			await vi.advanceTimersByTimeAsync(3000);
+			if (stage === "ready" || stage === "cancelled") expect(warn).not.toHaveBeenCalled();
+			else {
+				expect(warn).toHaveBeenCalledWith(
+					expect.stringContaining("[dictation]"),
+					expect.objectContaining({
+						microphone: stage === "permission" ? "pending" : "live",
+						workletReady: true,
+						connected: stage !== "permission",
+					}),
+				);
+			}
+			controller.abort();
+			if (stage === "permission") await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		},
+	);
+
+	it.each([
+		["MacIntel", "Apple Computer, Inc.", 0, false],
+		["MacIntel", "Apple Computer, Inc.", 5, true],
+		["MacIntel", "Google Inc.", 0, true],
+		["Win32", "Google Inc.", 0, true],
+	] as const)("sets echo cancellation for %s / %s / %i touch points", async (os, vendor, touch, echo) => {
+		const env = setupAudioEnv(os, vendor, touch);
+		const request = vi.fn(async () => ({ streamId: "mic" }));
+		const pending = startDictation({ request } as unknown as AgentClient);
+		env.grantMic();
+		const recording = await pending;
+		expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+			audio: { channelCount: 1, echoCancellation: echo, noiseSuppression: true, autoGainControl: true },
+		});
+		recording.cancel();
+	});
+
 	it("detects missing capture support before prompting or opening a stream", async () => {
 		setupAudioEnv();
 		const request = vi.fn();
@@ -116,8 +175,9 @@ describe("startDictation", () => {
 		const controller = new AbortController();
 		const pending = startDictation({ request } as unknown as AgentClient, { signal: controller.signal });
 		controller.abort();
-		permission.resolve();
 		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		permission.resolve();
+		await Promise.resolve();
 		expect(request).not.toHaveBeenCalled();
 		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
 	});
@@ -140,8 +200,37 @@ describe("startDictation", () => {
 		await Promise.resolve();
 		expect(onError).not.toHaveBeenCalled();
 		expect(env.trackStop).toHaveBeenCalledOnce();
-		expect(env.contextClose).not.toHaveBeenCalled();
-		expect(env.contextResume).not.toHaveBeenCalled();
+		expect(env.contextClose).toHaveBeenCalledOnce();
+		expect(env.contextResume).toHaveBeenCalledOnce();
+	});
+
+	it("prepares the worklet during mic startup and flushes the first word even when finished before connection", async () => {
+		const env = setupAudioEnv();
+		const opening = deferred<{ streamId: string }>();
+		const onLevel = vi.fn();
+		const chunks: Buffer[] = [];
+		const request = vi.fn(async (method: string, params: { data: string }) => {
+			if (method === "audio.start") return opening.promise;
+			if (method === "audio.append") chunks.push(Buffer.from(params.data, "base64"));
+			return { text: "hello" };
+		});
+		const pending = startDictation({ request } as unknown as AgentClient, { onLevel });
+		await env.worklet;
+		env.grantMic();
+		const rec = await pending;
+		env.emitPcm(2400, 0);
+		expect(onLevel).not.toHaveBeenCalled();
+		env.emitPcm(2400, 10);
+		expect(onLevel).toHaveBeenCalledOnce();
+		env.emitPcm(21600, 2000);
+		const finishing = rec.finish();
+		expect(chunks).toHaveLength(0);
+		opening.resolve({ streamId: "mic" });
+		await expect(finishing).resolves.toBe("hello");
+		const data = Buffer.concat(chunks);
+		expect(data.length).toBe(52800);
+		expect(data.readInt16LE(4800)).toBe(10);
+		expect(data.readInt16LE(9600)).toBe(2000);
 	});
 
 	it("drops queued chunks on cancel without sending audio.append and sends audio.cancel", async () => {
@@ -267,10 +356,24 @@ describe("dictation bound to the initiating composer", () => {
 		await Promise.resolve();
 		mic.target.abort();
 		expect(mic.calls()).toEqual(["audio.start", "audio.cancel"]);
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 		mic.grantMic();
+		await Promise.resolve();
+		expect(mic.trackStop).toHaveBeenCalledOnce();
+		expect(mic.contextClose).toHaveBeenCalledOnce();
+		expect(mic.calls()).toEqual(["audio.start", "audio.cancel"]);
+	});
+
+	it("cancels even when the audio context never resumes", async () => {
+		const mic = recording();
+		mic.contextResume.mockReturnValueOnce(new Promise<undefined>(() => {}));
+		const pending = mic.start();
+		mic.grantMic();
+		await mic.worklet;
+		mic.target.abort();
 		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 		expect(mic.trackStop).toHaveBeenCalledOnce();
-		expect(mic.contextResume).not.toHaveBeenCalled();
+		expect(mic.contextClose).toHaveBeenCalledOnce();
 		expect(mic.calls()).toEqual(["audio.start", "audio.cancel"]);
 	});
 
@@ -283,7 +386,7 @@ describe("dictation bound to the initiating composer", () => {
 		expect(mic.trackStop).toHaveBeenCalledOnce();
 		expect(mic.contextClose).toHaveBeenCalledOnce();
 		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-		expect(mic.contextResume).not.toHaveBeenCalled();
+		expect(mic.contextResume).toHaveBeenCalledOnce();
 		expect(mic.calls()).toEqual(["audio.start", "audio.cancel"]);
 	});
 

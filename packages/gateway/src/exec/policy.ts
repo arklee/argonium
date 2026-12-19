@@ -25,6 +25,10 @@ export interface ExecPolicy {
 
 /** Keys and tokens other programs keep under the home directory. */
 const SECRETS = [".ssh", ".aws", ".config/gcloud", ".azure", ".kube", ".docker/config.json", ".netrc", ".gnupg"];
+export const protectedPaths = (home: string, userHome = homedir()) => [
+	home,
+	...SECRETS.map((path) => join(userHome, path)),
+];
 /** Where package managers download to; without them an install fails for no reason a model can see. */
 const CACHES = [
 	".npm",
@@ -91,9 +95,7 @@ export function policyFor(session: { mode: PermissionMode; cwd: string; home: st
 		// nothing to protect, and `git init` has to be able to make one.
 		writeDeny: git ? unique([join(git, "hooks")]) : [],
 		// A project cannot be hidden from its own session: one that lies in a protected folder stays readable.
-		readDeny: unique([session.home, ...SECRETS.map((path) => join(userHome, path))]).filter(
-			(deny) => !within(cwd, deny),
-		),
+		readDeny: unique(protectedPaths(session.home, userHome)).filter((deny) => !within(cwd, deny)),
 		network: session.mode === "read-only" ? "deny" : "open",
 	};
 }

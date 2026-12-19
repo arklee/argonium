@@ -37,6 +37,7 @@ export interface ClientConnection {
 	/** The person behind this connection; the gateway's own token is the owner. */
 	readonly userId: string;
 	readonly via: "direct" | "relay";
+	readonly loopback?: boolean;
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
 	/** Run when this client goes away, to drop what it subscribed to. */
@@ -216,6 +217,7 @@ export function createGatewayServer(options: {
 					...(device ? { deviceId: device.id } : {}),
 					userId: device ? devices.userOf(device) : OWNER_ID,
 					via: transport.via,
+					loopback: transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, "")),
 					send: (pushed) => {
 						if (clients.has(transport)) sendFrame(transport, pushed);
 					},
@@ -229,15 +231,23 @@ export function createGatewayServer(options: {
 					minProtocolVersion: MIN_PROTOCOL_VERSION,
 					environment:
 						role === "member"
-							? { ...options.environment, hostname: "", homeDir: "", sandbox: { supported: false } }
+							? {
+									...options.environment,
+									hostname: "",
+									homeDir: "",
+									folderlessDefaultRoot: undefined,
+									sandbox: { supported: false },
+								}
 							: options.environment,
 					instanceId,
 					capabilities:
 						role === "member"
 							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member"]
 							: [
-									...options.capabilities.filter(
-										(c) => role === "owner" || !["aiServices", "onboarding", "subagents.customize"].includes(c),
+									...options.capabilities.filter((c) =>
+										c === "skydive.offer"
+											? role === "owner" && client?.loopback
+											: role === "owner" || !["aiServices", "onboarding", "subagents.customize"].includes(c),
 									),
 									"collaboration.roles",
 									...(role === "owner" ? ["collaboration.owner"] : []),

@@ -9,6 +9,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 		this.paced = paced;
 		this.packet = pcm ? new Int16Array(paced ? 480 : 1200) : null;
 		this.count = 0;
+		this.peak = this.samples = 0;
 		this.leading = true;
 		this.weight = this.sum = 0;
 		this.port.onmessage = ({data}) => {
@@ -20,6 +21,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 				this.muted = data.muted;
 				this.epoch = data.epoch;
 				this.read = this.write = this.quiet = this.count = 0;
+				this.peak = this.samples = 0;
 				this.leading = true;
 				this.weight = this.sum = 0;
 				this.queue.fill(0);
@@ -63,16 +65,17 @@ class LiveBuffer extends AudioWorkletProcessor {
 			this.port.postMessage("overflow");
 			return false;
 		}
-		for (const x of input) q[this.write++ % q.length] = x;
-		if (this.leading) {
-			for (const x of input) {
-				if (Math.abs(x) >= 0.001) {
-					this.leading = false;
-					break;
-				}
-			}
-			// Preserve a short lead-in even if the first syllable is quiet.
-			if (this.leading) this.read = Math.max(this.read, this.write - Math.round(sampleRate * 0.15));
+		for (const x of input) {
+			q[this.write++ % q.length] = x;
+			this.peak = Math.max(this.peak, Math.abs(x));
+		}
+		// Only trim digital silence. Quiet speech during device gain ramp-up is still audio.
+		if (this.peak > 0) this.leading = false;
+		if (this.leading) this.read = Math.max(this.read, this.write - Math.round(sampleRate * 0.15));
+		this.samples += input.length;
+		if (this.samples >= sampleRate * 0.075) {
+			this.port.postMessage({peak: this.peak, samples: this.samples, epoch: this.epoch});
+			this.samples = this.peak = 0;
 		}
 		if (!this.ready) return true;
 		this.leading = false;
@@ -91,7 +94,7 @@ class LiveBuffer extends AudioWorkletProcessor {
 		for (let i = 0; i < out.length; i++) {
 			const limit = this.write - (out.length - i);
 			while (budget > 0 && this.read < limit && this.quiet >= sampleRate * 0.35
-				&& Math.abs(q[Math.floor(this.read) % q.length]) < 0.001) {
+				&& q[Math.floor(this.read) % q.length] === 0) {
 				this.read = Math.floor(this.read) + 1;
 				budget--;
 			}

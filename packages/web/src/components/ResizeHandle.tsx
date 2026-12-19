@@ -67,10 +67,27 @@ export function ResizeHandle({
 					const restore = { cursor: body.cursor, userSelect: body.userSelect };
 					body.cursor = "col-resize";
 					body.userSelect = "none";
-					const onMove = (move: PointerEvent) => onResize(startWidth + (move.clientX - startX) * direction);
+					// High polling-rate mice can deliver several moves before the next paint.
+					let frame: number | undefined;
+					let latest = startX;
+					let applied = startX;
+					const apply = () => {
+						frame = undefined;
+						if (latest === applied) return;
+						applied = latest;
+						onResize(startWidth + (latest - startX) * direction);
+					};
+					const onMove = (move: PointerEvent) => {
+						latest = move.clientX;
+						frame ??= requestAnimationFrame(apply);
+					};
 					const onEnd = (end: PointerEvent) => {
+						if (frame !== undefined) cancelAnimationFrame(frame);
 						// The release point counts too: coalesced or synthetic drags may send few moves.
-						if (end.type === "pointerup" && end.clientX !== startX) onMove(end);
+						if (end.type === "pointerup") {
+							latest = end.clientX;
+							apply();
+						}
 						handle.removeEventListener("pointermove", onMove);
 						handle.removeEventListener("pointerup", onEnd);
 						handle.removeEventListener("pointercancel", onEnd);

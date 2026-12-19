@@ -174,6 +174,7 @@ export class AiServices {
 					provider: p,
 					type: "provider",
 					ready: p.enabled !== false && p.auth.configured && !!official,
+					...(kind === "voice" && codex && p.stored === "oauth" && { codexOAuth: true }),
 					...(kind === "image" && {
 						image: {
 							route: codex

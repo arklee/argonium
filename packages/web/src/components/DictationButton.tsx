@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { useVoiceMeter, VoiceMeter } from "@/components/VoiceMeter";
 import { captureComposer } from "@/lib/composer-insert";
 import { dictationHint, startDictation } from "@/lib/dictation";
 import { getClient, useApp } from "@/stores/app";
@@ -66,7 +67,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 	const { t } = useTranslation();
 	const available = useDictationAvailable();
 	const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-	const [levels, setLevels] = useState<number[]>(() => Array(BARS).fill(0));
+	const { meter, reset, push } = useVoiceMeter(BARS);
 	const [now, setNow] = useState(0);
 	const active = useRef<AbortController | undefined>(undefined);
 	const cancel = () => active.current?.abort();
@@ -76,21 +77,25 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 		return () => active.current?.abort();
 	}, [available]);
 
-	const recording = phase.kind === "recording";
+	const capturing = phase.kind === "starting" || phase.kind === "recording";
 	useEffect(() => {
-		if (!recording) return;
-		const timer = setInterval(() => setNow(Date.now()), 250);
+		if (!capturing) return;
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
 				e.preventDefault();
 				active.current?.abort();
 			}
 		};
-		window.addEventListener("keydown", onKey);
-		return () => {
-			clearInterval(timer);
-			window.removeEventListener("keydown", onKey);
-		};
+		// Claim Escape before the global shortcut can stop a running task.
+		window.addEventListener("keydown", onKey, true);
+		return () => window.removeEventListener("keydown", onKey, true);
+	}, [capturing]);
+
+	const recording = phase.kind === "recording";
+	useEffect(() => {
+		if (!recording) return;
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
 	}, [recording]);
 
 	if (available === undefined) return children ?? null;
@@ -112,7 +117,7 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 			{ once: true },
 		);
 		setPhase({ kind: "starting" });
-		setLevels(Array(BARS).fill(0));
+		reset();
 		const fail = (error: unknown) => {
 			if (signal.aborted) return;
 			controller.abort();
@@ -125,53 +130,62 @@ export function DictationButton({ sessionId, children }: { sessionId: string; ch
 			});
 		};
 		try {
+			const finish = async () => {
+				if (signal.aborted) return;
+				setPhase({ kind: "transcribing" });
+				try {
+					const text = (await started.finish()).trim();
+					if (signal.aborted) return;
+					if (text) target.insert(text, "transcript");
+					else toast(t("dictation.empty"));
+				} catch (error) {
+					fail(error);
+				} finally {
+					controller.abort();
+				}
+			};
 			// No language hint: people often mix languages, and the provider detects it.
+			let first = true;
 			const started = await startDictation(client, {
 				signal,
 				onHide: () => controller.abort(),
-				onLevel: (peak) => setLevels((list) => [...list.slice(1), Math.min(1, peak * 1.6)]),
-				onError: fail,
-			});
-			if (signal.aborted) return;
-			const since = Date.now();
-			setNow(since);
-			setPhase({
-				kind: "recording",
-				since,
-				async finish() {
+				onLevel: (peak) => {
 					if (signal.aborted) return;
-					setPhase({ kind: "transcribing" });
-					try {
-						const text = (await started.finish()).trim();
-						if (signal.aborted) return;
-						if (text) target.insert(text, "transcript");
-						else toast(t("dictation.empty"));
-					} catch (error) {
-						fail(error);
-					} finally {
-						controller.abort();
+					if (first) {
+						first = false;
+						const since = Date.now();
+						setNow(since);
+						setPhase({ kind: "recording", since, finish });
 					}
+					push(peak);
 				},
+				onError: fail,
 			});
 		} catch (error) {
 			fail(error);
 		}
 	};
 
-	if (phase.kind === "recording") {
+	if (phase.kind === "starting") {
+		return (
+			<Button
+				variant="ghost"
+				size="sm"
+				aria-label={t("dictation.cancel")}
+				title={t("dictation.cancel")}
+				onClick={cancel}
+			>
+				<Loader2 className="animate-spin" />
+				{t("liveVoice.openingMic")}
+				<X />
+			</Button>
+		);
+	}
+	if (recording) {
 		return (
 			<div className="flex items-center gap-1 rounded-full bg-muted/70 py-0.5 pr-0.5 pl-2.5">
 				<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-red-500" />
-				<div className="flex h-5 items-center gap-[2px]" aria-hidden>
-					{levels.map((level, i) => (
-						<span
-							// biome-ignore lint/suspicious/noArrayIndexKey: fixed-length meter
-							key={i}
-							className="w-[2px] rounded-full bg-foreground/70 transition-[height] duration-100"
-							style={{ height: `${Math.max(2, level * 20)}px` }}
-						/>
-					))}
-				</div>
+				<VoiceMeter meter={meter} className="h-5 text-foreground/70" />
 				<span className="w-9 text-right font-mono text-xs text-muted-foreground tabular-nums">
 					{formatElapsed(now - phase.since)}
 				</span>

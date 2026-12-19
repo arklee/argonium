@@ -493,6 +493,30 @@ async function main() {
 		JSON.stringify(sessions.map((s) => s.firstMessage)),
 	);
 
+	const chatRoot = join(approvalDir, "chats");
+	await a.client.request("settings.update", { argon: { folderlessRoot: chatRoot } });
+	const chat = (await a.client.request("sessions.create", { folderless: true })).state;
+	const blank = (await b.client.request("sessions.create", { folderless: true })).state;
+	check(
+		"无文件夹会话各自使用新目录，且不进入项目列表",
+		a.client.hasCapability("sessions.folderless") &&
+			!!chat.folderless &&
+			!!blank.folderless &&
+			chat.cwd !== blank.cwd &&
+			dirname(chat.cwd) === realpathSync(chatRoot) &&
+			!(await a.client.request("projects.list", {})).projects.some((p) => [chat.cwd, blank.cwd].includes(p.cwd)),
+	);
+	await b.client.request("sessions.delete", { sessionPath: blank.sessionPath! });
+	check("删除空会话清理空目录", !existsSync(blank.cwd));
+	const file = join(chat.cwd, "note.txt");
+	writeFileSync(file, "keep");
+	const clone = await b.client.request("sessions.clone", { sessionId: chat.sessionId });
+	const originalChat = { sessionPath: chat.sessionPath! };
+	const info = await b.client.request("sessions.folderlessInfo", originalChat);
+	await a.client.request("sessions.delete", { ...originalChat, deleteFolder: true });
+	check("复制的会话仍在使用时不删除文件夹", info.sharedWith === 1 && existsSync(file));
+	await a.client.request("settings.update", { argon: { folderlessRoot: "" } });
+
 	// 4. approval: both see it, first answer wins
 	await a.prompt("!echo approved-run", "m2");
 	await a.until("approval", () => a.state.pendingInteractions.length === 1);
@@ -547,6 +571,15 @@ async function main() {
 	await a.respond("allow");
 	await a.until("answer", () => a.idle() && a.lastAnswer().includes("after-restart"));
 	check("重启后批准，任务继续完成", true, short(a.lastAnswer()));
+
+	const restored = (await a.client.request("sessions.open", clone)).state;
+	const chatPreview = await a.client.request("sessions.folderlessInfo", clone);
+	check(
+		"切换存放位置、重启后仍可打开原会话及预览文件",
+		!!restored.folderless && restored.cwd === chat.cwd && chatPreview.files === 1 && chatPreview.bytes === 4,
+	);
+	await a.client.request("sessions.delete", { ...clone, deleteFolder: true });
+	check("明确确认后清理最后一个会话的目录", !existsSync(chat.cwd) && existsSync(chatRoot));
 
 	// 7. kill -9 while a tool is running (bash is not replay-safe)
 	await a.prompt("!echo started; sleep 30; echo finished", "m5");

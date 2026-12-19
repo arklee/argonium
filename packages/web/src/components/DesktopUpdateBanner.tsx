@@ -54,7 +54,10 @@ export function DesktopUpdateBanner() {
 			{downloading && (
 				<div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
 					{percent !== undefined ? (
-						<div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+						<div
+							className="h-full origin-left rounded-full bg-primary transition-transform"
+							style={{ transform: `scaleX(${percent / 100})` }}
+						/>
 					) : (
 						<div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />
 					)}

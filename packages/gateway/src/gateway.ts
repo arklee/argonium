@@ -8,6 +8,7 @@ import { AuthFlows } from "./auth.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
+import { defaultChatRoot } from "./folderless.ts";
 import { CAPABILITIES, createHandler } from "./methods.ts";
 import { connectRelay } from "./relay.ts";
 import { createGatewayServer, type GatewayServer } from "./server.ts";
@@ -33,6 +34,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		hostname: hostname(),
 		platform: platform(),
 		homeDir: homedir(),
+		folderlessDefaultRoot: defaultChatRoot(config.home),
 		argonVersion: gatewayVersion,
 		piVersion: "durable-1.10.0",
 		sandbox: engine.sandbox.support,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { groupByProject, visibleProjects } from "@/lib/session-order";
 import { useApp } from "@/stores/app";
+import { orderedProjects } from "@/stores/project-layout";
 import { showQuickOpen } from "@/stores/quick-open";
 import { openSettings } from "@/stores/settings";
 import { useSidePanel } from "@/stores/side-panel";
@@ -62,9 +62,7 @@ export function useGlobalShortcuts() {
 				}
 			} else if (mod && event.altKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
 				event.preventDefault();
-				const sessions = visibleProjects(groupByProject(state.sessions, state.projects, state.search)).flatMap(
-					(group) => group.sessions,
-				);
+				const sessions = orderedProjects(state, state.search).flatMap(({ group }) => group.sessions);
 				const index = sessions.findIndex((s) => s.sessionId === state.activeSessionId);
 				const next = sessions[index + (event.key === "ArrowUp" ? -1 : 1)];
 				if (next && !state.openingSession) void state.openSession(next);

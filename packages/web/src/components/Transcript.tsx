@@ -1,6 +1,6 @@
 import type { BranchPoint, SessionState, TranscriptItem } from "@argonium/shared";
 import { ArrowDown, CircleAlert, Compass, MessageCircleQuestion } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type HTMLAttributes, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 import { useReading } from "@/components/conversation/useReading";
@@ -24,10 +24,11 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { reducedMotion } from "@/lib/smooth-text";
 import { useLinger } from "@/lib/steady";
 import { type TranscriptActions, transcriptActions } from "@/lib/transcript/actions";
 import { projectSegments, turnDiffFor } from "@/lib/transcript/build";
-import { liveStatus, projectRows } from "@/lib/transcript/rows";
+import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import type { CallRef, Row, Segment, Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
@@ -95,6 +96,35 @@ interface Projection {
 	rows: ReturnType<typeof projectRows>;
 }
 
+function TranscriptRow({
+	row,
+	appended,
+	render,
+	...props
+}: HTMLAttributes<HTMLDivElement> & {
+	row: Row;
+	appended: boolean;
+	render: (row: Row, fresh: boolean) => ReactNode;
+}) {
+	const { t } = useTranslation();
+	// Latch once per keyed mount: token updates must neither restart nor cut short the entrance.
+	const [fresh] = useState(() => appended && !reducedMotion());
+	return (
+		<div {...props} data-arriving={fresh || undefined}>
+			<RenderBoundary
+				fallback={() => (
+					<div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+						<CircleAlert className="size-3.5" />
+						{t("chat.renderFailed")}
+					</div>
+				)}
+			>
+				{render(row, fresh)}
+			</RenderBoundary>
+		</div>
+	);
+}
+
 interface Conversation {
 	items: readonly TranscriptItem[];
 	running: boolean;
@@ -133,7 +163,6 @@ export function Transcript({ session, compact }: { session: SessionState; compac
 			running={session.status === "running"}
 			compact={compact}
 			session={session}
-			activityPanel={active && !compact}
 			sendingItem={sendingItem}
 			actions={actions}
 		/>
@@ -141,7 +170,6 @@ export function Transcript({ session, compact }: { session: SessionState; compac
 }
 
 interface ViewProps extends Conversation {
-	activityPanel?: boolean;
 	session?: Pick<
 		SessionState,
 		| "sessionId"
@@ -159,7 +187,7 @@ interface ViewProps extends Conversation {
 }
 
 /** Both sources use the same grouping, streaming, virtualization and scroll anchoring. */
-function TranscriptView({ items, running: active, compact, session, sendingItem, actions, activityPanel }: ViewProps) {
+function TranscriptView({ items, running: active, compact, session, sendingItem, actions }: ViewProps) {
 	const { t } = useTranslation();
 	const sessionId = session?.sessionId;
 	const sessionTools = session?.tools ?? emptyTools;
@@ -277,7 +305,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const { list, cache, scroller, located, anchorGroup, showScrollToBottom, scrollToBottom, onScroll, events, follow } =
 		useReading(rows, sessionId, compact, !!sendingItem);
 	const lastFooterKey = rows.findLast((row) => row.kind === "footer")?.key;
-	const renderRowContent = (row: Row) => {
+	const renderRow = (row: Row, fresh: boolean) => {
 		switch (row.kind) {
 			case "user":
 			case "notice":
@@ -294,7 +322,6 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 			case "group":
 				return (
 					<ProcessGroup
-						usePanel={activityPanel}
 						group={row.group}
 						onToggle={anchorGroup}
 						cwd={session?.cwd}
@@ -305,7 +332,13 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 			case "reply":
 				return (
 					<div className="conversation-text">
-						<Markdown text={row.reply.text} streaming={row.reply.streaming} cwd={session?.cwd} allowFiles={!!session} />
+						<Markdown
+							text={row.reply.text}
+							streaming={row.reply.streaming}
+							reveal={fresh}
+							cwd={session?.cwd}
+							allowFiles={!!session}
+						/>
 					</div>
 				);
 			case "turnNotice":
@@ -342,18 +375,6 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				return <StatusLine status={row.status} startedAt={row.startedAt} />;
 		}
 	};
-	const renderRow = (row: Row) => (
-		<RenderBoundary
-			fallback={() => (
-				<div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-					<CircleAlert className="size-3.5" />
-					{t("chat.renderFailed")}
-				</div>
-			)}
-		>
-			{renderRowContent(row)}
-		</RenderBoundary>
-	);
 
 	return (
 		<div className="relative flex min-h-0 flex-1 flex-col">
@@ -379,8 +400,11 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 							if (!row) return <div key={`missing-${index}`} />;
 							const gap = rowGap(row, rows[index - 1]);
 							return (
-								<div
+								<TranscriptRow
 									key={row.key}
+									row={row}
+									appended={isAppendedRow(rows, index, committed.current?.rows.rows)}
+									render={renderRow}
 									data-row-key={row.key}
 									data-kind={row.kind}
 									style={{ paddingTop: gap }}
@@ -390,9 +414,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 										index === count - 1 && "pb-6",
 										row.key === located?.key && "rounded-lg bg-primary/8 ring-1 ring-primary/35",
 									)}
-								>
-									{renderRow(row)}
-								</div>
+								/>
 							);
 						}}
 					</Virtualizer>
@@ -430,7 +452,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				aria-hidden={!showScrollToBottom}
 				onClick={scrollToBottom}
 				className={cn(
-					"absolute bottom-3 right-[max(0.25rem,calc((100%-49rem)/2))] z-10 size-6 rounded-full border-border/80 bg-background/90 shadow-sm backdrop-blur-sm transition-all duration-150 hover:bg-muted",
+					"absolute bottom-3 right-[max(0.25rem,calc((100%-49rem)/2))] z-10 size-6 rounded-full border-border/80 bg-background shadow-sm transition-[opacity,translate,background-color] duration-150 hover:bg-muted",
 					showScrollToBottom ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
 				)}
 			>

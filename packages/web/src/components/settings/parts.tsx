@@ -114,7 +114,7 @@ export function Segmented<T extends string>({
 }
 
 /** "All projects" / "Project · name" switch for sections with project-level settings (needs a project). */
-export function ScopeSwitch() {
+export function ScopeSwitch({ mcp = false }: { mcp?: boolean } = {}) {
 	const { t } = useTranslation();
 	const cwd = useSettings((s) => s.cwd);
 	const scope = useSettings((s) => s.scope);
@@ -123,7 +123,7 @@ export function ScopeSwitch() {
 	const supported = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("settings.project"),
 	);
-	if (!cwd || !supported) return null;
+	if (!cwd || (!supported && !mcp)) return null;
 	return (
 		<Segmented
 			ariaLabel={t("settings.general.scope")}
@@ -224,8 +224,8 @@ export function DownloadProgress({ received = 0, total }: { received?: number; t
 			<div className="h-1.5 overflow-hidden rounded-full bg-muted">
 				{total ? (
 					<div
-						className="h-full rounded-full bg-primary transition-[width]"
-						style={{ width: `${Math.min(100, (received / total) * 100)}%` }}
+						className="h-full origin-left rounded-full bg-primary transition-transform"
+						style={{ transform: `scaleX(${Math.min(1, received / total)})` }}
 					/>
 				) : (
 					<div className="h-full w-1/3 animate-pulse rounded-full bg-primary" />

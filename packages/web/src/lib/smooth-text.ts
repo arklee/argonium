@@ -46,7 +46,7 @@ function isHighSurrogate(code: number): boolean {
 	return code >= 0xd800 && code <= 0xdbff;
 }
 
-const reducedMotion = () =>
+export const reducedMotion = () =>
 	typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
 /** Pace only the growing tail. At most one callback is scheduled per visible live message.

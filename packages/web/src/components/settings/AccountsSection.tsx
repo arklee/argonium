@@ -1156,14 +1156,14 @@ function AccountDetailsPanel({ providerId }: { providerId: string }) {
 											<div className="h-1.5 overflow-hidden rounded-full bg-muted">
 												<div
 													className={cn(
-														"h-full rounded-full transition-all",
+														"h-full origin-left rounded-full transition-transform",
 														w.used !== null && w.used >= 95
 															? "bg-destructive"
 															: w.used !== null && w.used >= 80
 																? "bg-amber-500"
 																: "bg-primary",
 													)}
-													style={{ width: `${pct}%` }}
+													style={{ transform: `scaleX(${pct / 100})` }}
 												/>
 											</div>
 										)}

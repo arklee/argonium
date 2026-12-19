@@ -22,13 +22,13 @@ const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 const MAX_FILE_CHARS = 40_000;
 
 /** Instruction files that apply in `cwd`: the gateway-wide one, then every one from the outermost directory inwards. */
-export function instructionFiles(cwd: string, home: string): { path: string; text: string }[] {
+export function instructionFiles(cwd: string, home: string, folderless = false): { path: string; text: string }[] {
 	const candidates = [join(home, "AGENTS.md")];
 	const chain: string[] = [];
 	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
 		chain.unshift(dir);
 		// Stop at the user's home directory and at the root: what lies above is not the project's.
-		if (dir === homedir() || dirname(dir) === dir) break;
+		if (folderless || dir === homedir() || dirname(dir) === dir) break;
 	}
 	for (const dir of chain) {
 		// The first file a directory has wins, so a repository keeping both names is not read twice.
@@ -53,7 +53,7 @@ export function instructionFiles(cwd: string, home: string): { path: string; tex
 	return files;
 }
 
-export function createPromptExtension(home: string) {
+export function createPromptExtension(home: string, folderless: (conversation: unknown) => boolean) {
 	return defineExtension({
 		name: "argonium-prompt",
 		sections: [
@@ -61,6 +61,11 @@ export function createPromptExtension(home: string) {
 			section("environment", (input) => {
 				const cwd = input.env?.cwd;
 				return [
+					...(folderless(input.conversationId)
+						? [
+								"No project is open. Use the session directory for any files. Do not look for a project elsewhere unless asked.",
+							]
+						: []),
 					...(cwd
 						? [`Working directory: ${cwd}`, `Git repository: ${existsSync(join(cwd, ".git")) ? "yes" : "no"}`]
 						: []),
@@ -69,7 +74,7 @@ export function createPromptExtension(home: string) {
 				].join("\n");
 			}),
 			section("project-instructions", (input) => {
-				const files = input.env?.cwd ? instructionFiles(input.env.cwd, home) : [];
+				const files = input.env?.cwd ? instructionFiles(input.env.cwd, home, folderless(input.conversationId)) : [];
 				if (files.length === 0) return undefined;
 				return files.map((file) => `# ${file.path}\n\n${file.text}`).join("\n\n");
 			}),

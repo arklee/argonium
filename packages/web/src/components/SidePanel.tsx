@@ -378,7 +378,7 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 				style={{ "--side-panel-width": width === undefined ? "min(44rem, 50cqw)" : `${width}px` } as CSSProperties}
 				className={cn(
 					"sliding-side-panel shrink-0 overflow-hidden @max-[42.5rem]/panels:absolute @max-[42.5rem]/panels:inset-y-0 @max-[42.5rem]/panels:right-0 @max-[42.5rem]/panels:z-10",
-					!resizing && !expanded && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
+					!resizing && !expanded && "panel-motion",
 				)}
 				onKeyDown={(e) => {
 					if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;

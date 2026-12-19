@@ -2,6 +2,7 @@ import type { McpAction, McpExposure, McpServerStatus, McpStatus } from "@argoni
 import { ChevronRight, Loader2, Plug } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { McpExposureSelect } from "@/components/McpExposureSelect";
 import { toolbarButton } from "@/components/SessionControls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,11 +17,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-
-// "codemode" (pi's default) is handled as "deferred" since decisions D62, so it is shown and offered as that.
-const EXPOSURES = ["deferred", "direct", "hidden"] as const satisfies readonly McpExposure[];
 
 type Tone = "ok" | "busy" | "attention" | "off";
 
@@ -30,7 +27,6 @@ function toneOf(server: McpServerStatus): Tone {
 			return "ok";
 		case "disabled":
 			return "off";
-		case "needs-auth":
 		case "failed":
 			return "attention";
 		default:
@@ -40,11 +36,10 @@ function toneOf(server: McpServerStatus): Tone {
 
 const STATE_LABELS = new Map<
 	string,
-	`mcp.${"connected" | "disabled" | "needsAuth" | "failed" | "starting" | "connecting" | "disconnected"}`
+	`mcp.${"connected" | "disabled" | "failed" | "starting" | "connecting" | "disconnected"}`
 >([
 	["connected", "mcp.connected"],
 	["disabled", "mcp.disabled"],
-	["needs-auth", "mcp.needsAuth"],
 	["failed", "mcp.failed"],
 	["starting", "mcp.starting"],
 	["connecting", "mcp.connecting"],
@@ -88,7 +83,6 @@ function ServerRow({ server, mcpAction }: { server: McpServerStatus; mcpAction?:
 		</Button>
 	);
 	const problem = server.state === "connected" ? server.message : (server.error ?? server.message);
-	const exposure = server.exposure === "codemode" ? "deferred" : server.exposure;
 
 	return (
 		<div className="min-w-0 rounded-lg border p-3">
@@ -104,25 +98,11 @@ function ServerRow({ server, mcpAction }: { server: McpServerStatus; mcpAction?:
 					</span>
 				)}
 				<div className="flex-1" />
-				<Select
-					value={exposure}
-					onValueChange={(v) => void run("exposure", v as McpExposure)}
+				<McpExposureSelect
+					value={server.exposure}
+					onChange={(v) => void run("exposure", v)}
 					disabled={!mcpAction || busy !== undefined}
-				>
-					<SelectTrigger size="sm" className="h-7 text-xs" title={t("mcp.exposure")}>
-						<SelectValue>{t(`mcp.exposureOptions.${exposure}.label`)}</SelectValue>
-					</SelectTrigger>
-					<SelectContent position="popper" align="end">
-						{EXPOSURES.map((e) => (
-							<SelectItem key={e} value={e}>
-								<div>
-									<div>{t(`mcp.exposureOptions.${e}.label`)}</div>
-									<div className="text-xs text-muted-foreground">{t(`mcp.exposureOptions.${e}.description`)}</div>
-								</div>
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
+				/>
 			</div>
 
 			<div className="mt-1 truncate font-mono text-xs text-muted-foreground" title={server.transport}>
@@ -139,9 +119,7 @@ function ServerRow({ server, mcpAction }: { server: McpServerStatus; mcpAction?:
 			)}
 
 			<div className="mt-2 flex flex-wrap items-center gap-1.5">
-				{server.state === "needs-auth" && action("signin", t("mcp.signIn"))}
-				{server.enabled && server.state !== "needs-auth" && action("reconnect", t("mcp.reconnect"))}
-				{server.oauth && server.state === "connected" && action("signout", t("common.signOut"), "ghost")}
+				{server.enabled && server.exposure !== "hidden" && action("reconnect", t("mcp.reconnect"))}
 				{server.enabled ? action("disable", t("mcp.disable"), "ghost") : action("enable", t("mcp.enable"))}
 			</div>
 
@@ -151,7 +129,7 @@ function ServerRow({ server, mcpAction }: { server: McpServerStatus; mcpAction?:
 						<ChevronRight className="size-3 transition-transform group-data-[state=open]:rotate-90" />
 						{t("mcp.tools")}
 					</CollapsibleTrigger>
-					<CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+					<CollapsibleContent className="overflow-hidden">
 						<ul className="mt-1 space-y-1">
 							{server.tools.map((tool) => (
 								<li key={tool.name} className="text-xs">
@@ -169,7 +147,7 @@ function ServerRow({ server, mcpAction }: { server: McpServerStatus; mcpAction?:
 	);
 }
 
-// A bare /mcp opens only the matching mounted panel. Otherwise let pi handle it.
+// A bare /mcp opens only the matching mounted panel.
 const openers = new Map<string, () => boolean>();
 
 export function openMcpPanel(sessionId: string): boolean {
@@ -285,10 +263,22 @@ export function McpPanel({
 						</pre>
 					)}
 					<div className="min-w-0 space-y-2">
+						{!mcp.servers.length && <p className="text-sm text-muted-foreground">{t("settings.mcp.empty")}</p>}
 						{mcp.servers.map((server) => (
 							<ServerRow key={server.name} server={server} mcpAction={mcpAction} />
 						))}
 					</div>
+					{manage && (
+						<Button
+							variant="outline"
+							onClick={() => {
+								setOpen(false);
+								manage();
+							}}
+						>
+							{t("mcp.manage")}
+						</Button>
+					)}
 				</DialogContent>
 			</Dialog>
 		</>

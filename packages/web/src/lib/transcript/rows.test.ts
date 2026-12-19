@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { capturePosition, resolvePosition } from "./reading-position";
-import { liveStatus, projectRows } from "./rows";
-import type { Group, Turn } from "./types";
+import { isAppendedRow, liveStatus, projectRows } from "./rows";
+import type { Group, Row, Turn } from "./types";
 
 const group: Group = { key: "g", steps: [], live: true, summary: { counts: [], failed: 0 } };
 const turn = (status: Turn["status"] = "done"): Turn => ({
@@ -21,6 +21,36 @@ const turn = (status: Turn["status"] = "done"): Turn => ({
 	startedAt: 0,
 
 	liveStartedAt: 0,
+});
+
+describe("row entrances", () => {
+	const user = (id: string): Row => ({
+		kind: "user",
+		key: `item-${id}`,
+		item: { kind: "user", id, timestamp: 1, text: "hello", imageCount: 0 },
+	});
+	const status: Row = { kind: "status", key: "status", status: { type: "working" } };
+	const reply = projectRows([{ type: "turn", turn: turn() }]).rows[1]!;
+	const history = [user("u"), reply];
+
+	it("does not replay history on mount, virtual remount, updates or branch replacement", () => {
+		expect(isAppendedRow(history, 1)).toBe(false);
+		expect(isAppendedRow(history, 1, [])).toBe(false);
+		expect(isAppendedRow(history, 1, history)).toBe(false);
+		expect(isAppendedRow([...history, status], 1, [...history, status])).toBe(false);
+		expect(isAppendedRow(history, 1, [user("other")])).toBe(false);
+	});
+
+	it("animates a first send and the reply replacing the status slot, not the acknowledgement or timer", () => {
+		const sending = [user("sending"), status];
+		const confirmed = [...history, status];
+		expect(isAppendedRow(sending, 0)).toBe(true);
+		expect(isAppendedRow(sending, 0, sending)).toBe(true);
+		expect(isAppendedRow(confirmed, 0, sending)).toBe(false);
+		expect(isAppendedRow(confirmed, 1, sending)).toBe(true);
+		expect(isAppendedRow(confirmed, 1, [user("u"), status])).toBe(true);
+		expect(isAppendedRow(confirmed, 2, sending)).toBe(false);
+	});
 });
 
 describe("reading position", () => {

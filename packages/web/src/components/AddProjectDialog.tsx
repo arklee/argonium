@@ -75,7 +75,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 	const { t } = useTranslation();
 	const environment = useApp((s) => s.environment);
 	const projects = useApp((s) => s.projects);
-	const latestCwd = useApp((s) => s.sessions[0]?.cwd ?? s.projects[0]?.cwd);
+	const latestCwd = useApp((s) => s.sessions.find((session) => !session.folderless)?.cwd ?? s.projects[0]?.cwd);
 	const supportsHidden = useApp(sameCapability("fs.listDir.includeHidden"));
 	const supportsPlaces = useApp(sameCapability("fs.places"));
 	const addProject = useApp((s) => s.addProject);

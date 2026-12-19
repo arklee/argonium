@@ -147,15 +147,19 @@ it("rechecks a bound action after session or connection changes", async () => {
 	});
 });
 
-it("opens execution records only from the active main chat and keeps subagent and embedded summaries local", () => {
+it("renders compact tool summaries as inline disclosures in main, subagent and embedded chats", () => {
 	const items: TranscriptItem[] = [
 		user,
 		{ ...assistant, blocks: [{ type: "toolCall", name: "bash", toolCallId: "cmd", args: { command: "ls" } }] },
 	];
-	const main = renderToStaticMarkup(<Transcript session={{ ...parent, items }} />);
-	expect(main).toContain('title="execution.open"');
-	expect(renderToStaticMarkup(<Transcript session={{ ...child, items }} />)).not.toContain("execution.open");
-	expect(renderToStaticMarkup(<ReadonlyTranscript id="x" items={items} running={false} />)).not.toContain(
-		"execution.open",
-	);
+	for (const view of [
+		<Transcript key="main" session={{ ...parent, items }} />,
+		<Transcript key="child" session={{ ...child, items }} compact />,
+		<ReadonlyTranscript key="embedded" id="x" items={items} running={false} />,
+	]) {
+		const html = renderToStaticMarkup(view);
+		const summary = html.split("<button").find((part) => part.includes("tools.calls"));
+		expect(summary).toContain('aria-expanded="false"');
+		expect(html).not.toContain("data-operation=");
+	}
 });

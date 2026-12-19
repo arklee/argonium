@@ -103,7 +103,11 @@ export function SubagentLabel({
 	return (
 		<span className={cn("flex min-w-0 shrink-0 items-center gap-1", className)}>
 			<span
-				className={cn("rounded px-1.5 py-0.5 font-mono text-[11px] font-medium", !bg && "bg-muted")}
+				className={cn(
+					"truncate rounded px-1.5 py-0.5 font-mono text-[11px] font-medium",
+					!bg && "bg-muted",
+					showHandle && "@max-[26rem]/dock:hidden",
+				)}
 				style={bg ? { backgroundColor: bg, color: agentColorText(bg) } : undefined}
 				title={record.agentDisplayName ? record.agent : undefined}
 			>
@@ -161,8 +165,7 @@ export function SubagentRow({
 	trailing,
 	className,
 	selected = false,
-	compact = false,
-	showFacts = true,
+	dock = false,
 }: {
 	record: SubagentViewItem;
 	onOpen?: () => void;
@@ -171,15 +174,14 @@ export function SubagentRow({
 	trailing?: ReactNode;
 	className?: string;
 	selected?: boolean;
-	compact?: boolean;
-	showFacts?: boolean;
+	dock?: boolean;
 }) {
 	const { t } = useTranslation();
 	const statusText = useSubagentStatusText();
 	const active = isActiveSubagent(record.status);
 	const foreground = record.mode === "foreground" && record.status === "running";
 	const waiting = Boolean(record.waitingApproval && record.status === "running");
-	const secondary = active ? statusText(record) : record.error || undefined;
+	const status = (!active && record.error) || statusText(record);
 	const clickable = Boolean(onOpen);
 	const actions = (
 		<>
@@ -219,7 +221,7 @@ export function SubagentRow({
 		</>
 	);
 
-	if (compact) {
+	if (!dock) {
 		return (
 			<div
 				className={cn(
@@ -259,11 +261,11 @@ export function SubagentRow({
 									record.status === "failed" && "text-destructive",
 									waiting && "font-medium text-amber-600 dark:text-amber-400",
 								)}
-								title={secondary ?? statusText(record)}
+								title={status}
 							>
-								{secondary ?? statusText(record)}
+								{status}
 							</span>
-							{showFacts && <SubagentFacts record={record} />}
+							<SubagentFacts record={record} />
 						</div>
 					</div>
 				</button>
@@ -277,46 +279,36 @@ export function SubagentRow({
 		);
 	}
 
+	const plainRunning = record.status === "running" && !waiting && !record.activity;
 	return (
-		<div
-			className={cn("group/sub flex min-w-0 items-center gap-2 px-3 py-2 text-xs", selected && "bg-muted", className)}
-		>
+		<div className={cn("group/sub flex min-h-7 items-center gap-1 px-2 text-xs hover:bg-muted/80", className)}>
 			<button
 				type="button"
 				disabled={!clickable}
 				onClick={onOpen}
-				title={clickable ? t("tools.subagent.openTranscript") : statusText(record)}
+				title={`${record.description} · ${status}`}
 				className={cn(
-					"flex min-w-0 flex-1 items-center gap-2 text-left",
+					"flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left",
 					clickable ? "cursor-pointer" : "cursor-default",
 				)}
 			>
 				<SubagentStatusIcon status={record.status} waitingApproval={record.waitingApproval} />
-				<SubagentLabel record={record} />
-				<span className="min-w-0 flex-1 truncate">
-					<span className="text-foreground/90">{record.description}</span>
-					{secondary && (
-						<span
-							className={cn(
-								"ml-2",
-								record.status === "failed"
-									? "text-destructive"
-									: waiting
-										? "font-medium text-amber-600 dark:text-amber-400"
-										: "text-muted-foreground",
-							)}
-							title={secondary}
-						>
-							{secondary}
-						</span>
+				<SubagentLabel record={record} className="max-w-[40%]" />
+				<span className="min-w-0 flex-1 truncate font-medium text-foreground">{record.description}</span>
+				<span
+					className={cn(
+						plainRunning ? "sr-only" : "max-w-[32%] truncate text-[11px] text-muted-foreground",
+						record.status === "failed" && "text-destructive",
+						waiting && "font-medium text-amber-600 dark:text-amber-400",
 					)}
+				>
+					{status}
 				</span>
 				{record.delivery === "held" && (
 					<span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-600 dark:text-amber-400">
 						{t("subagents.delivery.held")}
 					</span>
 				)}
-				{showFacts && <SubagentFacts record={record} />}
 				{clickable && (
 					<ChevronRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 group-hover/sub:opacity-100" />
 				)}

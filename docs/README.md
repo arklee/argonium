@@ -1,6 +1,6 @@
 # 架构地图与状态归属
 
-[项目入口](../README.md) · [协议与会话](sessions.md) · [Web](web.md) · [网关](gateway.md) · [待决问题](questions.md) · [资料与核验](sources.md)
+[项目入口](../README.md) · [协议与会话](sessions.md) · [Web](web.md) · [手机原型](mobile.md) · [网关](gateway.md) · [待决问题](questions.md) · [资料与核验](sources.md)
 
 **基线为 2026-12-17 的 `ce9b7e0`。** 现状页同时覆盖基线之后、本工作树已接通的[前端第一阶段](web.md#体验第一阶段)、[第二阶段](web.md#体验第二阶段)、[第三阶段审阅](review-mode.md)和[第四阶段的审批、问答与规划](web.md#审批问答与计划审阅)，验证范围见[核验记录](sources.md#核验记录)。工作树另有未跟踪的[界面原型](web.md#两个入口)，不在该提交或默认构建中。旧稿里的实施顺序、其他项目的决策和本次提出的问题均不代表新架构已定。
 
@@ -11,6 +11,7 @@
 ```text
 Web + shared ──┬── WebSocket 直连 ──┐
                └── Relay 隧道 ──────┤
+手机原型 + shared ─ WebSocket 直连 ──┤
 管理 CLI ───────── 本机 WebSocket ──┘
                                     ↓
                        GatewayServer.accept
@@ -26,13 +27,14 @@ Web + shared ──┬── WebSocket 直连 ──┐
                                   └─ SQLite 中的对话和任务
 ```
 
-远程使用时，工作目录、模型凭据、Git 和进程都在网关所在机器上。代码树里没有独立手机应用或聊天渠道包。
+远程使用时，工作目录、模型凭据、Git 和进程都在网关所在机器上。[手机原型](mobile.md) 独立于现有手机浏览器界面，默认运行本地演示，可配对后直连已有网关。
 
-## 八个工作区
+## 工作区
 
 | 工作区与入口                                                              | 职责及依赖方向                                                                                                                                  |
 | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                |
+| [mobile](../packages/mobile/src/App.tsx)                                  | React Native 与 Expo。独立的手机聊天界面和只读代码预览，复用 shared 的协议、会话镜像和事件归并。                                                |
 | [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                        |
 | [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Bun 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、Bun.Terminal 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。 |
 | [macOS 原生实验](desktop-mac.md) · [Windows 原生实验](desktop-windows.md) | 暂停开发，仅保留源码与复现说明。                                                                                                                |

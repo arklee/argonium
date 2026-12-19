@@ -4,6 +4,7 @@ import { FOLDERLESS } from "./folderless";
 import {
 	groupByProject,
 	groupByStatus,
+	moveProject,
 	pinnedSessions,
 	projectSections,
 	sessionPage,
@@ -28,8 +29,8 @@ const projects = [{ cwd: "/empty", addedAt: 1 }];
 describe("groupByProject archives", () => {
 	it("excludes archives by default and preserves added empty projects", () => {
 		const groups = groupByProject(sessions, projects, "");
-		expect(groups.map((group) => group.cwd)).toEqual(["/project", "/empty"]);
-		expect(groups[0]?.sessions.map((item) => item.sessionId)).toEqual(["active"]);
+		expect(groups.map((group) => group.cwd)).toEqual(["/empty", "/project"]);
+		expect(groups[1]?.sessions.map((item) => item.sessionId)).toEqual(["active"]);
 	});
 	it("shows only archives and omits empty added projects", () => {
 		const groups = groupByProject(sessions, projects, "", { archived: true });
@@ -127,6 +128,36 @@ describe("ordering by the user's last prompt", () => {
 		const groups = groupByProject([legacy("b", 3), legacy("c", 4), legacy("a", 3)], [], "");
 		expect(groups[0]?.sessions.map((s) => s.sessionId)).toEqual(["c", "a", "b"]);
 	});
+	it("moves only the prompted session, not its project, even when searching by session name", () => {
+		const prefs = [
+			{ cwd: "/a", addedAt: 1 },
+			{ cwd: "/b", addedAt: 2 },
+			{ cwd: "/p", pinned: true, addedAt: 1 },
+		];
+		const list = [
+			at("a1", "/a", 10, { name: "match" }),
+			at("a2", "/a", 20),
+			at("b1", "/b", 30, { name: "match" }),
+			at("p1", "/p", 5),
+		];
+		const view = (query: string) =>
+			groupByProject(list, prefs, query).map((g) => [g.cwd, ...g.sessions.map((s) => s.sessionId)]);
+		expect(view("")).toEqual([
+			["/p", "p1"],
+			["/b", "b1"],
+			["/a", "a2", "a1"],
+		]);
+		list[0] = at("a1", "/a", 40, { name: "match" });
+		expect(view("")).toEqual([
+			["/p", "p1"],
+			["/b", "b1"],
+			["/a", "a1", "a2"],
+		]);
+		expect(view("match")).toEqual([
+			["/b", "b1"],
+			["/a", "a1"],
+		]);
+	});
 	it("keeps a project in place when its newest session is archived or pinned", () => {
 		const base = [at("a1", "/a", 10), at("a2", "/a", 2), at("b1", "/b", 5)];
 		expect(groupByProject(base, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
@@ -134,6 +165,44 @@ describe("ordering by the user's last prompt", () => {
 		expect(groupByProject(archived, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
 		const pinned = [at("a1", "/a", 10, { pinnedAt: 1 }), ...base.slice(1)];
 		expect(groupByProject(pinned, [], "").map((g) => g.cwd)).toEqual(["/a", "/b"]);
+	});
+});
+
+describe("manual project order", () => {
+	const prefs = [
+		{ cwd: "/a", addedAt: 3 },
+		{ cwd: "/b", addedAt: 2 },
+		{ cwd: "/c", addedAt: 1 },
+	];
+	const labels = new Map<string, string>();
+	const rows = projectSections(groupByProject([], prefs, ""), labels);
+	it("restores a move in either direction and puts new or re-added folders above it", () => {
+		const order = moveProject(rows, 0, 2);
+		const restored = projectSections(groupByProject([], prefs, ""), labels, order);
+		expect(restored.map((r) => r.group.cwd)).toEqual(["/b", "/c", "/a"]);
+		expect(moveProject(restored, 2, 0)).toEqual([
+			["/a", 3],
+			["/b", 2],
+			["/c", 1],
+		]);
+		const next = [...prefs.slice(0, 2), { cwd: "/c", addedAt: 4 }, { cwd: "/new", addedAt: 5 }];
+		const groups = groupByProject([], next, "");
+		expect(projectSections(groups, labels, order).map((r) => r.group.cwd)).toEqual(["/new", "/c", "/b", "/a"]);
+	});
+	it("keeps pins, labels and No folder separate", () => {
+		const groups = groupByProject(
+			[],
+			[...prefs, { cwd: "/pin", addedAt: 1, pinned: true }, { cwd: FOLDERLESS, addedAt: 1 }],
+			"",
+		);
+		const labeled = new Map([["/c", "team"]]);
+		const rows = projectSections(groups, labeled);
+		expect(rows.map((r) => r.group.cwd)).toEqual(["/pin", "/a", "/b", FOLDERLESS, "/c"]);
+		expect(moveProject(rows, 0, 1)).toBeUndefined();
+		expect(moveProject(rows, 2, 3)).toBeUndefined();
+		expect(moveProject(rows, 1, 4)).toBeUndefined();
+		const moved = projectSections(groups, labeled, moveProject(rows, 2, 1));
+		expect(moved.map((r) => r.group.cwd)).toEqual(["/pin", "/b", "/a", FOLDERLESS, "/c"]);
 	});
 });
 

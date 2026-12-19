@@ -1,136 +1,96 @@
 import type { SessionState, SubagentRecord, ToolCallState } from "@argonium/shared";
-import { ArrowUpRight, Check, ChevronRight, ListTree, MessageSquareText, Search, TriangleAlert, X } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	ArrowUpRight,
+	ChevronRight,
+	CornerDownRight,
+	ListTree,
+	MessageSquareText,
+	Search,
+	TriangleAlert,
+	X,
+} from "lucide-react";
+import { type MouseEventHandler, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DiffStat } from "@/components/DiffView";
+import { ExecutionDetails, requestDuration } from "@/components/ExecutionDetails";
+import { ShimmerText } from "@/components/ShimmerText";
 import { SubagentStatusIcon } from "@/components/subagents/SubagentRow";
-import { ThinkingBlock } from "@/components/ThinkingBlock";
-import { callState, isPinnedCall, rowTarget, ToolCallCard } from "@/components/ToolCallCard";
-import { CallIcon, useToolVerb } from "@/components/ToolSummary";
+import { callState, isPinnedCall, rowTarget } from "@/components/ToolCallCard";
+import { CallIcon } from "@/components/ToolSummary";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/lib/format";
 import { isActiveSubagent, useSubagentLinks } from "@/lib/subagents";
 import { projectSegments } from "@/lib/transcript/build";
-import { executionEntries, failedCall, matchesCall } from "@/lib/transcript/execution";
+import { type ExecutionCall, executionRequests, failedCall, filterRequests } from "@/lib/transcript/execution";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
-import { actionTitle } from "@/lib/transcript/tool-title";
-import type { CallRef } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { useActiveSession } from "@/stores/app";
-import { useExecutionTarget } from "@/stores/execution";
 import { useTreeView } from "@/stores/tree-view";
 
-interface OperationProps {
-	call: CallRef;
+interface OperationProps extends ExecutionCall {
 	tool?: ToolCallState;
 	agent?: SubagentRecord;
-	cwd: string;
-	script: boolean;
 	approval: boolean;
-	selected: boolean;
-	onSelect: () => void;
-	request?: { reveal: boolean };
-	locate: () => void;
+	live: boolean;
+	onOpen: MouseEventHandler<HTMLButtonElement>;
 }
 
-function Operation({ call, tool, agent, cwd, script, approval, selected, request, onSelect, locate }: OperationProps) {
+function Operation({ call, tool, agent, parentName, approval, live, onOpen }: OperationProps) {
 	const { t } = useTranslation();
-	const verb = useToolVerb();
-	const [open, setExpanded] = useState(false);
 	const failed = failedCall(tool, agent);
-	const state = failed ? "error" : agent && isActiveSubagent(agent.status) ? "running" : callState(tool, approval);
-	const active = state === "running" || state === "pending";
+	const state = agent && isActiveSubagent(agent.status) ? "running" : callState(tool, approval);
 	const d = call.display;
 	const target = rowTarget(d, agent?.description ?? (d.kind === "agent" ? d.description : d.summary) ?? "", t);
 	const detail = target.full || target.text;
 	const ms = tool?.process?.durationMs ?? tool?.durationMs;
-	const purpose = actionTitle(d, call.args, call.name, t, approval);
-	const title = script
-		? t("tools.scriptResult")
-		: d.kind === "shell"
-			? purpose && !d.command.startsWith(purpose)
-				? purpose
-				: t("execution.command")
-			: failed
-				? d.title || call.name
-				: verb(d, call.name, active, call.source);
-	useLayoutEffect(() => {
-		if (request?.reveal) setExpanded(true);
-	}, [request]);
+	let status: string;
+	if (state === "blocked") status = t("execution.blocked");
+	else if (failed) status = t("tree.toolCall.failed");
+	else if (approval) status = t("tools.waitingApproval");
+	else if (state === "pending" && !live) status = t("tree.toolCall.noResult");
+	else if (state === "running" || state === "pending") status = t("chat.working");
+	else if (tool?.process?.status === "stopped" || agent?.status === "stopped") status = t("tools.processStopped");
+	else status = ms !== undefined ? formatDuration(ms) : t("tools.completed");
 	return (
-		<div data-execution-call={call.toolCallId} data-selected={selected || undefined} className="relative min-w-0 pb-1">
-			<div
-				className={cn("flex items-center rounded-lg pr-1 hover:bg-muted/70", (selected || open) && "bg-primary/[0.08]")}
-			>
-				<button
-					type="button"
-					aria-expanded={open}
-					onClick={() => {
-						onSelect();
-						setExpanded(!open);
-					}}
-					className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2 text-left text-[13px]"
-				>
-					<span className="grid size-6 shrink-0 place-items-center rounded-md border bg-background">
-						<CallIcon state={state} name={call.name} display={d} source={call.source} />
-					</span>
-					<span className="min-w-0 flex-1">
-						<span className="flex items-center gap-2">
-							<span className="truncate">{title}</span>
-							{!!tool?.diffs?.length && <DiffStat diffs={tool.diffs} />}
-							<span
-								className={cn(
-									"ml-auto flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground",
-									failed && "text-destructive",
-									approval && "text-amber-600 dark:text-amber-400",
-								)}
-							>
-								{failed ? (
-									<>
-										{ms !== undefined && formatDuration(ms)} {t("tools.commandFailed")}
-									</>
-								) : approval ? (
-									t("tools.waitingApproval")
-								) : active ? (
-									t("chat.working")
-								) : tool?.process?.status === "stopped" || agent?.status === "stopped" ? (
-									t("tools.processStopped")
-								) : (
-									<>
-										{ms !== undefined && formatDuration(ms)}
-										<Check
-											className="size-3.5 text-emerald-600 dark:text-emerald-400"
-											aria-label={t("tools.completed")}
-										/>
-									</>
-								)}
-							</span>
-						</span>
-						{detail && !(open && d.kind === "shell") && (
-							<span
-								className={cn("mt-0.5 block truncate text-xs text-muted-foreground", target.mono && "font-mono")}
-								title={detail}
-							>
-								{detail}
-							</span>
-						)}
-					</span>
-					<ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground", open && "rotate-90")} />
-				</button>
-			</div>
-			{open && (
-				<div className="ml-9 min-w-0">
-					<ToolCallCard evidenceOnly call={call} tool={tool} cwd={cwd} awaitingApproval={approval} />
-					<div className="mb-2 flex flex-wrap items-center justify-end gap-1">
-						{agent && <AgentLink agent={agent} />}
-						<Button size="xs" variant="ghost" className="text-muted-foreground" onClick={locate}>
-							<MessageSquareText />
-							{t("execution.locate")}
-						</Button>
-					</div>
-				</div>
+		<button
+			type="button"
+			data-execution-call={call.toolCallId}
+			onClick={onOpen}
+			className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left text-[13px] hover:bg-muted/70"
+		>
+			{parentName && (
+				<CornerDownRight
+					className="size-3.5 shrink-0 text-muted-foreground"
+					aria-label={t("tools.via", { name: parentName })}
+				/>
 			)}
-		</div>
+			<CallIcon
+				state={failed && state !== "blocked" ? "error" : state}
+				name={call.name}
+				display={d}
+				source={call.source}
+			/>
+			<span className="min-w-0 flex-1">
+				<span className="flex items-center gap-2">
+					<span className="truncate font-mono" title={call.name}>
+						{call.name || d.title}
+					</span>
+					<span
+						className={cn("ml-auto shrink-0 text-xs tabular-nums text-muted-foreground", failed && "text-destructive")}
+					>
+						{status}
+					</span>
+				</span>
+				{detail && (
+					<span
+						className={cn("mt-1 block truncate text-xs text-muted-foreground", target.mono && "font-mono")}
+						title={detail}
+					>
+						{detail}
+					</span>
+				)}
+			</span>
+			<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+		</button>
 	);
 }
 
@@ -167,9 +127,13 @@ function ActivityLog({ session }: { session: SessionState }) {
 	const [query, setQuery] = useState("");
 	const [onlyFailed, setOnlyFailed] = useState(false);
 	const [choices, setChoices] = useState<Record<string, boolean>>({});
-	const [target, setTarget] = useState<{ callId: string; reveal: boolean }>();
-	const pending = useExecutionTarget((s) => (s.pending?.sessionId === sessionId ? s.pending : undefined));
-	const container = useRef<HTMLDivElement>(null);
+	const [selection, select] = useState<{ requestId: string; callId?: string }>();
+	const list = useRef<HTMLDivElement>(null);
+	const bookmark = useRef<{ button: HTMLButtonElement; top: number }>(undefined);
+	function inspect(button: HTMLButtonElement, requestId: string, callId?: string) {
+		bookmark.current = { button, top: list.current?.scrollTop ?? 0 };
+		select({ requestId, callId });
+	}
 	const previous = useRef<ReturnType<typeof projectSegments>>(undefined);
 	const projection = useMemo(
 		() => projectSegments(items, tools, { running: status === "running", isPinned: isPinnedCall }, previous.current),
@@ -205,41 +169,34 @@ function ActivityLog({ session }: { session: SessionState }) {
 		.flatMap((segment) => {
 			if (segment.type !== "turn") return [];
 			const { turn } = segment;
-			const all = executionEntries(turn);
-			const matches = search
-				? all.filter(({ step }) => step.type !== "thought" && matchesCall(step.call, search))
-				: all;
-			const errors = matches.filter(
-				({ step }) =>
-					step.type !== "thought" && failedCall(tools[step.call.toolCallId], agents.get(step.call.toolCallId)),
-			);
-			failures += errors.length;
-			const entries = onlyFailed ? errors : matches;
-			return entries.some(({ step }) => step.type !== "thought") ? [{ turn, entries }] : [];
+			const trace = filterRequests(executionRequests(turn, tools), tools, agents, search, onlyFailed);
+			failures += trace.failures;
+			return trace.requests.length ? [{ turn, ...trace }] : [];
 		})
 		.reverse();
+	// Resolve IDs on every update so a detail page follows streaming output without taking a snapshot.
+	const request =
+		selection && turns.flatMap(({ requests }) => requests).find(({ item }) => item.id === selection.requestId);
+	const operation = request?.calls.find(({ call }) => call.toolCallId === selection?.callId);
+	const detail = request && (!selection?.callId || operation) ? request : undefined;
+	const agent = operation && agents.get(operation.call.toolCallId);
 	useLayoutEffect(() => {
-		if (!pending) return;
-		const match = turnForCall(projection.segments, pending.callId);
-		setOnlyFailed(false);
-		setQuery("");
-		if (match) setChoices((s) => ({ ...s, [match]: true }));
-		setTarget(pending);
-		useExecutionTarget.setState({ pending: undefined });
-	}, [pending, projection]);
-	useLayoutEffect(() => {
-		if (!target) return;
-		container.current?.querySelector("[data-selected]")?.scrollIntoView({ block: "nearest" });
-	}, [target]);
+		if (detail) return;
+		if (selection) select(undefined);
+		if (bookmark.current && list.current) {
+			list.current.scrollTop = bookmark.current.top;
+			bookmark.current.button.focus({ preventScroll: true });
+			bookmark.current = undefined;
+		}
+	}, [selection, detail]);
 	function filter(text: string, failed: boolean) {
 		setQuery(text);
 		setOnlyFailed(failed);
-		setTarget(undefined);
 		setChoices({});
 	}
 	return (
 		<TranscriptSessionContext.Provider value={sessionId}>
-			<div className="flex min-h-0 flex-1 flex-col">
+			<div className={cn("flex min-h-0 flex-1 flex-col", detail && "hidden")}>
 				<div className="flex items-center gap-2 border-b px-3 py-3">
 					<label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-muted/30 px-2 text-muted-foreground focus-within:ring-1 focus-within:ring-ring">
 						<Search className="size-3.5 shrink-0" />
@@ -271,7 +228,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 						{failures > 0 && <span className="tabular-nums">{failures}</span>}
 					</Button>
 				</div>
-				<div ref={container} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-5">
+				<div ref={list} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-5">
 					{visibleMentions.length > 0 && (
 						<section className="border-b px-2 py-2">
 							{visibleMentions.map((agent) => (
@@ -294,10 +251,16 @@ function ActivityLog({ session }: { session: SessionState }) {
 							)}
 						</div>
 					)}
-					{turns.map(({ turn, entries }, i) => {
+					{turns.map(({ turn, requests, direct, nested, failures }, i) => {
 						const open = choices[turn.id] ?? (filtering || i === 0);
 						const name = turn.user?.text.trim() || t("execution.untitled");
-						const count = entries.filter(({ step }) => step.type === "call").length;
+						const summary = [
+							t("execution.requests", { count: requests.length }),
+							direct > 0 && t("execution.direct", { count: direct }),
+							nested > 0 && t("execution.nested", { count: nested }),
+						]
+							.filter(Boolean)
+							.join(" · ");
 						return (
 							<section key={turn.id} className="border-b py-1.5 last:border-b-0">
 								<div className="flex items-center">
@@ -308,20 +271,24 @@ function ActivityLog({ session }: { session: SessionState }) {
 										className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-2.5 text-left text-[13px] hover:bg-muted/60"
 									>
 										<ChevronRight className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90")} />
-										<span className="min-w-0 flex-1 truncate font-medium" title={name}>
-											{name}
-										</span>
-										{count > 0 && (
-											<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-												{t("tools.calls", { count })}
+										<span className="min-w-0 flex-1">
+											<span className="block truncate font-medium" title={name}>
+												{name}
 											</span>
+											<span className="mt-1 block text-xs tabular-nums text-muted-foreground">{summary}</span>
+										</span>
+										{failures > 0 && (
+											<TriangleAlert
+												className="size-3.5 shrink-0 text-destructive"
+												aria-label={t("tools.failures", { count: failures })}
+											/>
 										)}
 										{turn.status === "running" ? (
 											<span className="size-2 rounded-full bg-primary motion-safe:animate-pulse" />
 										) : (
 											turn.workMs !== undefined && (
 												<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-													· {formatDuration(turn.workMs)}
+													{formatDuration(turn.workMs)}
 												</span>
 											)
 										)}
@@ -332,58 +299,76 @@ function ActivityLog({ session }: { session: SessionState }) {
 										className="text-muted-foreground"
 										title={t("execution.locate")}
 										aria-label={t("execution.locate")}
-										onClick={() =>
-											useTreeView.getState().requestScrollChat(sessionId, [turn.user?.id ?? entries[0]!.rowKey])
-										}
+										onClick={() => useTreeView.getState().requestScrollChat(sessionId, [turn.user?.id ?? turn.id])}
 									>
 										<MessageSquareText />
 									</Button>
 								</div>
-								{open && (
-									<div className="relative ml-2.5 before:absolute before:inset-y-6 before:left-[19px] before:border-l before:border-border/70">
-										{entries.map(({ step, rowKey }) => {
-											if (step.type === "thought")
-												return (
-													<div key={step.key} className="relative bg-background pl-3">
-														<ThinkingBlock id={`execution-${step.key}`} text={step.text} streaming={step.streaming} />
-													</div>
-												);
-											const { call } = step;
-											const id = call.toolCallId;
-											return (
-												<Operation
-													key={step.key}
-													call={call}
-													tool={tools[id]}
-													cwd={session.cwd}
-													agent={agents.get(id)}
-													script={step.type === "script"}
-													approval={approvals.has(id)}
-													selected={id === target?.callId}
-													onSelect={() => setTarget(undefined)}
-													request={id === target?.callId ? target : undefined}
-													locate={() => useTreeView.getState().requestScrollChat(sessionId, [rowKey])}
-												/>
-											);
-										})}
-									</div>
-								)}
+								{open &&
+									requests.map(({ item, number, calls }) => {
+										const ms = requestDuration(item);
+										return (
+											<div key={item.id} className="mb-2 ml-1.5">
+												<button
+													type="button"
+													onClick={(e) => inspect(e.currentTarget, item.id)}
+													className="flex w-full items-center gap-2 rounded-lg bg-muted/45 px-2 py-2 text-left text-xs text-muted-foreground hover:bg-muted"
+												>
+													<span className="shrink-0 font-medium text-foreground">
+														{t("execution.request", { number: String(number) })}
+													</span>
+													<span className="min-w-0 flex-1 truncate">{item.model}</span>
+													{item.errorMessage || item.stopReason === "error" ? (
+														<TriangleAlert
+															className="size-3.5 shrink-0 text-destructive"
+															aria-label={t("tree.toolCall.failed")}
+														/>
+													) : item.streaming ? (
+														<ShimmerText>{t("chat.working")}</ShimmerText>
+													) : (
+														ms !== undefined && <span className="shrink-0 tabular-nums">{formatDuration(ms)}</span>
+													)}
+													<ChevronRight className="size-3.5 shrink-0" />
+												</button>
+												<div className="ml-3 border-l pl-2">
+													{calls.map((entry) => {
+														const id = entry.call.toolCallId;
+														return (
+															<Operation
+																key={id}
+																{...entry}
+																tool={tools[id]}
+																agent={agents.get(id)}
+																approval={approvals.has(id)}
+																live={turn.status === "running"}
+																onOpen={(e) => inspect(e.currentTarget, item.id, id)}
+															/>
+														);
+													})}
+												</div>
+											</div>
+										);
+									})}
 							</section>
 						);
 					})}
 				</div>
 			</div>
+			{detail && (
+				<ExecutionDetails
+					request={detail}
+					operation={operation}
+					tool={operation && tools[operation.call.toolCallId]}
+					cwd={session.cwd}
+					approval={!!operation && approvals.has(operation.call.toolCallId)}
+					onBack={() => select(undefined)}
+					locate={() => useTreeView.getState().requestScrollChat(sessionId, [operation?.rowKey ?? detail.item.id])}
+				>
+					{agent && <AgentLink agent={agent} />}
+				</ExecutionDetails>
+			)}
 		</TranscriptSessionContext.Provider>
 	);
-}
-
-function turnForCall(segments: ReturnType<typeof projectSegments>["segments"], callId: string) {
-	for (const segment of segments)
-		if (
-			segment.type === "turn" &&
-			executionEntries(segment.turn).some(({ step }) => step.type !== "thought" && step.call.toolCallId === callId)
-		)
-			return segment.turn.id;
 }
 
 export function ExecutionPanel() {

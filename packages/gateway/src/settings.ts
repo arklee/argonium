@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ArgonSettings, ModelRef, PermissionRule, PiSettings, ThinkingLevel } from "@argonium/shared";
 import type { GatewayConfig } from "./config.ts";
+import { canonical } from "./exec/policy.ts";
 import { isPowerShell, windowsShell } from "./exec/windows.ts";
 import { changeRules } from "./permissions.ts";
 
@@ -32,12 +33,18 @@ export interface SettingsStore {
 	update(change: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> }): void;
 	projectRules(cwd: string): PermissionRule[];
 	changeRule(rule: PermissionRule, add: boolean, cwd?: string): void;
+	resourceTrust(cwd: string, fingerprint: string): boolean | undefined;
+	setResourceTrust(cwd: string, fingerprint: string, allow: boolean, temporary: boolean): void;
+	mcpDefaults(cwd: string): Record<string, boolean> | undefined;
+	setMcpDefaults(cwd: string, defaults?: Record<string, boolean>): void;
 }
 
 export function openSettings(config: GatewayConfig): SettingsStore {
 	const file = join(config.home, "settings.json");
 	const stored: {
 		projectRules?: Record<string, PermissionRule[]>;
+		resourceTrust?: Record<string, { fingerprint: string; allow: boolean }>;
+		mcpDefaults?: Record<string, Record<string, boolean>>;
 		preferences?: Record<string, Preferences>;
 		pi?: Partial<PiSettings>;
 		argon?: Partial<ArgonSettings>;
@@ -50,8 +57,8 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 		retry: true,
 		imageAutoResize: true,
 		blockImages: false,
-		enableSkillCommands: false,
-		defaultProjectTrust: "trusted",
+		enableSkillCommands: true,
+		defaultProjectTrust: "ask",
 	};
 	const argonDefaults: ArgonSettings = {
 		toolDescriptions: { enabled: true, overrides: [] },
@@ -63,7 +70,29 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 	};
 	stored.preferences ??= {};
 	const preferences = stored.preferences;
+	const temporaryTrust = new Map<string, { fingerprint: string; allow: boolean }>();
 	return {
+		resourceTrust(cwd, fingerprint) {
+			const key = projectKey(canonical(cwd));
+			const decision = temporaryTrust.get(key) ?? stored.resourceTrust?.[key];
+			return decision?.fingerprint === fingerprint ? decision.allow : undefined;
+		},
+		setResourceTrust(cwd, fingerprint, allow, temporary) {
+			const key = projectKey(canonical(cwd));
+			if (temporary) return void temporaryTrust.set(key, { fingerprint, allow });
+			temporaryTrust.delete(key);
+			stored.resourceTrust ??= {};
+			stored.resourceTrust[key] = { fingerprint, allow };
+			save();
+		},
+		mcpDefaults: (cwd) => stored.mcpDefaults?.[projectKey(canonical(cwd))],
+		setMcpDefaults(cwd, defaults) {
+			const key = projectKey(canonical(cwd));
+			stored.mcpDefaults ??= {};
+			if (defaults) stored.mcpDefaults[key] = defaults;
+			else delete stored.mcpDefaults[key];
+			save();
+		},
 		piFor(user) {
 			const { defaultModel, defaultThinkingLevel } = preferences[user] ?? {};
 			const pi = this.pi;

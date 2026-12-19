@@ -199,6 +199,7 @@ export type Capability =
 	| "resources.manage"
 	| "editor.text"
 	| "audio.live"
+	| "skydive.offer"
 	| "audio.transcribe"
 	| "audio.transcribe.services"
 	| "webSearch.services"
@@ -648,7 +649,7 @@ export type McpAction = "reconnect" | "enable" | "disable" | "signin" | "signout
 
 // --- MCP configuration (mcp.json files on the backend, decisions D16) ---
 
-/** "global": `$ARGON_HOME/agent/mcp.json`. "project": `<cwd>/.argon/mcp.json` (used only when trusted). */
+/** "global": `$ARGONIUM_HOME/mcp.json`. "project": `<cwd>/.argonium/mcp.json` (used only when trusted). */
 export type McpConfigScope = "global" | "project";
 
 /** The part of an mcp.json server entry Argon's form edits; other fields of an existing entry are kept. */
@@ -2665,6 +2666,11 @@ export interface Methods {
 	};
 	"audio.liveStop": { params: { callId: string }; result: Record<string, never> };
 	"audio.liveOffer": { params: { source: string; sdp: string }; result: { sdp: string } };
+	/** Local signaling only. Screen consent, video and typed questions stay on the WebRTC client. */
+	"skydive.offer": {
+		params: { source: string; sdp: string; readOnly?: true };
+		result: { sessionId: string; sdp: string };
+	};
 	/**
 	 * Open a dictation stream. Audio is 16-bit little-endian PCM, mono, 24 kHz. A stream belongs to the connection
 	 * that opened it and is cancelled when that connection closes. `language` is an optional ISO-639-1 hint.
@@ -3187,18 +3193,18 @@ export interface Methods {
 	"sessions.setPinned": { params: { sessionPath: string; pinned: boolean }; result: Record<string, never> };
 	/** Drop extension and model diagnostics. Resource problems stay until they are fixed (they are re-reported on reload). */
 	"sessions.clearDiagnostics": { params: { sessionId: string }; result: Record<string, never> };
-	/** Delete a session file (unloading it first). Only paths of listed sessions are accepted. */
-	/**
-	 * Deleting a folderless session also deletes its directory once no other session uses it (decisions D53).
-	 */
-	"sessions.delete": { params: { sessionPath: string }; result: Record<string, never> };
+	/** Only the last folderless reference can remove its directory. Nonempty folders require explicit consent. */
+	"sessions.delete": {
+		params: { sessionPath: string; deleteFolder?: boolean };
+		result: { folderCleanupFailed?: true };
+	};
 	/**
 	 * What deleting a folderless session would remove (capability "sessions.folderless"). `sharedWith`: other
 	 * sessions using the directory (> 0: it stays). `truncated`: counting stopped early; files/bytes are lower bounds.
 	 */
 	"sessions.folderlessInfo": {
 		params: { sessionPath: string };
-		result: { dir: string; files: number; bytes: number; truncated?: true; sharedWith: number };
+		result: { dir: string; files: number; bytes: number; truncated?: true; sharedWith: number; empty?: true };
 	};
 	/** Show the previous/next sibling of a user message (its latest continuation). Idle sessions only. */
 	"sessions.switchBranch": {
@@ -3446,7 +3452,13 @@ export interface Methods {
 	 * the file affects are reloaded (running ones after their turn).
 	 */
 	"mcp.config.saveServer": {
-		params: McpConfigTarget & { name: string; previousName?: string; form: McpServerForm; create: boolean };
+		params: McpConfigTarget & {
+			name: string;
+			previousName?: string;
+			form: McpServerForm;
+			create: boolean;
+			exposure?: McpExposure;
+		};
 		result: Record<string, never>;
 	};
 	"mcp.config.removeServer": { params: McpConfigTarget & { name: string }; result: Record<string, never> };
@@ -3717,6 +3729,8 @@ export type ServerFrame =
 
 export type AiServiceKind = "search" | "voice" | "image";
 export interface AiServiceChoice {
+	/** A connected Codex account, not a guarantee of Skydive access. */
+	codexOAuth?: boolean;
 	workspaceId?: string;
 	custom?: { baseUrl: string; model: string };
 	modelRef?: ModelRef;

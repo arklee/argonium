@@ -1,5 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { microphoneHint, prepareMicrophone } from "./microphone";
+import { captureMeter, meterBarHeight, microphoneHint, prepareMicrophone } from "./microphone";
+
+it("shows quiet speech above the idle bars and caps loud peaks at the meter height", () => {
+	expect(meterBarHeight(0)).toBe(3);
+	expect(meterBarHeight(0.05)).toBeCloseTo(6.2);
+	expect(meterBarHeight(0.1)).toBeCloseTo(9.4);
+	expect(meterBarHeight(1)).toBe(20);
+});
+
+it("ignores muted startup frames but does not wait forever for speech in a silent room", () => {
+	const track = { enabled: true, muted: true };
+	const level = vi.fn();
+	const meter = captureMeter(track as MediaStreamTrack, 48000, level);
+	meter(0, 48000);
+	track.muted = false;
+	meter(0, 47999);
+	expect(level).not.toHaveBeenCalled();
+	meter(0, 1);
+	expect(level).toHaveBeenCalledWith(0);
+});
 
 beforeEach(() => {
 	vi.stubGlobal("AudioContext", class {});

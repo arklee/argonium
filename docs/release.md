@@ -18,7 +18,23 @@
 
 Linux 的 AppImage 使用同版本 DEB 的目录和资源，依赖系统 GTK 3 和 WebKitGTK 4.1。下载后需给 AppImage 加执行权限。没有 FUSE 时可加 `--appimage-extract-and-run` 启动。
 
-Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 轻量版需要 Bun，离线版自带 Bun、rg 和 fd。详细要求见[桌面和网关](desktop-tauri.md)。当前未配置 Apple Developer ID 签名、公证或 Windows 发行证书。下载前核对版本和来源。
+Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 轻量版需要 Bun，离线版自带 Bun、rg 和 fd。详细要求见[桌面和网关](desktop-tauri.md)。v0.1.1 的 macOS 安装包未做 Developer ID 签名和公证。Windows 尚未配置发行证书。下载前核对版本和来源。
+
+## macOS 签名和公证
+
+在 `main` 上手动运行打包，或构建 `v*` 标签时，[签名脚本](../scripts/sign-macos.sh)使用 Developer ID Application 证书，依次签名 Desktop 内的 rg、fd、Bun 和外层 App。Client 只签名 App。两个版本分别重建并签名 DMG，提交 Apple 公证，把票据附到 DMG 并通过 Gatekeeper 检查。后续启动测试使用签名后的 App。缺少凭据或验证失败会中止发布。其他分支的测试包和独立 Gateway 归档不走这套签名流程。
+
+GitHub Actions 仓库 Secrets 沿用 Argon 的名称。证书续期或密钥轮换时，需分别更新两个仓库。
+
+| Secret | 内容 |
+| --- | --- |
+| `CSC_LINK` | 含私钥的 Developer ID Application P12 文件的 Base64 |
+| `CSC_KEY_PASSWORD` | P12 导出密码 |
+| `APPLE_API_KEY_B64` | App Store Connect 团队 API 密钥 P8 文件的 Base64 |
+| `APPLE_API_KEY_ID` | API Key ID |
+| `APPLE_API_ISSUER` | Issuer ID |
+
+签名机器需要安装匹配的 [Apple 中间证书](https://www.apple.com/certificateauthority/)（当前为 Developer ID G2）。私钥只导入临时钥匙串。发布前先在 `main` 手动构建，下载两个 DMG，分别用 `xcrun stapler validate <文件.dmg>` 检查票据并在 Finder 试装。
 
 ## 版本准备
 

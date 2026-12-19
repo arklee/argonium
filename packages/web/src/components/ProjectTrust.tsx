@@ -28,29 +28,30 @@ function useTrustAction(cwd: string) {
 	return { busy, run };
 }
 
-/** Shown while the project's trust is undecided: its .argon resources are not loaded yet. */
+/** Shown while the project is awaiting consent. */
 export function ProjectTrustBanner({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
-	const homeDir = useApp((s) => s.environment?.homeDir);
 	const { busy, run } = useTrustAction(session.cwd);
 	const trust = session.projectTrust;
 	if (trust?.status !== "undecided") return null;
 
 	return (
-		<div role="status" className="flex items-center gap-3 border-b bg-amber-500/10 px-4 py-2 text-sm">
+		<div role="status" className="flex flex-wrap items-center gap-3 border-b bg-amber-500/10 px-4 py-2 text-sm">
 			<ShieldQuestion className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-			<p className="min-w-0 flex-1">
+			<p className="min-w-0 flex-1 basis-56">
+				<code className="block truncate text-xs" title={session.cwd}>
+					{session.cwd}
+				</code>
 				<Trans
 					t={t}
 					i18nKey="trust.banner"
 					components={{
 						heading: <span className="font-medium" />,
 						details: <span className="text-muted-foreground" />,
-						folder: <code className="font-mono text-xs" />,
 					}}
 				/>
 			</p>
-			<div className="flex shrink-0 items-center gap-1">
+			<div className="ml-auto flex shrink-0 items-center gap-1">
 				<Button size="xs" variant="ghost" disabled={busy !== undefined} onClick={() => void run("deny")}>
 					{busy === "deny" && <Loader2 className="animate-spin" />}
 					{t("trust.deny")}
@@ -72,16 +73,6 @@ export function ProjectTrustBanner({ session }: { session: SessionState }) {
 							</Button>
 						</DropdownMenuTrigger>
 						<DropdownMenuContent align="end" className="w-72">
-							{trust.parentPath && (
-								<DropdownMenuItem onSelect={() => void run("trust_parent")}>
-									<div className="min-w-0">
-										<div>{t("trust.parent")}</div>
-										<div className="truncate font-mono text-xs text-muted-foreground">
-											{displayPath(trust.parentPath, homeDir)}
-										</div>
-									</div>
-								</DropdownMenuItem>
-							)}
 							<DropdownMenuItem onSelect={() => void run("trust_session")}>
 								<div>
 									<div>{t("trust.temporary")}</div>
@@ -129,7 +120,7 @@ export function ProjectTrustIndicator({ session }: { session: SessionState }) {
 				<DropdownMenuLabel className="font-normal">
 					<div className="font-medium text-foreground">{trusted ? t("trust.trusted") : t("trust.untrusted")}</div>
 					<div className="text-xs text-muted-foreground">
-						<Trans t={t} i18nKey={trusted ? "trust.loaded" : "trust.notLoaded"} components={{ folder: <code /> }} />
+						{t(trusted ? "trust.loaded" : "trust.notLoaded")}
 						{trust.decidedBy && (
 							<div>
 								<Trans
@@ -174,21 +165,6 @@ export function ProjectTrustIndicator({ session }: { session: SessionState }) {
 							<ShieldCheck />
 							{t("trust.trustProject")}
 						</DropdownMenuItem>
-						{trust.parentPath && (
-							<DropdownMenuItem onSelect={() => void run("trust_parent")}>
-								<ShieldCheck />
-								<span className="min-w-0 truncate">
-									<Trans
-										t={t}
-										i18nKey="trust.parentWithPath"
-										shouldUnescape
-										tOptions={{ interpolation: { escapeValue: true } }}
-										values={{ path: displayPath(trust.parentPath, homeDir) }}
-										components={{ path: <code className="font-mono text-xs text-muted-foreground" /> }}
-									/>
-								</span>
-							</DropdownMenuItem>
-						)}
 						<DropdownMenuItem onSelect={() => void run("trust_session")}>
 							<ShieldCheck />
 							{t("trust.temporary")}

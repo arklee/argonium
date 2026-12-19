@@ -2,6 +2,7 @@ import type { TranscriptItem } from "@argonium/shared";
 import { type HTMLAttributes, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { VirtualizerHandle } from "virtua";
 import { useScrollAnchor } from "@/lib/scroll-anchor";
+import { reducedMotion } from "@/lib/smooth-text";
 import { readingPosition, rememberPosition, transcriptCache } from "@/lib/transcript/cache";
 import { capturePosition, resolvePosition } from "@/lib/transcript/reading-position";
 import type { Row } from "@/lib/transcript/types";
@@ -23,7 +24,6 @@ function rowHasEntry(row: Row, ids: ReadonlySet<string>): boolean {
 }
 
 const SCROLL_TO_BOTTOM_THRESHOLD = 32;
-const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
 /** Read position belongs to this list. Only user gestures can synchronize a side view. */
 export function useReading(
@@ -41,9 +41,9 @@ export function useReading(
 	const anchor = useScrollAnchor(scroller);
 	const pinned = useRef(true);
 	const anchorGroup = useCallback(
-		(key: string) => {
+		(key: string, afterFold?: (row: HTMLElement) => void) => {
 			pinned.current = false;
-			anchor(`group-${key}`);
+			anchor(`group-${key}`, afterFold);
 		},
 		[anchor],
 	);

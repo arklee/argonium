@@ -43,11 +43,11 @@ export function contextBreakdown(
 			if (!text) continue;
 			const key =
 				name === "project-instructions" ? "memoryFiles" : /^skills?($|[.:/-])/i.test(name) ? "skills" : "systemPrompt";
-			add(key, name, estimateTextTokens(text));
+			add(name === "mcp-servers" ? "mcpTools" : key, name, estimateTextTokens(text));
 		}
 		for (const tool of system.toolsAdded ?? []) {
 			add(
-				/^mcp(?:__|[.:/])/.test(tool.name) ? "mcpTools" : "systemTools",
+				tool.name === "tool_search" || /^mcp(?:__|[.:/])/.test(tool.name) ? "mcpTools" : "systemTools",
 				tool.name,
 				estimateTextTokens(JSON.stringify(tool)),
 			);

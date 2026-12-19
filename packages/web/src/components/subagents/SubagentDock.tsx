@@ -14,13 +14,12 @@ export function SubagentDock({ records, open, busy, deliver }: SubagentList) {
 	return (
 		<div className="mb-2 overflow-hidden rounded-xl border bg-muted/30 text-xs text-muted-foreground">
 			{rows.length > 0 && (
-				<div className="max-h-[min(7rem,16dvh)] divide-y overflow-y-auto overscroll-contain">
+				<div className="@container/dock max-h-[min(7rem,16dvh)] divide-y overflow-y-auto overscroll-contain">
 					{rows.map((record) => (
 						<SubagentRow
 							key={record.id}
 							record={record}
-							compact
-							showFacts={false}
+							dock
 							onOpen={() => open(record.id)}
 							onStop={record.stop}
 							trailing={!isActiveSubagent(record.status) && <DismissTask onClick={() => dismiss(record.id)} />}

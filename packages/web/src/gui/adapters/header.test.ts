@@ -70,7 +70,7 @@ afterEach(() => {
 	useSlots.setState(useSlots.getInitialState(), true);
 });
 
-it("publishes the header and settings atomically and keeps their extension policies independent", async () => {
+it("publishes MCP header and settings for the gateway capability without requiring an extension", async () => {
 	const { client } = setup();
 	const definitions = builtinDefinitions(client).filter((entry) =>
 		["builtin:mcp", "builtin:diagnostics"].includes(entry.id),
@@ -87,15 +87,35 @@ it("publishes the header and settings atomically and keeps their extension polic
 	expect(entries["settings.section"].map((entry) => [entry.id, entry.order])).toEqual([["mcp", 75]]);
 	const header = entries["header.action"][1]!.owner;
 	const settings = entries["settings.section"][0]!.owner;
-	const ctx = { capabilities: [], session: { loadedExtensions: [] } };
-	expect(isOwnerAvailable(header, ctx)).toBe(false);
+	const ctx = { capabilities: ["mcp"], session: { loadedExtensions: [] } };
+	expect(isOwnerAvailable(header, ctx)).toBe(true);
 	expect(isOwnerAvailable(settings, ctx)).toBe(true);
-	expect(isOwnerAvailable(settings, { capabilities: [] })).toBe(true);
-	expect(isOwnerAvailable(header, { capabilities: [] })).toBe(false);
-	expect(isOwnerAvailable(header, { capabilities: [], session })).toBe(true);
+	expect(isOwnerAvailable(settings, { capabilities: [] })).toBe(false);
+	expect(isOwnerAvailable(header, { capabilities: ["mcp"] })).toBe(false);
+	expect(isOwnerAvailable(header, { capabilities: [], session })).toBe(false);
 	for (const instance of instances) instance.dispose();
 	expect(Object.values(useSlots.getState().entries).flat()).toEqual([]);
 	expect(openMcpPanel("a")).toBe(false);
+});
+
+it("keeps a session exposure override separate from the project server default", async () => {
+	const { request, actions, global, bindings } = setup();
+	useSettings.setState({ cwd: "repo", scope: "project" });
+	const config = bindMcpConfig({ bindings, scope: global }, "repo", global.signal);
+	await actions.mcp("shared", "exposure", "hidden");
+	const edit = {
+		scope: "project",
+		cwd: "repo",
+		name: "shared",
+		create: false,
+		form: { transport: "stdio", command: "example" },
+		exposure: "deferred",
+	} as const;
+	await config.saveServer(edit);
+	expect(request.mock.calls).toEqual([
+		["sessions.mcpAction", { sessionId: "a", server: "shared", action: "exposure", exposure: "hidden" }],
+		["mcp.config.saveServer", edit],
+	]);
 });
 
 it("routes toggles and diagnostics to the displayed session, defaults only to the selected settings project", async () => {

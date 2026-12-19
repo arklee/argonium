@@ -19,6 +19,11 @@ const platform =
 	(navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform;
 if (/mac/i.test(platform)) document.documentElement.dataset.platform = "mac";
 
+const syncMotion = () => document.documentElement.toggleAttribute("data-motion-paused", document.hidden);
+syncMotion();
+document.addEventListener("visibilitychange", syncMotion);
+import.meta.hot?.dispose(() => document.removeEventListener("visibilitychange", syncMotion));
+
 applyFonts();
 initTheme();
 const stopWorkspaces = watchWorkspaces();

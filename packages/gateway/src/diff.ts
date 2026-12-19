@@ -129,6 +129,11 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 	if (!wireEqual(previous.diagnostics, target.diagnostics)) {
 		events.push({ type: "diagnostics_changed", diagnostics: target.diagnostics });
 	}
+	if (target.skills && !wireEqual(previous.skills, target.skills))
+		events.push({ type: "skills_changed", skills: target.skills });
+	if (target.mcp && !wireEqual(previous.mcp, target.mcp)) events.push({ type: "mcp_changed", mcp: target.mcp });
+	if (target.projectTrust && !wireEqual(previous.projectTrust, target.projectTrust))
+		events.push({ type: "project_trust_changed", trust: target.projectTrust });
 	if (!wireEqual(previous.queue, target.queue)) events.push({ type: "queue_updated", ...target.queue });
 	if (!wireEqual(previous.model, target.model)) events.push({ type: "model_changed", model: target.model });
 	if (previous.name !== target.name) events.push({ type: "name_changed", name: target.name });

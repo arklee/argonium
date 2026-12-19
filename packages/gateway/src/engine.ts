@@ -76,6 +76,7 @@ import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
 import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
 import { createPromptExtension } from "./prompt.ts";
+import { isMcp, Resources, resourceExtension, type ServerChoice } from "./resources.ts";
 import { RequestError } from "./server.ts";
 import { AiServices } from "./services/config.ts";
 import { createServiceTools, serviceTools } from "./services/tools.ts";
@@ -114,6 +115,8 @@ const SUBAGENT_TOOLS = new Set([SUBAGENT, SUBAGENT_RESULT, STOP_SUBAGENT, STEER_
 export interface SessionRecord {
 	conversationId: number | string;
 	cwd: string;
+	/** Identity of a gateway-created chat directory. Only the boolean flag goes on the wire. */
+	folderless?: string;
 	name?: string;
 	firstMessage: string;
 	messageCount: number;
@@ -130,6 +133,8 @@ export interface SessionRecord {
 	permissionMode?: PermissionMode;
 	/** Rules granted with "allow for this session". */
 	grants?: PermissionRule[];
+	skillChoices?: Record<string, boolean>;
+	mcpChoices?: Record<string, ServerChoice>;
 	/** The user stopped a reply: background jobs that end are noted, without starting a reply (sessions.ts). */
 	jobsQuiet?: boolean;
 	/** The name was made up from the first exchange; the user has not chosen one. */
@@ -176,6 +181,7 @@ export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" 
 export type ApprovalDecision = "allow" | "allow_session" | "allow_project" | "allow_always" | "deny";
 
 export interface Engine {
+	readonly resources: Resources;
 	readonly services: AiServices;
 	readonly edits: EditUndo;
 	readonly models: Awaited<ReturnType<typeof setupModels>>;
@@ -185,7 +191,7 @@ export interface Engine {
 	/** The index as of the last commit. The gateway is the only writer, so this copy is always current. */
 	sessions(): Record<string, SessionRecord>;
 	updateSession(id: string, change: (record: SessionRecord) => void): Promise<SessionRecord | undefined>;
-	createSession(cwd: string, createdBy?: string): Promise<{ id: string; record: SessionRecord }>;
+	createSession(cwd: string, createdBy?: string, folderless?: string): Promise<{ id: string; record: SessionRecord }>;
 	/**
 	 * A new session that continues from another one's transcript up to and including entry `at`; with no entry, an
 	 * empty session in the same directory with the same model.
@@ -333,7 +339,11 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		const rules =
 			sandbox.enforces && wantsOut(call)
 				? sessionRules
-				: [...settings.argon.permissions.rules, ...settings.projectRules(root), ...sessionRules];
+				: [
+						...settings.argon.permissions.rules,
+						...(record?.folderless ? [] : settings.projectRules(root)),
+						...sessionRules,
+					];
 		return needsApproval(call, modeOf(sessionId), root, rules, sandbox.enforces);
 	};
 
@@ -447,7 +457,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					return {
 						conversation: (await parent!.fork(
 							before.id as never,
-							{ ownership: { kind: "ownerless" } },
+							{ ownership: { kind: "ownerless" }, agent: { extensions: null } },
 							context,
 						)) as never,
 						forked: true,
@@ -521,6 +531,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 				await writeRecord(subagentSessionId(sessionId, child.id), {
 					conversationId: child.conversationId,
 					cwd: child.cwd ?? current.cwd,
+					...(current.folderless && !child.cwd ? { folderless: current.folderless } : {}),
 					name: child.name,
 					firstMessage: child.name,
 					messageCount: 1,
@@ -777,6 +788,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const modelSelection = defineExtension({
 		name: "argonium-model-selection",
 		sections: [
+			section("skills", ({ conversationId }) => {
+				const id = sessionOfConversation(conversationId);
+				const record = index[id];
+				if (!record || record.deleted || record.parent) return;
+				if (
+					String(record.conversationId) !== String(conversationId) &&
+					settings.argon.subagents?.enableSkills === false
+				)
+					return;
+				return resources.skills.prompt(resources.state(id).skills);
+			}),
 			section("editing", ({ conversationId, agent }) =>
 				editingGuidance(agent.tools.filter(editorFilter(conversationId, agent.model)).map((t) => t.name)),
 			),
@@ -849,6 +871,17 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					};
 				},
 				afterRun: async (_run, api) => {
+					// Search appends definitions to the branch, even across compaction. Bound carry-over between turns.
+					const agent = await harness.snapshot(AgentDoc, api.conversationId, context);
+					const filter = agent?.modelTools;
+					if (filter && !Array.isArray(filter) && filter.add?.some(isMcp)) {
+						await harness.commit(async (tx) => {
+							const current = (await tx.doc(AgentDoc, api.conversationId)).modelTools;
+							if (!current || Array.isArray(current) || !current.add) return;
+							const recent = current.add.filter(isMcp).slice(-6);
+							current.add = current.add.filter((name) => !isMcp(name) || recent.includes(name));
+						}, context);
+					}
 					// Commit before queued follow-ups can start.
 					if ((await harness.snapshot(Selection, api.conversationId, context))?.next)
 						await applySelection(api.conversationId, true);
@@ -872,6 +905,18 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 					const child = index[sessionId]?.children?.find(
 						(candidate) => String(candidate.conversationId) === String(api.conversationId),
 					);
+					if (isMcp(call.name)) {
+						if (
+							child ||
+							!allowsExternal(sessionId) ||
+							String(index[sessionId]?.conversationId) !== String(api.conversationId)
+						) {
+							if (pending.delete(taskId)) approvalsChanged(sessionId);
+							return { block: "MCP requires a writable main session outside Plan Mode." };
+						}
+						// Discovery only reaches configured, trusted servers. Actual tools (also from Code Mode) ask below.
+						if (call.name === "tool_search") return;
+					}
 					if (child) {
 						// A subagent does its task and reports: it neither asks the user nor starts subagents of its own.
 						if (call.name === ASK || call.name === EXIT_PLAN_MODE || SUBAGENT_TOOLS.has(call.name))
@@ -1001,7 +1046,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 									home: config.home,
 								}),
 							);
-							if (denial) {
+							if (denial && !(operation.kind === "read" && resources.canReadSkill(sessionId, operation.paths[0]!))) {
 								settle();
 								return { block: denial };
 							}
@@ -1090,7 +1135,8 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	});
 
 	const registry = createRegistry();
-	const promptExtension = createPromptExtension(config.home);
+	const resources = new Resources(config.home, settings, registry, (id) => index[id], allowsExternal);
+	const promptExtension = createPromptExtension(config.home, (id) => !!index[sessionOfConversation(id)]?.folderless);
 	registry.install(promptExtension);
 	const codingTools = defineExtension({
 		name: "coding-tools",
@@ -1212,19 +1258,42 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	);
 	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
 	index = structuredClone(index);
+	// The registry is gateway-wide. Never put session-specific tools in the default extension list.
+	for (const [id, record] of Object.entries(index)) {
+		if (record.deleted || record.parent) continue;
+		resources.sync(id);
+		const agent = await harness.snapshot(AgentDoc, record.conversationId as never, context);
+		if (!agent?.extensions)
+			await harness.commit(async (tx) => {
+				(await tx.doc(AgentDoc, record.conversationId as never)).extensions = { add: [resourceExtension(id)] };
+			}, context);
+	}
 
 	// A simultaneous title, permission or branch update must not restore a stale subagent list.
 	const serializeRecord = perParent();
 	const sharingListeners = new Set<(sessionId: string, shared: boolean) => void>();
 	const writeRecord = async (id: string, record: SessionRecord) => {
 		const previous = index[id];
+		const bind = !record.parent && previous?.conversationId !== record.conversationId;
+		if (bind && !previous && !record.mcpChoices) record.mcpChoices = resources.defaults(record);
 		// Sharing follows one reviewed conversation. Branch changes must revoke it in the same commit.
 		if (record.archived || record.deleted || (previous && previous.conversationId !== record.conversationId))
 			delete record.shared;
 		await harness.commit(async (tx) => {
 			(await tx.doc(SessionIndex)).sessions[id] = record as unknown as JsonObject;
+			if (bind) {
+				// Forking also copies pi.agent; replace the source session's selection before any generation.
+				const agent = await tx.doc(AgentDoc, record.conversationId as never);
+				agent.extensions = { add: [resourceExtension(id)] };
+			}
 		}, context);
 		index = { ...index, [id]: record };
+		if (record.deleted) await resources.close(id);
+		else if (
+			!record.parent &&
+			(bind || previous?.permissionMode !== record.permissionMode || previous?.planMode !== record.planMode)
+		)
+			resources.sync(id);
 		if (!!previous?.shared !== !!record.shared) for (const listener of sharingListeners) listener(id, !!record.shared);
 	};
 	const changeSessionRule = (id: string, rule: PermissionRule, add: boolean) =>
@@ -1350,6 +1419,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const stillAllowed = (item: PendingApproval & { sessionId: string }) => {
 		const record = index[item.sessionId];
 		if (!record || record.deleted || modeOf(item.sessionId) === "read-only") return false;
+		if (isMcp(item.name) && !allowsExternal(item.sessionId)) return false;
 		if (!record.planMode) return true;
 		const cwd = item.subagent ? cwdOf(item.subagent) : record.cwd;
 		return item.name !== "codex_imagegen" && planModeVerdict(item, cwd, planPathOf(item.sessionId)) === undefined;
@@ -1380,6 +1450,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	// Concurrent clicks (including another device) must not interrupt the replacement run.
 	const delivering = new Set<string>();
 	return {
+		resources,
 		edits,
 		services,
 		models,
@@ -1451,7 +1522,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			});
 		},
 		defaultFor,
-		async createSession(cwd, createdBy) {
+		async createSession(cwd, createdBy, folderless) {
 			const user = createdBy ?? OWNER_ID;
 			const model = defaultFor(user);
 			const level = settings.levelFor(user, { provider: model.provider, id: model.modelId });
@@ -1464,6 +1535,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
 				cwd,
+				...(folderless ? { folderless } : {}),
 				firstMessage: "",
 				messageCount: 0,
 				createdAt: now,
@@ -1481,6 +1553,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
 				cwd: source.cwd,
+				...(source.folderless ? { folderless: source.folderless } : {}),
 				firstMessage: "",
 				messageCount: 0,
 				createdAt: now,
@@ -1778,6 +1851,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 			if (
 				!["allow", "deny", "allow_session", "allow_project", "allow_always"].includes(decision) ||
 				(saving && !granted) ||
+				(decision === "allow_project" && index[item.sessionId]?.folderless) ||
 				(shared && item.unsandboxed) ||
 				(rule && (rule.tool !== granted?.tool || rule.command !== granted?.command))
 			)
@@ -1796,6 +1870,7 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 		},
 		close: async () => {
 			await subagents.closeExternal();
+			await resources.close();
 			jobs.dispose();
 			// A script cut off here is not ended: it goes on from its journal when the gateway is back.
 			await scriptVm.close();

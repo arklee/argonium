@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 import { ImageModelPicker, imageModelFor } from "./ImageModelPicker";
+import { SkydiveSection } from "./SkydiveSection";
 
 const icons = { search: Globe, voice: Mic, image: ImageIcon };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -56,6 +57,11 @@ export function AiServicesSection() {
 		<div className="divide-y divide-foreground/[0.08]">
 			{connection?.status === "connected" && connection.capabilities.includes("audio.live") && (
 				<VoiceSettings configureVoice={() => expand("voice")} />
+			)}
+			{connection?.status === "connected" && connection.capabilities.includes("skydive.offer") && (
+				<SkydiveSection
+					accounts={services.find((s) => s.kind === "voice")?.choices.filter((c) => c.ready && c.codexOAuth) ?? []}
+				/>
 			)}
 			{services.map((s) => (
 				<Service

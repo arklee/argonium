@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { Collapse } from "@/components/Collapse";
 import { DiffStat } from "@/components/DiffView";
 import { OpenFileButton } from "@/components/FileLink";
 import { CopyButton } from "@/components/MessageActions";
@@ -237,7 +238,7 @@ function ToolCard({
 			? { ...view, tool: { ...tool, output: tool.output.slice(0, marker.index) } }
 			: view;
 	const body = <renderer.Body view={result} />;
-	const evidence = (open || evidenceOnly) && (
+	const evidence = () => (
 		<div
 			className={cn(
 				PROCESS_DETAIL,
@@ -288,7 +289,7 @@ function ToolCard({
 				)}
 		</div>
 	);
-	if (evidenceOnly) return evidence;
+	if (evidenceOnly) return evidence();
 	const line = (
 		<div data-failed={error || undefined} data-operation={call.name}>
 			<div className="group/file flex min-w-0 items-center">
@@ -340,7 +341,7 @@ function ToolCard({
 					/>
 				) : null}
 			</div>
-			{open && evidence}
+			<Collapse open={open}>{evidence}</Collapse>
 		</div>
 	);
 	if (!pinned) return line;

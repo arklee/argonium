@@ -14,7 +14,6 @@ export function compareSessions(a: SessionSummary, b: SessionSummary): number {
 /** `cwd` is the group's key: a project's cwd, or FOLDERLESS for all folderless sessions. */
 interface ProjectGroup extends ProjectPrefs {
 	sessions: SessionSummary[];
-	latest: number;
 }
 
 export function groupByProject(
@@ -26,13 +25,6 @@ export function groupByProject(
 	const groups = new Map<string, ProjectGroup>();
 	const prefs = new Map(projects.map((p) => [p.cwd, p]));
 	const query = search.trim().toLowerCase();
-	// A project's place comes from all its sessions, archived and pinned ones included, so archiving,
-	// pinning or searching never moves it; only a new prompt in it does.
-	const recency = new Map<string, number>();
-	for (const session of sessions) {
-		const key = targetOf(session);
-		recency.set(key, Math.max(recency.get(key) ?? 0, sessionRecency(session)));
-	}
 	// Added projects are listed even before their first session (while searching: when the path or alias matches).
 	for (const project of projects) {
 		const projectMatches =
@@ -40,11 +32,7 @@ export function groupByProject(
 			(project.cwd !== FOLDERLESS && project.cwd.toLowerCase().includes(query)) ||
 			Boolean(project.name?.toLowerCase().includes(query));
 		if (options?.archived || !project.addedAt || !projectMatches) continue;
-		groups.set(project.cwd, {
-			...project,
-			sessions: [],
-			latest: Math.max(project.addedAt, recency.get(project.cwd) ?? 0),
-		});
+		groups.set(project.cwd, { ...project, sessions: [] });
 	}
 	for (const session of sessions) {
 		if (!!session.archived !== !!options?.archived) continue;
@@ -54,19 +42,18 @@ export function groupByProject(
 		const key = targetOf(session);
 		const pref = prefs.get(key);
 		if (!matches(session, query, pref?.name)) continue;
-		const group = groups.get(key) ?? {
-			cwd: key,
-			...pref,
-			sessions: [],
-			latest: recency.get(key) ?? 0,
-		};
+		const group = groups.get(key) ?? { cwd: key, ...pref, sessions: [] };
 		group.sessions.push(session);
 		groups.set(key, group);
 	}
 	for (const group of groups.values()) group.sessions.sort(compareSessions);
+	// Session activity never moves a project. Legacy folders without an add date use their stable path.
 	return [...groups.values()].sort(
 		(a, b) =>
-			Number(!!b.pinned) - Number(!!a.pinned) || b.latest - a.latest || (a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0),
+			Number(!!b.pinned) - Number(!!a.pinned) ||
+			Number(a.cwd === FOLDERLESS) - Number(b.cwd === FOLDERLESS) ||
+			(b.addedAt ?? 0) - (a.addedAt ?? 0) ||
+			(a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0),
 	);
 }
 
@@ -140,8 +127,18 @@ export function groupByStatus(groups: ProjectGroup[], pinned: SessionSummary[]) 
 	});
 }
 
-/** Never inject a folder level when no project has a label. */
-export function projectSections(groups: ProjectGroup[], labels: ReadonlyMap<string, string>) {
+/** Include the add date so removing and re-adding a folder puts it back at the top. */
+export type ProjectOrder = [cwd: string, addedAt: number][];
+
+export function projectSections(groups: ProjectGroup[], labels: ReadonlyMap<string, string>, order: ProjectOrder = []) {
+	const ranks = new Map(order.map(([cwd, addedAt], index) => [cwd, { addedAt, index }]));
+	const rank = (group: ProjectGroup) => {
+		if (group.cwd === FOLDERLESS) return order.length + 1;
+		const saved = ranks.get(group.cwd);
+		if (saved?.addedAt === (group.addedAt ?? 0)) return saved.index;
+		// New additions precede the saved order; previously unseen legacy folders follow it.
+		return group.addedAt ? -1 : order.length;
+	};
 	const sections = new Map<string, ProjectGroup[]>();
 	for (const group of groups) {
 		const label = labels.get(group.cwd) ?? "";
@@ -152,6 +149,30 @@ export function projectSections(groups: ProjectGroup[], labels: ReadonlyMap<stri
 	return [...sections]
 		.sort(([a], [b]) => Number(!!a) - Number(!!b))
 		.flatMap(([label, projects]) =>
-			projects.map((group, index) => ({ heading: index === 0 ? label : undefined, group })),
+			projects
+				.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || rank(a) - rank(b))
+				.map((group, index) => ({ label, heading: index === 0 ? label : undefined, group })),
 		);
+}
+
+type ProjectRow = ReturnType<typeof projectSections>[number];
+
+export function canMoveProject(from?: ProjectRow, to?: ProjectRow) {
+	return (
+		!!from &&
+		!!to &&
+		from.group.cwd !== to.group.cwd &&
+		from.group.cwd !== FOLDERLESS &&
+		to.group.cwd !== FOLDERLESS &&
+		from.label === to.label &&
+		!!from.group.pinned === !!to.group.pinned
+	);
+}
+
+/** Move into the target's slot, without changing group membership or pinning. */
+export function moveProject(rows: ProjectRow[], from: number, to: number): ProjectOrder | undefined {
+	if (!canMoveProject(rows[from], rows[to])) return;
+	const next = rows.slice();
+	next.splice(to, 0, next.splice(from, 1)[0]!);
+	return next.filter(({ group }) => group.cwd !== FOLDERLESS).map(({ group }) => [group.cwd, group.addedAt ?? 0]);
 }

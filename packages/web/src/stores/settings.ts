@@ -228,7 +228,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
 		set({ open: false });
 	},
 	setSection(section) {
-		set({ section });
+		// MCP can edit a project file even when other settings are global only.
+		if (get().section === "mcp" && section !== "mcp" && !useApp.getState().hasCapability("settings.project"))
+			set({ section, scope: "global" });
+		else set({ section });
 	},
 	setPluginsTab(pluginsTab) {
 		set({ pluginsTab });

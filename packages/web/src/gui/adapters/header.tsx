@@ -97,16 +97,22 @@ function Servers(props: ActionProps) {
 	const { scope } = props;
 	const mcp = useApp((s) => s.sessionStates[scope.owner.id]?.mcp);
 	const settings = useSlot("settings.section", "global").some((section) => section.id === "mcp");
+	const restricted = useApp(
+		(s) =>
+			s.connection?.status === "connected" &&
+			s.connection.capabilities.includes("collaboration.roles") &&
+			!s.connection.capabilities.includes("collaboration.owner"),
+	);
 	const writable = useWritable(scope);
-	if (scope.owner.readOnly || !mcp || (!mcp.servers.length && !mcp.configErrors.length)) return null;
+	if (scope.owner.readOnly || (!mcp && restricted)) return null;
 	const actions = sessionActions(props);
 	return (
 		<McpPanel
-			mcp={mcp}
+			mcp={mcp ?? { servers: [], configErrors: [], overridden: [] }}
 			sessionId={scope.owner.id}
 			available={actions.available}
 			mcpAction={writable ? actions.mcp : undefined}
-			manage={writable && settings ? actions.manage : undefined}
+			manage={writable && settings && !restricted ? actions.manage : undefined}
 		/>
 	);
 }
@@ -115,7 +121,8 @@ function Servers(props: ActionProps) {
 export function registerHeader(bindings: Bindings, { id, header: position, extensionId: extension }: NativeHeader) {
 	const { instance } = bindings;
 	const Action = { diagnostics: Diagnostics, mcp: Servers }[id];
-	const policy: SlotOwner = { target: "session", extension };
+	// The gateway provides MCP directly, without a loaded builtin:mcp extension.
+	const policy: SlotOwner = id === "mcp" ? { target: "session", capability: "mcp" } : { target: "session", extension };
 	const component = ({ scope }: SlotProps<Scope>) =>
 		scope.kind === "session" && <Action bindings={bindings} scope={scope} />;
 	const items: Registration[] = [
@@ -132,7 +139,7 @@ export function registerHeader(bindings: Bindings, { id, header: position, exten
 		},
 	];
 	if (id === "mcp") {
-		const owner: SlotOwner = { target: "global", extension };
+		const owner: SlotOwner = { target: "global", capability: "mcp" };
 		const settings = ({ scope }: SlotProps<Scope>) =>
 			scope.kind === "global" && <McpSettings bindings={bindings} scope={scope} />;
 		items.push({

@@ -3,10 +3,12 @@ import { LIVE_BUFFER } from "./live-buffer";
 
 function worklet(pcm = false, paced = false, rate = 24000) {
 	const packets: number[] = [];
+	const levels: number[] = [];
 	class Processor {
 		port = {
 			onmessage: (_event: { data: unknown }) => {},
-			postMessage: (data: { pcm: Int16Array }) => packets.push(...data.pcm),
+			postMessage: (data: { pcm: Int16Array } | { peak: number }) =>
+				"peak" in data ? levels.push(data.peak) : packets.push(...data.pcm),
 		};
 	}
 	// Run the exact source loaded via the AudioWorklet blob, without a sound device.
@@ -19,6 +21,7 @@ function worklet(pcm = false, paced = false, rate = 24000) {
 	const node = new BufferClass({ processorOptions: { pcm, paced } });
 	return {
 		packets,
+		levels,
 		send: (data: unknown) => node.port.onmessage({ data }),
 		render(value: number, length = 128) {
 			const out = new Float32Array(length);
@@ -27,6 +30,23 @@ function worklet(pcm = false, paced = false, rate = 24000) {
 		},
 	};
 }
+
+it("meters the queued input before connecting and preserves a quiet first second on WebRTC", () => {
+	const w = worklet();
+	for (let i = 0; i < 200; i++) w.render(0.0005);
+	expect(w.levels[0]).toBeCloseTo(0.0005, 6);
+	w.send("ready");
+	for (let i = 0; i < 185; i++) expect(w.render(0.5)[0]).toBeCloseTo(0.0005, 6);
+});
+
+it("keeps the first second at low gain when the gateway handshake is slow", () => {
+	const w = worklet(true);
+	for (let i = 0; i < 20; i++) w.render(0.0005, 1200);
+	expect(w.packets).toHaveLength(0);
+	w.send("ready");
+	for (let i = 0; i < 11; i++) w.render(0.5, 1200);
+	expect(w.packets.findIndex((v) => v !== 16)).toBe(24000);
+});
 
 it("holds WebRTC speech until ready, preserves order and returns to real time", () => {
 	const w = worklet();

@@ -74,4 +74,4 @@ bun run dev
 
 打开终端打印的链接。链接包含网关所有者令牌，请勿分享。没有配置模型时，可以用内置脚本模型体验界面。
 
-[开发与测试](docs/development.md) · [架构地图](docs/README.md) · [桌面构建](docs/desktop-tauri.md) · [提交问题](https://github.com/arklee/argonium/issues)
+[开发与测试](docs/development.md) · [架构地图](docs/README.md) · [手机原型](docs/mobile.md) · [桌面构建](docs/desktop-tauri.md) · [提交问题](https://github.com/arklee/argonium/issues)
