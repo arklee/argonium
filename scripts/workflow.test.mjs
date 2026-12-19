@@ -2,12 +2,22 @@ import { afterEach, test } from "bun:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { root } from "./build.mjs";
+import { root, version } from "./build.mjs";
 import { devEnv } from "./dev-env.mjs";
+import { checksums, expected, targets, validateTag } from "./release.mjs";
 
 const cleanup = [];
 afterEach(() => {
@@ -104,4 +114,31 @@ test("cleanup is scoped, can be previewed, and refuses linked output folders", (
 	symlinkSync(join(dir, "dist"), join(dir, ".build.noindex"), "junction");
 	assert.notEqual(run().status, 0);
 	assert.ok(existsSync(other));
+});
+
+test("release tags must identify the version being built", () => {
+	validateTag(`v${version}`);
+	for (const tag of [version, "v999.999.999", "vlatest", `v${version}-other`]) assert.throws(() => validateTag(tag));
+});
+
+test("release inventory covers every variant and hashes only the exact expected set", async () => {
+	const names = targets.flatMap(expected);
+	assert.equal(new Set(names).size, 24);
+	const dir = fixture();
+	for (const name of names) writeFileSync(join(dir, name), "abc");
+	const first = join(dir, names[0]);
+	rmSync(first);
+	await assert.rejects(checksums(dir, names));
+	writeFileSync(first, "");
+	await assert.rejects(checksums(dir, names));
+	writeFileSync(first, "abc");
+	const extra = join(dir, "unexpected");
+	writeFileSync(extra, "abc");
+	await assert.rejects(checksums(dir, names));
+	rmSync(extra);
+	await checksums(dir, names);
+	const expectedLines = names
+		.sort()
+		.map((name) => `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${name}`);
+	assert.equal(readFileSync(join(dir, "SHA256SUMS"), "utf8"), `${expectedLines.join("\n")}\n`);
 });

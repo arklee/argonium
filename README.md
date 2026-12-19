@@ -18,6 +18,8 @@ Argonium 从 Argon 演变而来。现在，常驻网关通过 Pi Durable 运行�
 
 ## 安装方式
 
+跨平台构建、测试产物和版本标签发布见 [GitHub Actions 打包与发布](docs/release.md)。
+
 macOS、Windows 和 Linux 统一使用 Tauri。[桌面完整版](docs/desktop-tauri.md)自带 Bun、Gateway、Web、rg 和 fd。只连接已有网关时可以使用纯客户端。服务器已有 Bun 1.4.5+ 时可用轻量包，缺少运行时或无法在线安装时用 [Gateway 离线包](docs/desktop-tauri.md#独立网关)。供 bun add 安装的包当前只做本地安装测试，尚未发布。
 
 ## 本机开发
