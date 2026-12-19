@@ -1324,7 +1324,7 @@ export const en = {
 	},
 	onboarding: {
 		review: "Workspace setup",
-		reviewHint: "Review your connections or add another project. Your existing settings stay in place.",
+		reviewHint: "Review your connections, add a project, or change CodeMode.",
 		title: "Start your first task",
 		intro: "Connect a coding model and choose a project, or open the workspace and set them up later.",
 		model: "Connect a model",
@@ -1332,6 +1332,8 @@ export const en = {
 		available: "Choose a model below the message box ({{count}} available).",
 		project: "Open a project",
 		projectHint: "Optional. Start a chat in “No folder” without opening a project.",
+		codemodeHint:
+			"Let the model batch tool calls in a script without extra permissions. Applies to all projects. Change it in Settings → General.",
 		appearance: "Language and appearance",
 		start: "Open workspace",
 		later: "Set up later",
@@ -2186,12 +2188,16 @@ export const en = {
 			commandPrefixDescription: "Prepended to every command, e.g. to load an environment.",
 			connectProvider: "Connect a provider",
 			conversation: "Conversation",
+			modelCapabilities: "Model capabilities",
+			codemode: "CodeMode (script mode)",
+			codemodeDescription:
+				"The model can combine tool calls in a script, for example to read several files and summarize the results. Each call follows the usual approval and sandbox rules. Applies gateway-wide from the next message.",
 			defaultModel: "Default model",
 			defaultModelDescription: "Used by new sessions in every project. Switching models in a session updates it.",
 			defaultThinking: "Default thinking level",
 			defaultThinkingDescription:
 				"For models you haven't picked a thinking level for yet. Levels picked in a session are remembered per model.",
-			description: "Defaults for new sessions. Open sessions keep their settings until reopened.",
+			description: "Configure model capabilities, defaults for new sessions, and the runtime environment.",
 			english: "English",
 			followUp: "Follow-up messages",
 			followUpDescription: "Messages queued until the agent finishes.",
@@ -2424,10 +2430,6 @@ export const en = {
 			anyBash: "bash (any command)",
 			ask: "Ask before running",
 			auto: "Run without asking",
-			scripts: "Scripts",
-			codemode: "Let the model write scripts",
-			codemodeDescription:
-				"The model gets a tool that runs a short script calling its other tools, which saves round trips on repetitive work. A script has no access of its own: each call it makes is approved and sandboxed like any other. Applies from the next message.",
 			commandMatching:
 				"A command rule matches the command itself and the command followed by arguments. Commands that chain, pipe, redirect or substitute always ask.",
 			defaultMode: "Default permission mode",

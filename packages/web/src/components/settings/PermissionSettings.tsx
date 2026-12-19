@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import { useDefaultPermission, usePermissionModes } from "@/components/PermissionMode";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
@@ -21,7 +20,6 @@ export function PermissionSettings() {
 	const { change, dialog } = useDefaultPermission();
 	const session = useApp((s) => (s.activeSessionId ? s.sessionStates[s.activeSessionId] : undefined));
 	const argon = useSettings((s) => s.settings?.argon);
-	const updateArgon = useSettings((s) => s.updateArgon);
 	const mode = session?.permissionMode;
 	const planning = session?.planMode?.active;
 	const risk = !planning && (mode === "full-access" || !sandbox?.supported);
@@ -64,13 +62,6 @@ export function PermissionSettings() {
 							value={argon.permissions.defaultMode}
 							options={(Object.keys(modes) as PermissionMode[]).map((value) => ({ value, label: modes[value].label }))}
 							onChange={change}
-						/>
-					</Row>
-					<Row label={t("settings.permissions.codemode")} description={t("settings.permissions.codemodeDescription")}>
-						<Switch
-							aria-label={t("settings.permissions.codemode")}
-							checked={argon.codemode === true}
-							onCheckedChange={(checked) => void updateArgon({ codemode: checked })}
 						/>
 					</Row>
 				</Group>

@@ -41,6 +41,7 @@ import { AgentEnvironmentRows } from "@/components/settings/AgentEnvironmentRows
 import { AiServicesSection } from "@/components/settings/AiServicesSection";
 import { ArchivedSection } from "@/components/settings/ArchivedSection";
 import { BrowserSettingsGroup } from "@/components/settings/BrowserSettingsGroup";
+import { CodemodeSwitch } from "@/components/settings/CodemodeSwitch";
 import { ColorSchemeGroup } from "@/components/settings/ColorSchemePicker";
 import { DesktopUpdatesGroup } from "@/components/settings/DesktopUpdatesGroup";
 import { DevicesSection } from "@/components/settings/DevicesSection";
@@ -74,6 +75,7 @@ import { useSlot } from "@/slots/hooks";
 import type { SlotIcon } from "@/slots/registry";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
+import { useIsCreator } from "@/stores/users";
 import { PermissionSettings } from "./PermissionSettings";
 
 /**
@@ -860,6 +862,8 @@ function ToolSettings() {
 
 function GeneralDefaults() {
 	const { t } = useTranslation();
+	const creator = useIsCreator();
+	const scopedPermissions = useApp((s) => s.hasCapability("permissions.scopes"));
 	const models = useApp((s) => s.models);
 	const supportsMax = useApp((s) => canSaveMax(s.connection));
 	const { project, values: pi, update } = useScopedPi();
@@ -909,6 +913,13 @@ function GeneralDefaults() {
 					<EnabledModels />
 				</ScopedRow>
 			</Group>
+			{global && (creator || !scopedPermissions) && (
+				<Group title={t("settings.general.modelCapabilities")}>
+					<Row label={t("settings.general.codemode")} description={t("settings.general.codemodeDescription")}>
+						<CodemodeSwitch />
+					</Row>
+				</Group>
+			)}
 			<Group title={t("settings.general.conversation")}>
 				<ScopedRow
 					settingKey="steeringMode"
@@ -1287,16 +1298,6 @@ function LegacyPermissionsSection() {
 				</Group>
 			)}
 			<p className="mb-6 text-xs text-muted-foreground">{t("settings.permissions.commandMatching")}</p>
-			{!project && (
-				<Group title={t("settings.permissions.scripts")}>
-					<Row label={t("settings.permissions.codemode")} description={t("settings.permissions.codemodeDescription")}>
-						<Switch
-							checked={argon.codemode === true}
-							onCheckedChange={(checked) => void updateArgon({ codemode: checked })}
-						/>
-					</Row>
-				</Group>
-			)}
 			{networkIsolated && (
 				<Group title={project ? t("settings.permissions.projectHosts") : t("settings.permissions.allowedHosts")}>
 					<p className="pt-2 text-xs text-muted-foreground">{t("settings.permissions.allowedHostsDescription")}</p>
