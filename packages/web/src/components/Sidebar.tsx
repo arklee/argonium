@@ -317,7 +317,7 @@ const SessionRow = memo(function SessionRow({
 										role="img"
 										aria-label={t("sidebar.statusRunning")}
 										title={t("sidebar.statusRunning")}
-										className="argon-breathe size-2 rounded-full bg-primary"
+										className="argon-breathe size-2 rounded-full bg-neutral-500 dark:bg-neutral-400"
 									/>
 								) : unseenOutcome === "completed" ? (
 									<span
