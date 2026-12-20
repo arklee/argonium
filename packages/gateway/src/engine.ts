@@ -104,9 +104,16 @@ import {
 } from "./subagents.ts";
 import { editTasksTool, todoTool } from "./todo.ts";
 import { configureToolDescriptions } from "./tool-descriptions.ts";
-import { scriptDeclaration, scriptModeWraps, scriptOnlySection, toolRules, withGuidelines } from "./tool-prompt.ts";
+import {
+	planToolReplay,
+	scriptDeclaration,
+	scriptModeWraps,
+	scriptOnlySection,
+	toolRules,
+	withGuidelines,
+} from "./tool-prompt.ts";
 import { applyCommand, type WorkflowCommand } from "./workflow-commands.ts";
-import { charge, restoreWorkflow, WORKFLOW, WorkflowDoc } from "./workflow-state.ts";
+import { charge, restoreWorkflow, trackGoalWork, WORKFLOW, WorkflowDoc } from "./workflow-state.ts";
 import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
 
 export const context = BACKGROUND_CONTEXT;
@@ -353,12 +360,16 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		return child?.cwd ?? record?.cwd ?? config.defaultCwd;
 	};
 	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
-	const mainConversation = (conversationId: number) => {
+	const mainConversation = (conversationId: unknown) => {
 		const record = index[sessionOfConversation(conversationId)];
 		return !!record && !record.parent && !record.deleted && record.conversationId === conversationId;
 	};
 	const workflowTools = [todoTool, editTasksTool, ...goalTools];
 	const workflowNames = new Set(workflowTools.map((tool) => tool.name));
+	const workflowAllowed = (
+		conversationId: unknown,
+		planning = !!index[sessionOfConversation(conversationId)]?.planMode,
+	) => !planning && mainConversation(conversationId);
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
 	const shellPath = () =>
 		process.platform === "win32"
@@ -414,6 +425,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		return local;
 	};
 	const subagents: Subagents = createSubagents({
+		planning: (id) => !!index[id]?.planMode,
 		agentNames: (id) => agentTypes(index[id]?.cwd, true).map((agent) => agent.name),
 		checkExternal,
 		async runExternal(sessionId, record, signal, activity) {
@@ -597,10 +609,10 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const wanted = settings.argon.subagents?.maxConcurrent;
 			return typeof wanted === "number" && wanted >= 1 ? Math.floor(wanted) : MAX_RUNNING;
 		},
-		tell: async (sessionId, text, wake, requestId, subagentId) => {
+		tell: async (sessionId, text, wake, requestId, subagentId, round) => {
 			await tellSession(sessionId, text, wake, {
 				requestId,
-				data: { subagent: subagentId, event: "results", held: !wake },
+				data: { subagent: subagentId, round, event: "results", held: !wake },
 			});
 		},
 		quiet: (sessionId) => index[sessionId]?.jobsQuiet === true,
@@ -679,10 +691,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				: []),
 			...(!inherit && named && !own ? [`The type's model ${named} is not available here.`] : []),
 		];
+		// Persist the ceiling with the child, including after approval, restart and subsequent rounds.
+		const readOnly = type.readOnly || !!index[sessionId]?.planMode || modeOf(sessionId) === "read-only";
 		return subagents.start({
 			sessionId,
 			prompt: wanted.prompt,
-			agent: type,
+			agent: { ...type, readOnly },
 			...(model ? { modelLabel: `${model.provider}/${model.modelId}` } : {}),
 			...(thinking && !inherit ? { thinking } : {}),
 			...(inherit ? { inheritContext: true } : {}),
@@ -694,12 +708,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			...(wanted.origin ? { origin: wanted.origin } : {}),
 			...(wanted.maxTurns ? { maxTurns: wanted.maxTurns } : {}),
 			// Only one that may change files has use for a worktree.
-			...((wanted.worktree || type.isolation === "worktree") &&
-			!type.readOnly &&
-			modeOf(sessionId) !== "read-only" &&
-			!index[sessionId]?.planMode
-				? { worktree: true }
-				: {}),
+			...((wanted.worktree || type.isolation === "worktree") && !readOnly ? { worktree: true } : {}),
 			background: wanted.background,
 			model,
 		});
@@ -748,10 +757,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			}
 			// What the model should know at once: above all a worktree that was asked for and could not be made.
 			const said = (record.notes ?? []).map((note) => `\n${note}`).join("");
-			const started = (now: StoredSubagent) =>
-				textResult(
+			const started = async (now: StoredSubagent) => {
+				await trackGoalWork(api, { kind: "agent", id: now.id, round: now.round }, ctx);
+				return textResult(
 					`Started ${now.handle} (id ${now.id}) in the background. You will be told when it finishes: do not poll or sleep, and never guess its result.${said}`,
 				);
+			};
 			// The record, not the argument: the user may have moved it to the background before a restart.
 			if (record.mode === "background") return started(record);
 			await subagents.settled(sessionId, record.id, "foreground", ctx.abortSignal);
@@ -791,10 +802,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			agent_id: str({ minLength: 1, description: "Its id or name." }),
 			message: str({ minLength: 1 }),
 		}),
-		async execute(args, api) {
+		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
 			try {
 				const how = await subagents.steer(sessionId, args.agent_id, args.message, api.callId);
+				const resumed = how === "resumed" && subagents.find(sessionId, args.agent_id);
+				if (resumed) await trackGoalWork(api, { kind: "agent", id: resumed.id, round: resumed.round }, ctx);
 				return textResult(
 					how === "steered"
 						? "Sent. It reads the message after its current tool call."
@@ -830,16 +843,29 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		}, context);
 	}
 	// Resolve from the active conversation, never from a queued model change or a provider's display name.
-	const toolView = (conversationId: unknown, model?: ModelChoice) => {
+	// Ordinary writable forks share the parent prefix for caching. Never share it for research,
+	// even after the parent approves a plan. Execution permissions are always checked as the child.
+	const sharesParentPrompt = (conversationId: unknown) => {
+		const child = childOf(conversationId);
+		return child?.inheritContext && !child.readOnly && !index[sessionOfConversation(conversationId)]?.planMode;
+	};
+	const toolView = (conversationId: unknown, model?: ModelChoice, plan?: boolean) => {
 		const id = sessionOfConversation(conversationId);
 		const child = index[id]?.children?.find((c) => String(c.conversationId) === String(conversationId));
 		const limited = restricted(id, conversationId);
-		const planning = !!index[id]?.planMode;
-		const writable = !child?.readOnly && (!limited || planning);
+		const planning = plan ?? !!index[id]?.planMode;
+		const main = mainConversation(conversationId);
+		const shared = child && sharesParentPrompt(conversationId);
+		const writable = planning ? main : !limited;
 		const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
 		const behavior = resolveHarness(model);
 		const visible = ({ name }: { name: string }) => {
 			if (child?.tools && name !== CODEMODE_TOOL_NAME && !child.tools.includes(name)) return false;
+			if (workflowNames.has(name)) return !planning && (main || !!shared);
+			if (name === EXIT_PLAN_MODE) return main && planning;
+			if (!main && !shared && (name === ASK || SUBAGENT_TOOLS.has(name))) return false;
+			if (isMcp(name)) return main && !limited && !planning;
+			if (serviceTools.includes(name) && (limited || (planning && name === "codex_imagegen"))) return false;
 			if (changesFiles(name)) return writable && offersEditor(behavior, name);
 			if (limited || planning) {
 				if (name === "bash") return readOnlyShell;
@@ -864,7 +890,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				parameters: { ...tool.parameters, properties },
 			};
 		};
-		return { limited, planning, visible, describe };
+		return { limited, visible, describe };
 	};
 	const scriptAgent = (conversationId: unknown, agent: Agent): Agent => {
 		const { visible, describe } = toolView(conversationId, agent.model);
@@ -873,26 +899,23 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	// Compaction must see the same tool declarations as the original model request.
 	const prepareRequest: GenerationHooks["beforeRequest"] = async ({ messages }, api, ctx) => {
 		const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
-		const { limited, planning, visible, describe } = toolView(api.conversationId, current);
-		const search = !limited && (await services.route("search", current));
-		const image = !limited && !planning && (await services.route("image"));
-		// Edit only the outgoing tool definitions. Replaying a conversation or changing modes restores the originals.
-		return {
-			messages: messages.map((message) => {
-				if (message.role !== "system" || !message.toolsAdded) return message;
-				const toolsAdded = message.toolsAdded
-					.filter((tool) => {
-						if (!visible(tool)) return false;
-						if (workflowNames.has(tool.name)) return mainConversation(api.conversationId);
-						if (tool.name === "web_search") return !!search;
-						if (tool.name === "url_context") return !!search && search.fetch;
-						if (tool.name === "codex_imagegen") return !!image;
-						return true;
-					})
-					.map(describe);
-				return { ...message, toolsAdded };
-			}),
-		};
+		const normal = toolView(api.conversationId, current, false);
+		const plan = toolView(api.conversationId, current, true);
+		const search = !normal.limited && (await services.route("search", current));
+		const image = !normal.limited && (await services.route("image"));
+		const replay = planToolReplay((tools, planning) => {
+			const { visible, describe } = planning ? plan : normal;
+			return tools
+				.filter((tool) => {
+					if (!visible(tool)) return false;
+					if (tool.name === "web_search") return !!search;
+					if (tool.name === "url_context") return !!search && search.fetch;
+					if (tool.name === "codex_imagegen") return !planning && !!image;
+					return true;
+				})
+				.map(describe);
+		}, !!childOf(api.conversationId) && !sharesParentPrompt(api.conversationId));
+		return { messages: messages.map((message) => (message.role === "system" ? replay(message) : message)) };
 	};
 	const modelSelection = defineExtension({
 		name: "argonium-model-selection",
@@ -919,7 +942,20 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				},
 			}),
 			hook(GenerationTask, {
-				beforeRequest: prepareRequest,
+				async beforeRequest(request, api, ctx) {
+					// A passive report becomes delivered when the original goal actually takes its next request.
+					// Do not consume a later round of the same agent, or a report arriving after pause.
+					const id = sessionOfConversation(api.conversationId);
+					if (mainConversation(api.conversationId) && index[id]?.subagents?.some((s) => s.delivery === "held")) {
+						const run = (await api.snapshot(WorkflowDoc, api.conversationId, ctx))?.run;
+						const received = run?.received;
+						if (received && !run.stopping)
+							await subagents.takeHeld(id, (s) =>
+								received.some((work) => work.kind === "agent" && work.id === s.id && work.round === s.round),
+							);
+					}
+					return prepareRequest(request, api, ctx);
+				},
 				afterRun: async (_run, api) => {
 					// Search appends definitions to the branch, even across compaction. Bound carry-over between turns.
 					const agent = await harness.snapshot(AgentDoc, api.conversationId, context);
@@ -957,10 +993,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 							return { block: "Goal execution has ended. Report the outcome without tools." };
 					}
 					if (workflowNames.has(call.name))
-						return mainConversation(api.conversationId) && !call.parent
+						return workflowAllowed(api.conversationId) && !call.parent
 							? undefined
-							: { block: "Workflow tools are for the main conversation only." };
+							: { block: "Workflow tools require a direct main conversation call outside Plan Mode." };
 					const state = await api.readSignal(Approval, key, ctx);
+					const settle = () => {
+						if (pending.delete(taskId)) approvalsChanged(sessionId);
+					};
 					const child = index[sessionId]?.children?.find(
 						(candidate) => String(candidate.conversationId) === String(api.conversationId),
 					);
@@ -970,7 +1009,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 							!allowsExternal(sessionId) ||
 							String(index[sessionId]?.conversationId) !== String(api.conversationId)
 						) {
-							if (pending.delete(taskId)) approvalsChanged(sessionId);
+							settle();
 							return { block: "MCP requires a writable main session outside Plan Mode." };
 						}
 						// Discovery only reaches configured, trusted servers. Actual tools (also from Code Mode) ask below.
@@ -983,14 +1022,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 						// Its type's tools, whoever calls: a script it writes gets no more than it does.
 						if (child.tools && !child.tools.includes(call.name) && call.name !== CODEMODE_TOOL_NAME)
 							return { block: `This subagent's type does not have the tool ${call.name}.` };
-						if (child.readOnly && planModeVerdict(call, cwd, "") !== undefined)
+						if ((child.readOnly || index[sessionId]?.planMode) && planModeVerdict(call, cwd, "") !== undefined) {
+							settle();
 							return {
 								block: "This subagent only reads: it cannot change files or run commands that change anything.",
 							};
+						}
 					}
-					const settle = () => {
-						if (pending.delete(taskId)) approvalsChanged(sessionId);
-					};
 					const park = async (what: Partial<PendingApproval>) => {
 						const until = await api.memo(`argonium.approval.until.${key}`, api.now() + DAY, ctx);
 						const createdAt = await api.memo(`argonium.approval.asked.${key}`, api.now(), ctx);
@@ -1043,7 +1081,11 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 
 					let planFile = false;
 					if (index[sessionId]?.planMode) {
-						const verdict = planModeVerdict(call, cwd, planPathOf(sessionId));
+						const verdict = planModeVerdict(
+							call,
+							cwd,
+							mainConversation(api.conversationId) ? planPathOf(sessionId) : "",
+						);
 						if (verdict === "plan-file") {
 							if (state !== undefined) {
 								settle();
@@ -1186,12 +1228,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		],
 		sections: [
 			section("task_updates", async ({ conversationId, read }, ctx) => {
-				if (!mainConversation(conversationId)) return;
+				if (!workflowAllowed(conversationId)) return;
 				const todo = (await read.snapshot(WorkflowDoc, conversationId, ctx))?.todo;
 				if (todo?.userEdited)
 					return `The user edited the shared task list (revision ${todo.actionRevision}). Read edit_tasks before continuing related work. An edit does not authorize new work.`;
 			}),
 			section("plan_mode", (input) => {
+				if (!mainConversation(input.conversationId)) return;
 				const sessionId = sessionOfConversation(input.conversationId);
 				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;
 			}),
@@ -1241,6 +1284,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 					return {
 						sessionId,
 						branch: index[sessionId]?.conversationId,
+						quiet: index[sessionId]?.jobsQuiet,
 						cwd,
 						planning,
 						policy: policyFor({
@@ -1259,7 +1303,21 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	});
 	registry.install(codingTools);
 	registry.install(Approvals);
-	const goals = goalExtension(mainConversation);
+	const postingJobs = new Set<string>();
+	const goals = goalExtension(mainConversation, (conversationId, work) => {
+		const id = sessionOfConversation(conversationId);
+		if (work.kind === "agent") {
+			const agent = subagents.find(id, work.id);
+			return agent?.round === work.round && (agent.status === "running" || subagents.reporting(id, work.id));
+		}
+		const job = jobs.get(work.id);
+		return (
+			job?.sessionId === id &&
+			job.owner === String(conversationId) &&
+			job.completion === "notify" &&
+			(!job.end || postingJobs.has(job.id))
+		);
+	});
 	registry.install(goals);
 	registry.install(modelSelection);
 	const remoteCompaction = codexCompact((): Harness => harness, prepareRequest, models.models);
@@ -1275,15 +1333,18 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const subagentsExtension = defineExtension({
 		name: "subagents",
 		sections: [
-			// One that inherited its session's conversation keeps the session's instructions as they are (the cache of
-			// them holds); it is told what it is with its task.
+			// Ordinary forks receive the role with their task; research needs a durable restriction.
 			section("subagent", (input) => {
 				const child = childOf(input.conversationId);
-				return child && !child.inheritContext ? subagentPrompt(child) : undefined;
+				return child && !sharesParentPrompt(input.conversationId) ? subagentPrompt(child) : undefined;
+			}),
+			section("research", ({ conversationId }) => {
+				if (childOf(conversationId) && index[sessionOfConversation(conversationId)]?.planMode)
+					return "Read-only research. Report findings to the parent; change nothing.";
 			}),
 			section("agent-types", (input) => {
 				const child = childOf(input.conversationId);
-				if (child && !child.inheritContext) return undefined;
+				if (child && !sharesParentPrompt(input.conversationId)) return undefined;
 				const id = sessionOfConversation(input.conversationId);
 				return agentTypes(index[id]?.cwd)
 					.filter((agent) => !agent.transport || (!index[id]?.planMode && modeOf(id) !== "read-only"))
@@ -1520,7 +1581,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const conversation = await harness.conversation(target as never, context);
 			if (!conversation) return false;
 			const once = requestId ? { requestId } : {};
-			const entry = { kind: JOB_ENTRY, ...(data ? { data } : {}) };
+			const entry = { kind: JOB_ENTRY, ...(jobId ? { data: { jobId } } : data ? { data } : {}) };
 			return await harness.commit(async (tx) => {
 				const current = index[sessionId];
 				if (!current || current.deleted) return false;
@@ -1548,10 +1609,16 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		if (job.completion !== "notify") return;
 		const byUser = job.end?.kind === "killed" && job.end.by === "user";
 		if (job.end?.kind === "killed" && !byUser) return;
-		const wake = !byUser && !index[job.sessionId]?.jobsQuiet;
-		jobs.notify(job.id, 2048, (read) =>
-			tellSession(job.sessionId, endNotice(job, read), wake, { branch: job.branch, jobId: job.id }),
-		);
+		const wake = !byUser && !job.passive && !index[job.sessionId]?.jobsQuiet;
+		jobs.notify(job.id, 2048, async (read) => {
+			// Exit is visible before admission. A yield in that window still needs to wait for the write.
+			postingJobs.add(job.id);
+			try {
+				return await tellSession(job.sessionId, endNotice(job, read), wake, { branch: job.branch, jobId: job.id });
+			} finally {
+				postingJobs.delete(job.id);
+			}
+		});
 	});
 	const defaultFor = (user: string) => {
 		const ref = settings.piFor(user).defaultModel;

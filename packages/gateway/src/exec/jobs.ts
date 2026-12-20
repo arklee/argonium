@@ -56,6 +56,8 @@ export interface JobInfo {
 	/** Detached from the original call, regardless of who will collect the result. */
 	background: boolean;
 	completion?: Completion;
+	/** A command launched in a metered turn must not start an ordinary reply later. */
+	passive?: boolean;
 	/** Terminal status still available for collection, even for a command with no output. */
 	uncollected?: boolean;
 	/** The file every byte of output goes to. */
@@ -450,11 +452,12 @@ export class JobManager {
 	}
 
 	/** The model was told the job goes on without it. */
-	markBackground(id: string, completion: Completion) {
+	markBackground(id: string, completion: Completion, passive = false) {
 		const job = this.jobs.get(id);
 		if (!job || job.end || job.completion) return;
 		clearTimeout(job.reveal);
 		job.completion = completion;
+		if (passive) job.passive = true;
 		this.changed(job.sessionId);
 	}
 
@@ -583,6 +586,7 @@ const infoOf = (job: Job): JobInfo => ({
 	visible: job.visible,
 	background: job.completion !== undefined,
 	completion: job.completion,
+	...(job.passive ? { passive: true } : {}),
 	uncollected: uncollected(job),
 	logPath: job.logPath,
 	bytes: job.bytes,

@@ -2254,6 +2254,7 @@ export const en = {
 			error: "The last request failed. Check the error before resuming.",
 			quota: "Provider quota reached. Switch models or wait for your quota to reset before resuming.",
 			stalled: "Three consecutive turns produced the same result or no progress. Try editing the goal.",
+			wait_timeout: "The goal paused after 10 minutes without a report. Check background tasks before resuming.",
 			blocked: "The assistant reported a blocker. Check its last reply before resuming.",
 		},
 		budgetHint: "Enter the new total, including the {{used}} tokens already used. This is not an additional allowance.",

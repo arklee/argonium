@@ -40,6 +40,8 @@ export interface AgentSpec {
 
 /** What the index keeps of a subagent: the record clients see, and what finds its conversation and report again. */
 export interface StoredSubagent extends SubagentRecord {
+	/** This round was launched without permission to start an independent reply. */
+	passive?: boolean;
 	/** Opaque id belonging to the external harness. Never a Pi conversation id. */
 	externalSessionId?: string;
 	lastSteerKey?: string;
@@ -93,6 +95,7 @@ const interrupted = (): RoundOutcome => ({
 
 export interface SubagentHost {
 	agentNames?(sessionId: string): string[];
+	planning?(sessionId: string): boolean;
 	checkExternal(sessionId: string, agent: string, transport: ExternalTransport): void;
 	runExternal(
 		sessionId: string,
@@ -132,7 +135,14 @@ export interface SubagentHost {
 	/** How many of a session's may run at once. */
 	limit(): number;
 	/** Tell the session's model something, once per `requestId`. Without `wake` it is only written down. */
-	tell(sessionId: string, text: string, wake: boolean, requestId: string, subagentId: string): Promise<void>;
+	tell(
+		sessionId: string,
+		text: string,
+		wake: boolean,
+		requestId: string,
+		subagentId: string,
+		round: number,
+	): Promise<void>;
 	/** The user stopped the reply: nothing starts one until they speak again. */
 	quiet(sessionId: string): boolean;
 	/** Calls of this conversation waiting for the user are moot. */
@@ -167,7 +177,14 @@ export const subagentRules = (readOnly: boolean) =>
 	].join("\n");
 
 const publicOf = (
-	{ conversationId: _c, result: _r, externalSessionId: _external, lastSteerKey: _steer, ...record }: StoredSubagent,
+	{
+		conversationId: _c,
+		result: _r,
+		externalSessionId: _external,
+		lastSteerKey: _steer,
+		passive: _passive,
+		...record
+	}: StoredSubagent,
 	waitingApproval: boolean,
 ): SubagentRecord => ({
 	...record,
@@ -435,7 +452,13 @@ export function createSubagents(host: SubagentHost) {
 					...(record.external && outcome.sessionId
 						? { externalSessionId: outcome.sessionId, external: { ...record.external, resumable: true } }
 						: {}),
-					delivery: !background ? "inline" : wasRead ? "read" : host.quiet(sessionId) ? "held" : "delivered",
+					delivery: !background
+						? "inline"
+						: wasRead
+							? "read"
+							: record.passive || host.quiet(sessionId)
+								? "held"
+								: "delivered",
 				};
 			});
 			if (!closed) return;
@@ -452,6 +475,7 @@ export function createSubagents(host: SubagentHost) {
 					closed.delivery === "delivered" && (!stopped || outcome.atLimit === true),
 					`subagent:${id}:${closed.round}:done`,
 					id,
+					closed.round,
 				);
 		} catch (error) {
 			host.log(`subagent ${id} of ${sessionId}:`, error);
@@ -467,6 +491,7 @@ export function createSubagents(host: SubagentHost) {
 	const stoppedBy = new Map<string, "model" | "user">();
 
 	return {
+		reporting: (sessionId: string, id: string) => attached.has(`${sessionId}:${id}`),
 		/** Start one. The same tool call starts the same subagent: a call run again after a restart finds it. */
 		async start(options: {
 			sessionId: string;
@@ -555,6 +580,7 @@ export function createSubagents(host: SubagentHost) {
 					prompt: options.prompt,
 					...(options.toolCallId ? { toolCallId: options.toolCallId } : {}),
 					mode: options.background ? "background" : "foreground",
+					...(host.quiet(sessionId) ? { passive: true } : {}),
 					status: "running",
 					round: 1,
 					inheritContext: forked,
@@ -616,6 +642,8 @@ export function createSubagents(host: SubagentHost) {
 			return launch(sessionId, async (): Promise<"steered" | "resumed"> => {
 				const record = find(sessionId, target);
 				if (!record) throw new Error(`No subagent ${target} in this session.`);
+				if (host.planning?.(sessionId) && (!record.readOnly || record.external))
+					throw new Error("In Plan Mode, start a new read-only investigation instead of steering a writable agent.");
 				if (record.external && record.lastSteerKey === requestId) return "resumed";
 				if (record.status === "running") {
 					await runnerFor(record).steer(record, text, requestId);
@@ -647,6 +675,7 @@ export function createSubagents(host: SubagentHost) {
 						status: "running",
 						mode: "background",
 						round: current.round + 1,
+						passive: host.quiet(sessionId),
 						roundPrompt: text,
 						...(current.external ? { external: { ...current.external, task: text }, lastSteerKey: requestId } : {}),
 						startedAt: Date.now(),
@@ -677,15 +706,14 @@ export function createSubagents(host: SubagentHost) {
 		},
 
 		/** Reports that waited because the user had stopped the reply: marked as given. Returns their subagents. */
-		async takeHeld(sessionId: string): Promise<StoredSubagent[]> {
+		async takeHeld(sessionId: string, include = (_record: StoredSubagent) => true): Promise<StoredSubagent[]> {
 			return mutate(sessionId, async () => {
-				const held = host.stored(sessionId).filter((record) => record.delivery === "held");
+				const list = host.stored(sessionId);
+				const held = list.filter((record) => record.delivery === "held" && include(record));
 				if (held.length === 0) return [];
 				await host.store(
 					sessionId,
-					host
-						.stored(sessionId)
-						.map((record) => (record.delivery === "held" ? { ...record, delivery: "delivered" } : record)),
+					list.map((record) => (held.includes(record) ? { ...record, delivery: "delivered" } : record)),
 				);
 				host.changed(sessionId);
 				return held;
@@ -761,8 +789,8 @@ export const agentToolDescription = () =>
 		"- Not for one known file or a quick lookup: use your own tools.",
 		"",
 		"Running:",
-		"- `run_in_background` defaults to true: the call returns at once and you are told when the subagent finishes. Go on with other work meanwhile. Do not poll, sleep, or call get_subagent_result in a loop, and never guess or make up a result that has not arrived. When nothing is left but waiting, end your turn.",
-		"- Set `run_in_background` to false only when your very next step depends on the result; the call then waits for the subagent.",
+		"- `run_in_background` defaults to true: you can work while the subagent runs. Its report arrives automatically. Set false to wait inline.",
+		"- If you need a pending report to finish, use get_subagent_result with wait: true. Do not poll, sleep or guess the result.",
 		'- Subagents that change files at the same time must not touch the same files. Say in each prompt which files are its own, or give each `isolation: "worktree"`: it then works in a git worktree of its own, from the commit that is checked out (changes not committed here are not in it), and you are told the branch its changes are on, to look at and merge. A worktree left without changes is removed.',
 		"- steer_subagent corrects a running subagent, or gives a finished one more to do in the same conversation (it remembers what it did). stop_subagent ends one whose work is no longer needed.",
 		"",

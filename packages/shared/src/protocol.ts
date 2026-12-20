@@ -1260,7 +1260,7 @@ export interface GoalState {
 	/** UI only. Older hosts don't accept edits during execution or reopening a completed goal. */
 	liveEdit?: boolean;
 	elapsedMs?: number;
-	stopReason?: "stopped" | "restored" | "error" | "quota" | "stalled" | "blocked";
+	stopReason?: "stopped" | "restored" | "error" | "quota" | "stalled" | "blocked" | "wait_timeout";
 	objective: string;
 	status: "active" | "paused" | "blocked" | "complete" | "budget_limited" | "turn_limited";
 	turns: number;

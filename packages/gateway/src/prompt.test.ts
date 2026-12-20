@@ -90,7 +90,8 @@ it("applies saved sections to the next actual model request, including on a fork
 		expect(planning.sent).toContain(engine.planMode(id).planPath);
 		expect(planning.tools).toContain("exit_plan_mode");
 		await engine.setPlanMode(id, false);
-		expect((await send(chat)).tools).toEqual(initial.tools);
+		// Re-enabled tools append to the transcript instead of moving earlier definitions.
+		expect((await send(chat)).tools.toSorted()).toEqual(initial.tools.toSorted());
 		const view = await chat.context(context);
 		const fork = await chat.fork(view.entries.at(-1)!.id, { ownership: { kind: "ownerless" } }, context);
 		settings.savePrompt(custom.revision, { rules: [] });

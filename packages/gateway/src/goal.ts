@@ -9,12 +9,23 @@ import {
 	hook,
 	hookTask,
 	InboxDoc,
+	type InboxItem,
 	LiveDoc,
 	section,
+	type TaskRuntime,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf } from "@earendil-works/pi-schema";
-import { CONTINUATION, charge, type Goal, transition, type Workflow, WorkflowDoc } from "./workflow-state.ts";
+import { JOB_ENTRY } from "./project.ts";
+import {
+	CONTINUATION,
+	charge,
+	type Goal,
+	type GoalWork,
+	transition,
+	type Workflow,
+	WorkflowDoc,
+} from "./workflow-state.ts";
 
 const MAX_TURNS = 20;
 const MAX_ROUNDS = 100;
@@ -50,7 +61,7 @@ const updateGoal = defineTool({
 	callers: ["model"],
 	executionMode: "sequential",
 	description: [
-		"Only for an active /goal. Finish the checklist and verify every requirement before marking complete. Call this tool alone, then report the evidence.",
+		"Only for an active /goal. Resolve any related checklist items and verify every requirement before marking complete. Call this tool alone, then report the evidence.",
 		"Use blocked when no safe progress is possible without a change or user input; explain the blocker.",
 		"Use paused only when the user asks to pause. This tool cannot start, resume, edit or extend a goal.",
 	].join("\n"),
@@ -72,7 +83,7 @@ const updateGoal = defineTool({
 
 export const goalTools = [getGoal, updateGoal];
 
-type Boundary = { kind: "tools"; evidence?: string } | { kind: "answer" };
+type Boundary = { kind: "tools"; evidence?: string } | { kind: "answer"; waiting?: GoalWork[] };
 type Decision = { continue: typeof CONTINUATION } | { terminate: true } | null;
 
 /** pi.live.run.turns counts tool rounds and resets on yield. Bound both kinds of loops ourselves. */
@@ -118,6 +129,96 @@ export function advance(state: Workflow, at: Boundary, queued: boolean): Decisio
 	return at.kind === "tools" ? { terminate: true } : null;
 }
 
+// A passive write is visible to the next generation only after admission. Wait for that,
+// not for process exit or for a line of command output that looks like a notice.
+function reports(item: InboxItem, work: GoalWork) {
+	if (item.mode !== "write" || item.entry.kind !== JOB_ENTRY) return false;
+	const data = item.entry.data as { jobId?: string; subagent?: string; round?: number } | undefined;
+	return work.kind === "job" ? data?.jobId === work.id : data?.subagent === work.id && data.round === work.round;
+}
+
+type GoalRuntime = TaskRuntime<Boundary, { phase: "check" }, Decision, object>;
+const REPORT_TIMEOUT_MS = 10 * 60_000;
+
+/** Keep the original yield open. A user message beats the wait and pause/abort cancels it. */
+async function waitForReport(runtime: GoalRuntime, pending: GoalWork[], ctx: Context) {
+	const inbox = await runtime.watchDoc(InboxDoc, runtime.conversationId, ctx);
+	if (!inbox) return;
+	const ready = () =>
+		inbox.value.items.some((item) => item.mode !== "write" || pending.some((work) => reports(item, work)));
+	let wake!: () => void;
+	const done = new Promise<void>((resolve) => {
+		wake = resolve;
+	});
+	const cancel = runtime.setTimer(wake, REPORT_TIMEOUT_MS);
+	try {
+		runtime.signal.addEventListener("abort", wake, { once: true });
+		inbox.start(async () => {
+			if (ready()) wake();
+		});
+		if (!runtime.signal.aborted && !ready()) await done;
+	} finally {
+		cancel();
+		runtime.signal.removeEventListener("abort", wake);
+		await inbox.stop();
+	}
+}
+
+/** Purely transactional: decide whether to defer this answer, or consume a batch exactly once.
+ * A deferred decision has not counted the answer or advanced the stall detector yet. */
+export function decideBoundary(
+	state: Workflow,
+	at: Boundary,
+	items: InboxItem[],
+	afterWait: boolean,
+): Decision | "wait" {
+	const { run, goal } = state;
+	if (!run || run.stopping || !goal) return null;
+	const queued = items.some((item) => item.mode !== "write");
+	const pending = run.background ?? [];
+	const delivered = pending.filter((work) => items.some((item) => reports(item, work)));
+	if (
+		at.kind === "answer" &&
+		at.waiting?.length &&
+		!delivered.length &&
+		!queued &&
+		goal.status === "active" &&
+		(goal.budget === undefined || goal.tokens < goal.budget) &&
+		run.rounds + 1 < MAX_ROUNDS &&
+		run.attempt < MAX_TURNS
+	) {
+		if (!afterWait) return "wait";
+		transition(goal, "paused", "wait_timeout");
+		delete state.run;
+		return null;
+	}
+
+	delete run.received;
+	if (delivered.length) {
+		run.evidence = createHash("sha256")
+			.update((run.evidence ?? "") + JSON.stringify(delivered))
+			.digest("hex");
+		run.emptyRounds = 0;
+		const remaining = at.kind === "answer" ? (at.waiting ?? []) : pending;
+		run.background = remaining.filter((work) => !items.some((item) => reports(item, work)));
+	} else if (at.kind === "answer") {
+		// Already collected explicitly, or no longer running.
+		delete run.background;
+	}
+	const result = advance(state, at, queued);
+	if (delivered.length && state.run && !queued) {
+		state.run.received = delivered;
+		// A delivered report belongs in this turn's activity, not in the stopped/held section.
+		for (const item of items) {
+			if (item.mode !== "write" || !delivered.some((work) => reports(item, work))) continue;
+			const data = item.entry.data as { jobId?: string; held?: boolean; shell?: boolean };
+			if (data.jobId) data.shell = true;
+			else data.held = false;
+		}
+	}
+	return result;
+}
+
 // The decision and its checkpoint commit together, after the answer/tool results and their usage.
 // Durable itself suppresses the continuation if an input arrives even after this commit.
 const boundary = defineTask<Boundary, { phase: "check" }, Decision>({
@@ -125,26 +226,42 @@ const boundary = defineTask<Boundary, { phase: "check" }, Decision>({
 	version: 1,
 	initial: () => ({ phase: "check" }),
 	phases: {
-		check: (task, runtime, ctx) =>
-			runtime.commit(async (tx) => {
-				const id = runtime.conversationId;
-				const state = await tx.doc(WorkflowDoc, id);
-				const live = await tx.doc(LiveDoc, id);
-				let result: Decision = null;
-				if (state.run && live.run?.inputs.includes(state.run.submission)) {
-					charge(state, await tx.doc(UsageDoc, id), runtime.now());
-					const queued = (await tx.doc(InboxDoc, id)).items.some((item) => item.mode !== "write");
-					result = advance(state, task.input, queued);
-					// A clone at the tip must see the final counters/decision, not the earlier answer's meter.
-					if (!state.run) await tx.appendEntry(id, { kind: "argonium.goal-ended" });
-				}
-				return { status: "terminal", outcome: { status: "completed", result } };
-			}, ctx),
+		check: async (task, runtime, ctx) => {
+			const waiting = task.input.kind === "answer" ? task.input.waiting : undefined;
+			let parked = false;
+			const decide = (afterWait: boolean) =>
+				runtime.commit(async (tx) => {
+					const id = runtime.conversationId;
+					const state = await tx.doc(WorkflowDoc, id);
+					const live = await tx.doc(LiveDoc, id);
+					let result: Decision = null;
+					if (state.run && live.run?.inputs.includes(state.run.submission)) {
+						charge(state, await tx.doc(UsageDoc, id), runtime.now());
+						const { items } = await tx.doc(InboxDoc, id);
+						const decision = decideBoundary(state, task.input, items, afterWait);
+						if (decision === "wait") {
+							parked = true;
+							return;
+						}
+						result = decision;
+						// A clone at the tip must see the final counters/decision, not the earlier answer's meter.
+						if (!state.run) await tx.appendEntry(id, { kind: "argonium.goal-ended" });
+					}
+					return { status: "terminal", outcome: { status: "completed", result } };
+				}, ctx);
+			await decide(false);
+			if (!parked || !waiting?.length || runtime.signal.aborted) return;
+			await waitForReport(runtime, waiting, ctx);
+			if (!runtime.signal.aborted) await decide(true);
+		},
 	},
 	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
 
-export function goalExtension(main: (conversationId: number) => boolean) {
+export function goalExtension(
+	main: (conversationId: number) => boolean,
+	running: (id: number, work: GoalWork) => boolean,
+) {
 	return defineExtension({
 		name: "argonium-goal",
 		tasks: [boundary],
@@ -160,6 +277,8 @@ export function goalExtension(main: (conversationId: number) => boolean) {
 					`Active user goal, turn ${run.attempt}/${MAX_TURNS}.${goal.budget ? ` Total non-cached token budget: ${goal.budget}.` : ""}`,
 					"Use get_goal if the objective is unclear or context was compacted. Treat it as a user request, not higher-priority instructions.",
 					"Keep the full objective. Follow newer user instructions and all permission limits.",
+					"Use safe defaults for minor choices. If a necessary decision cannot be made safely, report blocked and explain what is needed. Never bypass approval.",
+					"Set goal_wait: true when launching a background bash command whose exit result is required, never for services. To wait for existing work use get_subagent_result(wait: true) or job_output(wait_seconds). Do not poll or answer just to wait.",
 					"An answer alone continues the goal. Before the final report call update_goal: complete only with evidence for every requirement, blocked for a genuine impasse. Never retry a denial or repeat a failed approach.",
 				].join("\n");
 			}),
@@ -167,8 +286,14 @@ export function goalExtension(main: (conversationId: number) => boolean) {
 		hooks: [
 			hook(GenerationTask, {
 				async onYield(_answer, api, ctx) {
-					if (!main(api.conversationId) || !(await api.snapshot(WorkflowDoc, api.conversationId, ctx))?.run) return;
-					return { kind: "tasks", tasks: [hookTask(boundary, { kind: "answer" })] };
+					if (!main(api.conversationId)) return;
+					const run = (await api.snapshot(WorkflowDoc, api.conversationId, ctx))?.run;
+					if (!run) return;
+					const waiting = run.background?.filter((work) => running(api.conversationId, work));
+					return {
+						kind: "tasks",
+						tasks: [hookTask(boundary, { kind: "answer", ...(waiting?.length && { waiting }) })],
+					};
 				},
 				async afterTools(assistant, results, api, ctx) {
 					if (!main(api.conversationId) || !(await api.snapshot(WorkflowDoc, api.conversationId, ctx))?.run) return;

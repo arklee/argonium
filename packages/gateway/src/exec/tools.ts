@@ -9,6 +9,7 @@ import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable
 import { bool, int, num, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-schema";
 import { withdrawJob } from "../job-delivery.ts";
 import { withGuidelines } from "../tool-prompt.ts";
+import { trackGoalWork } from "../workflow-state.ts";
 import type { JobEnd, JobInfo, JobManager, JobRead } from "./jobs.ts";
 import type { ExecPolicy } from "./policy.ts";
 import { sandboxVerdict } from "./sandbox.ts";
@@ -53,6 +54,7 @@ export interface ShellHost {
 		branch?: string | number;
 		cwd: string;
 		planning?: boolean;
+		quiet?: boolean;
 		policy: ExecPolicy;
 	};
 	/** Commands are held to their policy by the operating system, so the model is told how to ask its way out. */
@@ -130,6 +132,12 @@ export function createShellTools(host: ShellHost) {
 		),
 		run_in_background: opt(
 			bool({ description: "Detach after a one-second startup check and request a completion notice. Default false." }),
+		),
+		goal_wait: opt(
+			bool({
+				description:
+					"With run_in_background during /goal, wait at the next answer for a required exit result. Not for services or PTYs.",
+			}),
 		),
 		...(host.sandboxed()
 			? {
@@ -222,7 +230,9 @@ export function createShellTools(host: ShellHost) {
 				// A subagent reports through its own result, never by waking its parent with a shell exit.
 				const requested = args.run_in_background || moved;
 				const completion = requested && session.branch === api.conversationId ? "notify" : "collect";
-				host.jobs.markBackground(job.id, completion);
+				host.jobs.markBackground(job.id, completion, session.quiet);
+				if (completion === "notify" && args.run_in_background && args.goal_wait && !args.tty)
+					await trackGoalWork(api, { kind: "job", id: job.id }, ctx);
 				say(
 					requested
 						? `[running in the background as job ${job.id}]`

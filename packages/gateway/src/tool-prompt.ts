@@ -1,6 +1,43 @@
+import type { SystemMessage, Tool } from "@earendil-works/pi-ai";
+import { getToolStateChanges } from "@earendil-works/pi-ai/utils/transcript";
 import { codemodeSection } from "@earendil-works/pi-codemode/discovery";
 import { type Agent, type ToolRegistration, wrapTool } from "@earendil-works/pi-durable";
 import { discoveryCatalog } from "@earendil-works/pi-durable/codemode";
+
+/** Replay Plan transitions at their original position. Durable records the canonical tools, not our shell policy. */
+export function planToolReplay(project: (tools: Tool[], planning: boolean) => Tool[], child = false) {
+	const canonical = new Map<string, Tool>();
+	let planning = false;
+	let inherited = child;
+	return (message: SystemMessage): SystemMessage => {
+		// Forks retain parent system deltas. Strip instructions, not user/assistant history or the stored transcript.
+		if (child && message.sections) {
+			const sections = { ...message.sections };
+			if (sections.subagent) inherited = false;
+			for (const key of ["plan_mode", "goal", "task_updates", "agent-types"]) delete sections[key];
+			if (inherited) {
+				delete sections["tool-rules"];
+				delete sections.codemode;
+			}
+			message = { ...message, sections };
+		}
+		const plan = child ? message.sections?.research : message.sections?.plan_mode;
+		const changed = plan !== undefined && Boolean(plan) !== planning;
+		const before = changed ? project([...canonical.values()], planning) : undefined;
+		for (const tool of message.toolsRemoved ?? []) canonical.delete(tool.name);
+		for (const tool of message.toolsAdded ?? []) canonical.set(tool.name, tool);
+		if (!before)
+			return message.toolsAdded ? { ...message, toolsAdded: project(message.toolsAdded, planning) } : message;
+		planning = Boolean(plan);
+		const { toolsAdded, toolsRemoved } = getToolStateChanges(before, project([...canonical.values()], planning));
+		const result = { ...message };
+		if (toolsAdded.length) result.toolsAdded = toolsAdded;
+		else delete result.toolsAdded;
+		if (toolsRemoved.length) result.toolsRemoved = toolsRemoved;
+		else delete result.toolsRemoved;
+		return result;
+	};
+}
 
 // Private registration metadata survives Durable's tool wrappers, not JSON tool declarations or MCP input.
 const guidelines = Symbol("promptGuidelines");

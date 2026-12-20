@@ -113,6 +113,7 @@ description: Review the current git diff for missing tests and risky behavior.
 [ask 和 exit_plan_mode](../packages/gateway/src/interactive-tools.ts) 共用等待机制。问答按题核对选项和文字，保留备注。提交后的答案、计划决定和修改意见随工具结果回放。
 
 - [规划检查](../packages/gateway/src/plan-mode.ts)只给当前会话的 `plans/<sessionId>.md` 开放读写例外。拒绝计划目录或文件为符号链接、计划文件有多个硬链接等情况。其他文件按只读策略检查，所有编辑工具都不能修改工作区。已在等待普通审批的调用恢复时也要过规划检查。
+- 只有主助手能写和提交方案。规划时不向模型提供清单和目标工具，旧调用也不能改清单；用户已有的清单和编辑仍保留。子代理只做调研，即使继承父对话也没有方案写入例外。在规划期间启动的子代理在批准后仍只读。见[规划回归测试](../packages/gateway/src/plan-workflow.test.ts)。
 - 新发起的 shell 调用需要通过[只读命令判断](../packages/gateway/src/permissions.ts)。规划期间不拼接用户配置的命令前缀，不接受出沙箱请求。即便原会话选择完全访问，也按只读策略启动。无法提供只读命令沙箱时，仅保留受控的文件操作和检索。已有进程和人工终端保持原状。
 - `exit_plan_mode` 提交非空计划，在 Durable 中记住本次审阅的文本。等待审阅时不能通过切换开关直接退出。批准前重新读取文件，若内容改变或文件不可读，仍能退回修改。退回后继续规划，批准后退出规划模式。
 - 「新会话实施」由 `implementFresh` 在同目录启动，发送已审阅的计划，沿用权限级别，不继承原会话单独保存的授权。`session_requested` 让正在显示原会话的 Web 给出「打开」提示，点击后才导航。
@@ -126,6 +127,7 @@ description: Review the current git diff for missing tests and risky behavior.
 **Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。模型可以 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这些工作流工具。
 
 - [执行边界](../packages/gateway/src/goal.ts)：在同一次 Durable 运行内，用 `onYield` 判断是否继续，`afterTools` 检查工具轮次。自动继续不作为用户消息展示。排队的用户输入优先。每次启动或恢复最多 20 轮目标推进、100 轮模型回答（含工具轮）；连续三轮未获得新的有效工具结果时停下。模型仍需自行核验结果，不能把清单打勾当作证明。
+- [等待后台结果](../packages/gateway/src/goal-wait.test.ts)：本次目标派出或续派的后台子代理按 ID 和轮次匹配。需要命令退出结果时，主助手同时传 `run_in_background: true` 和 `goal_wait: true`；普通通知、PTY、前台等待到期或用户转后台的命令不自动等。等待期间不请求主模型、不增加轮次或停滞次数。匹配结果写入后按原预算继续，用户插话优先；10 分钟未收到结果则暂停，不终止后台工作。已暂停目标的迟到结果只记入历史，不另起回复。
 - `--tokens` 是主会话本次目标累计的输入、缓存写入、输出总额，不含缓存读取和独立子代理。恢复不会清零。预算在收到结果后检查，不是供应商计费硬上限，最后一个请求可能超额。
 - [分支状态](../packages/gateway/src/workflow-state.ts)随 Durable 对话保存，按分叉点恢复。网关重启或复制正在执行的对话不会自动续跑目标。`ui.extensions` 仅提供会话内置的 `builtin:goal` 和 `builtin:todo` 状态与操作，不加载用户脚本。界面操作必须带上当前 `actionRevision`，防止跨端操作覆盖另一端的修改。
 

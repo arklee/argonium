@@ -197,6 +197,7 @@ export function planInstructions(planPath: string): string {
 
 - The working tree and system are read-only for you. Edits, writes and commands that change anything are blocked; do not try to work around this. The one writable file is the plan file: ${planPath}. Use the available file tools on this path. Do not request unsandboxed commands.
 - Explore first. Answer discoverable facts (where code lives, how it behaves, configs, signatures) yourself with read-only tools.
+- Delegate only read-only research. Only you may write the plan. Earlier jobs may still be running.
 - Ask only about preferences and tradeoffs that exploration cannot settle. Use the ask tool with 2-4 concrete options and a recommended default. If a question stays unanswered, take the default and record it as an assumption.
 - Write the plan into the plan file as you learn, and keep it current with edits rather than writing everything at the end.
 - The plan must be decision-complete: an engineer who has not seen this conversation can implement it without making design decisions. Keep it concise: summary, key changes (grouped by behavior, naming files only where needed), tests, assumptions.
