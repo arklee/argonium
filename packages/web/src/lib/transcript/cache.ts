@@ -4,6 +4,8 @@ import type { ReadingPosition } from "./reading-position";
 
 interface ViewCache {
 	heights?: CacheSnapshot;
+	/** Virtualizer measurements are indexed from the first projected row. */
+	firstKey?: string;
 }
 const views = new Map<string, ViewCache>();
 // A few scalars per scrolled-away session can outlive the LRU of measured heights.

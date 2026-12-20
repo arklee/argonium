@@ -103,6 +103,15 @@ describe("unseen-sessions", () => {
 		expect(updateUnseenFromSummaries({}, prev, next, {}, undefined)).toEqual({ s1: "error" });
 	});
 
+	it("uses confirmed cold results when a background turn finished before the next refresh", () => {
+		const prev = [makeSummary("a", { running: true }), makeSummary("b", { lastPromptAt: 2 })];
+		const next = [
+			makeSummary("a", { loaded: false, lastRunOutcome: "completed" }),
+			makeSummary("b", { loaded: false, lastPromptAt: 3, lastRunOutcome: "error" }),
+		];
+		expect(updateUnseenFromSummaries({}, prev, next, {}, undefined)).toEqual({ a: "completed", b: "error" });
+	});
+
 	it("prunes deleted, active, and newly running sessions from summaries", () => {
 		const initial: UnseenSessions = {
 			deleted: "completed",

@@ -77,6 +77,7 @@ export function Composer({ session }: { session: SessionState }) {
 		return () => clearTimeout(timer);
 	}, []);
 	const attachments = useAttachments({
+		sessionId: session.sessionId,
 		initialFiles: initialStripFiles,
 		onFileReady: (file) => {
 			editorRef.current?.insertFile(file);
@@ -214,6 +215,8 @@ export function Composer({ session }: { session: SessionState }) {
 		const images = attachments.images;
 		const hasAttachments = images.length > 0 || attachments.readyFiles.length > 0;
 		if ((!value && images.length === 0) || sending || attachments.uploading || !connected) return;
+		const finishImages = attachments.beginImageSend();
+		if (!finishImages) return;
 		// The GUI has a real MCP manager; pi would only print a text status for a bare /mcp.
 		if (!hasAttachments && value === "/mcp" && openMcpPanel(session.sessionId)) {
 			editorRef.current?.clear();
@@ -244,9 +247,11 @@ export function Composer({ session }: { session: SessionState }) {
 				"steer",
 				images.map(({ mimeType, data }) => ({ mimeType, data })),
 			);
-			attachments.clear();
+			finishImages(true);
+			attachments.clearFiles();
 			rememberSentFold(expanded, snapshot.text.trim(), snapshot.pastes);
 		} catch {
+			finishImages(false);
 			// toast shown by the store; put the text back (unless something new was typed) so nothing is lost
 			if (!editorRef.current?.getSnapshot().text) {
 				editorRef.current?.replaceContent(snapshot.text, snapshot.pastes, snapshot.files);
@@ -382,6 +387,7 @@ export function Composer({ session }: { session: SessionState }) {
 				>
 					<AttachmentStrip
 						images={attachments.images}
+						reading={attachments.reading}
 						files={attachments.files}
 						onRemoveImage={attachments.removeImage}
 						onRemoveFile={attachments.removeFile}

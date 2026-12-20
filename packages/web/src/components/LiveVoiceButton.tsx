@@ -1,6 +1,6 @@
 import type { SessionState } from "@argonium/shared";
 import { AudioLines, Captions, Check, Loader2, Mic, MicOff, PhoneOff, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -9,11 +9,14 @@ import { Button } from "@/components/ui/button";
 import { useVoiceMeter, VoiceMeter } from "@/components/VoiceMeter";
 import { useVoiceSetup } from "@/components/VoicePreferences";
 import { isLoopbackGateway } from "@/lib/connection";
+import { targetOf } from "@/lib/folderless";
+import { projectTitle, sessionTitle } from "@/lib/format";
 import { startLive, type VoiceSource } from "@/lib/live-voice";
 import { microphoneHint } from "@/lib/microphone";
 import { cn } from "@/lib/utils";
-import { getClient, useApp } from "@/stores/app";
+import { getClient, reserveVoiceSession, returnToVoiceSession, useApp } from "@/stores/app";
 import { canManageAiServices, openSettings } from "@/stores/settings";
+import { useSidePanel } from "@/stores/side-panel";
 
 type Review = { text: string; steering: boolean; decide: (yes: boolean) => void };
 type Caption = { speaker: "user" | "assistant"; text: string; at: number };
@@ -39,8 +42,31 @@ function Duration({ since }: { since: number }) {
 	);
 }
 
+type Dock = { sessionId: string; element: HTMLDivElement };
+const VoiceHost = createContext<{
+	setDock: (dock?: Dock) => void;
+	launch: (sessionId: string) => ReactNode;
+} | null>(null);
+
 export function LiveVoiceButton({ session, dock }: { session: SessionState; dock: HTMLDivElement | null }) {
+	const host = useContext(VoiceHost);
+	const setDock = host?.setDock;
+	const { sessionId } = session;
+	useLayoutEffect(() => {
+		if (!dock || !setDock) return;
+		setDock({ sessionId, element: dock });
+		return () => setDock(undefined);
+	}, [dock, sessionId, setDock]);
+	return host ? host.launch(sessionId) : null;
+}
+
+export function LiveVoiceHost({ children }: { children: ReactNode }) {
 	const { t, i18n } = useTranslation(undefined, { keyPrefix: "liveVoice" });
+	const [target, setDock] = useState<Dock>();
+	const origin = useApp((s) => s.voiceSessionId);
+	const session = useApp((s) => (origin ? s.sessionStates[origin] : undefined));
+	const active = useApp((s) => s.activeSessionId === origin);
+	const dock = active && target?.sessionId === origin ? target?.element : undefined;
 	const supported = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("audio.live"),
 	);
@@ -57,25 +83,21 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 
 	const current = useRef<AbortController | undefined>(undefined);
 	const speechTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const { sessionId } = session;
 	useEffect(() => () => current.current?.abort(), []);
-	useEffect(() => {
-		if (!supported) current.current?.abort();
-	}, [supported]);
 	useEffect(() => {
 		if (!review) return;
 		const id = setTimeout(() => review.decide(false), 60000);
 		return () => clearTimeout(id);
 	}, [review]);
-	if (!supported) return <DictationButton sessionId={sessionId} />;
 	const configure = () => openSettings("aiServices");
-	const start = (source: VoiceSource) => {
+	const start = (sessionId: string, source: VoiceSource) => {
 		if (current.current) return;
 		const { mode, device, route } = setup.prefs;
 		setup.update({ source: source.id });
 
-		setCaptions(setup.prefs.captions);
 		const c = new AbortController();
+		if (!reserveVoiceSession(sessionId, c)) return;
+		setCaptions(setup.prefs.captions);
 		current.current = c;
 		setCall({ controller: c, source });
 		c.signal.addEventListener(
@@ -105,6 +127,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 			const s = useApp.getState();
 			const state = s.sessionStates[sessionId];
 			return (
+				!c.signal.aborted &&
 				!!state &&
 				!state.readOnly &&
 				state.status === status &&
@@ -170,8 +193,9 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 			},
 		).catch(fail);
 	};
-	const model = session.model?.id ?? t("developer");
-	if (!call) {
+	const launch = (sessionId: string) => {
+		if (call || origin) return null;
+		if (!supported) return <DictationButton sessionId={sessionId} />;
 		const source = setup.source;
 		if (!canConfigure && (!source || setup.failed)) return <DictationButton sessionId={sessionId} />;
 		const label = source ? t("callHint", { name: source.name, mode: t(setup.prefs.mode) }) : t("configure");
@@ -190,20 +214,17 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 							configure();
 							return;
 						}
-						start(source);
+						start(sessionId, source);
 					}}
 				>
 					<AudioLines />
 				</Button>
 			</DictationButton>
 		);
-	}
-	if (!dock)
-		return (
-			<Button type="button" onClick={() => call.controller.abort()}>
-				{t("end")}
-			</Button>
-		);
+	};
+	const workspace = <VoiceHost value={{ launch, setDock }}>{children}</VoiceHost>;
+	if (!call || !session) return workspace;
+	const model = session.model?.id ?? t("developer");
 	const { track } = call;
 	const stop = () => {
 		call.controller.abort();
@@ -218,7 +239,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 				: speaking
 					? t("speaking")
 					: t("listening");
-	return createPortal(
+	const controls = (
 		<section
 			aria-label={t("start")}
 			className="mb-2 rounded-2xl border border-foreground/10 bg-background px-3 py-2 shadow-sm"
@@ -231,32 +252,40 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 				) : (
 					<VoiceMeter meter={meter} className="h-6 text-emerald-600 dark:text-emerald-400" />
 				)}
-				<span className="truncate text-[13px] font-medium">{modeLabel}</span>
-				{call.since && <Duration since={call.since} />}
-				<span
-					className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-					title={
-						call.route
-							? [call.source.model, t(call.route === "direct" ? "routeDirect" : "routeGateway")].join(" · ")
-							: call.source.model
-					}
-				>
-					{call.source.name}
+				<span className={cn("truncate text-[13px] font-medium", !dock && "max-w-28 @max-md/voice:sr-only")}>
+					{modeLabel}
 				</span>
+				{call.since && <Duration since={call.since} />}
+				{!dock ? (
+					<ReturnToCall session={session} review={!!review} />
+				) : (
+					<span
+						className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+						title={
+							call.route
+								? [call.source.model, t(call.route === "direct" ? "routeDirect" : "routeGateway")].join(" · ")
+								: call.source.model
+						}
+					>
+						{call.source.name}
+					</span>
+				)}
 				{track && (
 					<>
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-sm"
-							aria-pressed={captions}
-							title={t("captions")}
-							aria-label={t("captions")}
-							className={cn(captions && "bg-muted")}
-							onClick={() => setCaptions(!captions)}
-						>
-							<Captions />
-						</Button>
+						{dock && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-sm"
+								aria-pressed={captions}
+								title={t("captions")}
+								aria-label={t("captions")}
+								className={cn(captions && "bg-muted")}
+								onClick={() => setCaptions(!captions)}
+							>
+								<Captions />
+							</Button>
+						)}
 						<Button
 							type="button"
 							variant={muted ? "secondary" : "ghost"}
@@ -286,7 +315,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					<PhoneOff />
 				</Button>
 			</div>
-			{captions && (hasLevels || lines.length > 0) && (
+			{dock && captions && (hasLevels || lines.length > 0) && (
 				<div className="space-y-1 py-1 text-[13px] leading-5">
 					{lines.length ? (
 						lines.map((line) => (
@@ -302,7 +331,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					)}
 				</div>
 			)}
-			{task && (
+			{dock && task && (
 				<div role="status" className="mt-1 flex items-center gap-2 border-t pt-2 text-xs">
 					<Loader2 className="size-3 shrink-0 animate-spin" />
 					<span className="shrink-0 font-medium">
@@ -317,7 +346,7 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					</span>
 				</div>
 			)}
-			{review && (
+			{dock && review && (
 				<div className="mt-2 rounded-xl bg-muted p-3 text-sm">
 					<strong>{t(review.steering ? "reviewUpdate" : "reviewTask", { model })}</strong>
 					<p className="my-2 max-h-28 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{review.text}</p>
@@ -333,7 +362,51 @@ export function LiveVoiceButton({ session, dock }: { session: SessionState; dock
 					</div>
 				</div>
 			)}
-		</section>,
-		dock,
+		</section>
+	);
+	return (
+		<>
+			{workspace}
+			{dock ? createPortal(controls, dock) : <div className="@container/voice shrink-0 px-2">{controls}</div>}
+		</>
+	);
+}
+
+function ReturnToCall({ session, review }: { session: SessionState; review: boolean }) {
+	const { t } = useTranslation(undefined, { keyPrefix: "liveVoice" });
+	const projects = useApp((s) => s.projects);
+	const summary = useApp((s) => s.sessions.find((item) => item.sessionId === session.sessionId));
+	const first = session.items.find((item) => item.kind === "user");
+	const title = sessionTitle({
+		name: session.name ?? summary?.name,
+		firstMessage: first?.text ?? summary?.firstMessage ?? "",
+	});
+	const project = projectTitle(targetOf(session), projects);
+	const reminders = [review && t("pendingReview"), !!session.pendingInteractions.length && t("approval")].filter(
+		Boolean,
+	);
+	return (
+		<button
+			type="button"
+			className="min-w-0 flex-1 text-left text-xs hover:underline"
+			title={`${project} · ${title}`}
+			onClick={() => {
+				returnToVoiceSession();
+				// The side panel's host mounts with ChatView when returning from Welcome.
+				requestAnimationFrame(() => useSidePanel.getState().returnToChat(session.sessionId, session.cwd));
+			}}
+		>
+			<span className="flex gap-1 font-medium">
+				<span className="max-w-[40%] truncate text-muted-foreground">{project}</span>
+				<span>·</span>
+				<span className="truncate">{title}</span>
+			</span>
+			<span className="text-muted-foreground">{t("returnToCall")}</span>
+			{reminders.length > 0 && (
+				<span role="status" className="ml-2 text-amber-600 dark:text-amber-400">
+					{reminders.join(" · ")}
+				</span>
+			)}
+		</button>
 	);
 }

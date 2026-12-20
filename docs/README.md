@@ -45,7 +45,7 @@ Web + shared ──┬── WebSocket 直连 ──┐
 
 ## 运行方式
 
-- **开发和浏览器**。[main.ts](../packages/gateway/src/main.ts) 用 [loadConfig](../packages/gateway/src/config.ts) 读取配置，调用 `startGateway`。它先打开引擎，装配设备、会话、登录流程、工作区和协议服务，再启动恢复、等待 `resumeAll()`、监听端口，最后按配置连接中转。开发时 Vite 单独服务页面。网关自身提供 `/healthz`、`/pair` 和可选的静态 Web。
+- **开发和浏览器**。[main.ts](../packages/gateway/src/main.ts) 用 [loadConfig](../packages/gateway/src/config.ts) 读取配置，调用 `startGateway`。它先打开引擎，装配设备、会话、登录流程、工作区和协议服务，再为[需要恢复的会话](sessions.md#断线重启与卸载)建立监听、启动调度、监听端口，最后按配置连接中转。开发时 Vite 单独服务页面。网关自身提供 `/healthz`、`/pair` 和可选的静态 Web。
 - **桌面**。macOS、Windows 和 Linux 统一使用 [Tauri](desktop-tauri.md)，通过 `bun run desktop` 启动完整版，或用 `bun run client` 打开纯客户端。
 - **独立网关**。[cli.ts](../packages/gateway/src/cli.ts) 的 `serve` 走同一入口，`pair`、`invite`、`users`、`devices`、`revoke` 连接已经运行的本机服务。[package:gateway](../scripts/package-gateway.mjs) 打包 CLI、Bun.Terminal 和 Web，轻量版需预装 Bun，离线版自带 Bun、rg 和 fd。[package:desktop](../packages/desktop-tauri/run.mjs) 还带 Tauri 壳和 Bun。两者按构建机平台和架构组装。
 - **可选中转**。`bun run relay` 单独启动 Relay，默认监听 `0.0.0.0:7900`。只有配置 `ARGONIUM_RELAY_URL` 的网关才主动注册。配对、令牌、握手分别见[连接流程](sessions.md#连接和身份)。直连不需要中转。

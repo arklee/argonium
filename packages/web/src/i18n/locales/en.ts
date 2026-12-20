@@ -252,6 +252,8 @@ export const en = {
 	},
 	attachments: {
 		dropFailed: "Could not read the dropped files. Use the attachment button instead.",
+		imageDraftFull:
+			"Image drafts share a {{limit, number}} MiB limit across sessions. Remove some images and try again.",
 		remove: "Remove {{file}}",
 		tooLarge: "{{file}} is larger than {{limit, number}} MB",
 		uploading: "Uploading…",
@@ -430,6 +432,8 @@ export const en = {
 		timeout: "Timed out waiting for Skydive confirmation. Connection closed.",
 	},
 	liveVoice: {
+		returnToCall: "Return to call",
+		pendingReview: "Review voice task",
 		qwen: "Alibaba Qwen",
 		doubao: "ByteDance Doubao",
 		cnSetup: "Set up Qwen or Doubao in Dictation",
@@ -462,9 +466,11 @@ export const en = {
 		confirm: "Ask first",
 		auto: "Auto-delegate",
 		chatHint: "Talk without sending tasks to the coding agent.",
-		autoHint: "Send coding requests to this session automatically. The voice model receives the final reply.",
+		autoHint:
+			"Automatically send coding requests to the chat where you started the call. The voice model receives the final reply.",
 		confirmHint: "Review each task before sending. The voice model receives the final reply.",
-		notice: "Calls use your microphone and quota. Switching chats ends the call. Submitted tasks keep running.",
+		notice:
+			"Calls use your microphone and quota. Switching chats keeps the call and voice tasks in the original chat. Submitted tasks keep running after you hang up.",
 		empty: "Connect a voice account first.",
 		mute: "Mute",
 		unmute: "Unmute",

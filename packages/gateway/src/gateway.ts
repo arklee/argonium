@@ -152,13 +152,18 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 	});
 
 	// Listeners are in place: continue whatever the last process left unfinished.
+	await registry.resumePending();
 	engine.start();
-	await registry.resumeAll();
 	await registry.syncDrafts();
 	await server.listen();
 	const { provider, modelId } = engine.models.model;
 
 	const running = server;
+	const trim = setInterval(() => {
+		const attached = new Set(running.connections().flatMap((client) => [...client.attached]));
+		void registry.trim(attached).catch((error) => log("Could not release idle sessions", error));
+	}, 30_000);
+	trim.unref();
 	const relay = config.relay ? connectRelay(config, devices, running) : undefined;
 	return {
 		config,
@@ -167,11 +172,13 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		registry,
 		devices,
 		async close() {
+			clearInterval(trim);
 			if (listTimer) clearTimeout(listTimer);
 			relay?.close();
 			auth.dispose();
 			await running.close();
 			await workspace.dispose();
+			await registry.flush();
 			await engine.close();
 		},
 	};

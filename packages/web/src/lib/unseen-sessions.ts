@@ -66,14 +66,13 @@ export function updateUnseenFromSummaries(
 		const prev = prevById.get(id);
 		// A coalesced list refresh can skip the entire running interval of a fast background turn.
 		const settledBetweenLists =
-			summary.loaded &&
 			summary.lastRunOutcome &&
 			prev?.lastPromptAt !== undefined &&
 			summary.lastPromptAt !== undefined &&
 			summary.lastPromptAt > prev.lastPromptAt;
 		if (prev?.running || settledBetweenLists) {
-			// A session unloaded mid-run (backend crash, disposal) never settled: count it as interrupted.
-			const outcome = summary.loaded ? (summary.lastRunOutcome ?? "completed") : "error";
+			// A cold summary can still carry a confirmed outcome. Only a missing one suggests interruption.
+			const outcome = summary.lastRunOutcome ?? (summary.loaded ? "completed" : "error");
 			if ((next ?? unseen)[id] !== outcome) {
 				ensureMutable()[id] = outcome;
 			}

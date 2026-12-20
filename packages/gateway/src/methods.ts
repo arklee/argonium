@@ -165,7 +165,7 @@ export function createHandler(options: {
 	const { resources } = engine;
 	const syncResources = (cwd?: string) => {
 		for (const [id, record] of Object.entries(engine.sessions())) {
-			if (!record.deleted && !record.parent && (!cwd || record.cwd === cwd)) resources.sync(id);
+			if (!record.deleted && !record.parent && (!cwd || record.cwd === cwd) && resources.has(id)) resources.sync(id);
 		}
 	};
 	const resourceSession = async (id: string) => {
@@ -829,11 +829,15 @@ export function createHandler(options: {
 					? "Only the gateway creator can do this."
 					: "Members can only access shared conversations.",
 			);
+		const target = (params as { sessionId?: unknown } | undefined)?.sessionId;
+		const release = typeof target === "string" ? registry.hold(target) : undefined;
 		try {
 			return await handler(params, client);
 		} catch (error) {
 			if (error instanceof SessionNotFound) throw new RequestError("not_found", error.message);
 			throw error;
+		} finally {
+			release?.();
 		}
 	};
 }

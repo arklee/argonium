@@ -2,7 +2,7 @@ import { t } from "@/i18n";
 import { latestNewSessionDraft } from "@/lib/drafts";
 import { FOLDERLESS, targetOf } from "@/lib/folderless";
 import { useSidePanel } from "@/stores/side-panel";
-import { useUsers } from "@/stores/users";
+import { canWorkIn, useUsers } from "@/stores/users";
 /**
  * App store. Holds UI-facing state only; session state comes from the shared SessionMirror,
  * which owns ordering, gap detection and resync. Nothing here does IO except through AgentClient.
@@ -69,6 +69,7 @@ interface AppState {
 	sessions: SessionSummary[];
 	sessionStates: Record<string, SessionState>;
 	activeSessionId: string | undefined;
+	voiceSessionId?: string;
 	projects: ProjectPrefs[];
 	search: string;
 	unloadedSessions: Record<string, true>;
@@ -154,6 +155,76 @@ let disposers: Array<() => void> = [];
 export function getClient(): AgentClient {
 	if (!client) throw new Error(t("notifications.notConnected"));
 	return client;
+}
+
+/** Reserve the already attached session synchronously, within the microphone click gesture. */
+export function reserveVoiceSession(sessionId: string, controller: AbortController) {
+	const { connection, activeSessionId, voiceSessionId, sessionStates, unloadedSessions } = useApp.getState();
+	const origin = sessionStates[sessionId];
+	if (
+		!retention ||
+		voiceSessionId ||
+		activeSessionId !== sessionId ||
+		connection?.status !== "connected" ||
+		!connection.capabilities.includes("audio.live") ||
+		!origin ||
+		origin.readOnly ||
+		unloadedSessions[sessionId] ||
+		controller.signal.aborted
+	)
+		return false;
+	const { cwd, permissionMode } = origin;
+	const currentUser = () => useUsers.getState().users.find((user) => user.current);
+	const me = currentUser();
+	if (!canWorkIn(me, useUsers.getState().loaded, cwd)) return false;
+
+	const release = retention.hold(sessionId);
+	const offApp = useApp.subscribe((s, prev) => {
+		const state = s.sessionStates[sessionId];
+		// Another window can delete a saved session without detaching this mirror.
+		// Blank sessions can be absent from the list until their first reply.
+		const removed =
+			s.sessions !== prev.sessions &&
+			prev.sessions.some((item) => item.sessionId === sessionId && item.messageCount > 0) &&
+			!s.sessions.some((item) => item.sessionId === sessionId);
+		if (
+			s.connection !== connection ||
+			removed ||
+			!state ||
+			state.cwd !== cwd ||
+			state.permissionMode !== permissionMode ||
+			state.readOnly ||
+			s.unloadedSessions[sessionId]
+		)
+			controller.abort();
+	});
+	const offUsers = useUsers.subscribe(({ loaded }) => {
+		const user = currentUser();
+		if (user?.id !== me?.id || user?.role !== me?.role || user?.admin !== me?.admin || !canWorkIn(user, loaded, cwd))
+			controller.abort();
+	});
+	controller.signal.addEventListener(
+		"abort",
+		() => {
+			offApp();
+			offUsers();
+			release();
+			useApp.setState({ voiceSessionId: undefined });
+		},
+		{ once: true },
+	);
+	useApp.setState({ voiceSessionId: sessionId });
+	return true;
+}
+
+/** No attach or snapshot reload: even a new, unlisted voice session is still held. */
+export function returnToVoiceSession() {
+	const { voiceSessionId: id, sessionStates, environment } = useApp.getState();
+	if (!id || !sessionStates[id]) return;
+	navigationEpoch++;
+	useApp.setState({ activeSessionId: id, openingSession: false });
+	const path = sessionStates[id].sessionPath;
+	if (environment && path) localStorage.setItem(LAST_SESSION_KEY(environment.id), path);
 }
 
 /** A secondary transcript never changes focus. Only a mounted view holds a cache reference. */

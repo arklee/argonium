@@ -94,6 +94,10 @@ export class Resources {
 		);
 	}
 
+	has(id: string) {
+		return this.catalogs.has(id);
+	}
+
 	state(id: string) {
 		const { projectTrust, skills, mcp } = this.catalogs.get(id) ?? this.sync(id);
 		return { projectTrust, skills, mcp };
@@ -222,7 +226,7 @@ export class Resources {
 		return { error: server.error };
 	}
 
-	/** Opening a transcript (including resumeAll on startup) must never launch a process. */
+	/** Opening a transcript (including recovery on startup) must never launch a process. */
 	async prepare(id: string) {
 		const { servers } = this.sync(id);
 		if (!this.writable(id)) return;

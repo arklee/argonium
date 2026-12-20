@@ -126,6 +126,10 @@ it("applies the soft byte budget even to fewer than ten idle states, never durin
 	expect([...states.keys()]).toEqual(["new"]);
 	add("other", { extensionStates: { results: Array(65).fill(text) } });
 	cache.listed(summaries);
+	vi.runAllTimers();
+	expect([...states.keys()]).toEqual(["new"]);
+	add("disposed", { extensionStates: { results: Array(65).fill(text) } });
+	cache.listed(summaries);
 	cache.dispose();
 	vi.runAllTimers();
 	expect(states.size).toBe(2);

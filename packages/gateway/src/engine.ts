@@ -12,6 +12,7 @@ import type {
 	PermissionMode,
 	PermissionRule,
 	PlanModeState,
+	SessionRunOutcome,
 	UsageInfo,
 } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -79,7 +80,7 @@ import { type ModelChoice, setupModels } from "./models.ts";
 import { PATCH, planPatch } from "./patch.ts";
 import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions.ts";
 import { planModeVerdict, readPlan, validatePlanResponse } from "./plan-mode.ts";
-import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY } from "./project.ts";
+import { type DurableView, JOB_ENTRY, type PendingApproval, USER_ENTRY, unansweredResult } from "./project.ts";
 import { createPromptExtension, promptRenderer } from "./prompt.ts";
 import { configurePromptPredictions, PredictionUsage } from "./prompt-prediction.ts";
 import { installProxy } from "./proxy.ts";
@@ -131,6 +132,8 @@ export interface SessionRecord {
 	name?: string;
 	firstMessage: string;
 	messageCount: number;
+	/** Last projected idle result on this branch. Missing on older indexes and while changing branches. */
+	result?: SessionRunOutcome | "stopped" | "idle" | "running";
 	createdAt: number;
 	modifiedAt: number;
 	lastPromptAt?: number;
@@ -200,6 +203,9 @@ export interface Engine {
 	readonly settings: SettingsStore;
 	/** Start running unfinished work. Call once listeners are attached: resuming reruns parked approval gates. */
 	start(): void;
+	readonly resumeIds: ReadonlySet<string>;
+	/** Bridge the gap between job/child settlement and delivery of its result to Pi. */
+	holdDelivery?: (id: string) => () => void;
 	/** The index as of the last commit. The gateway is the only writer, so this copy is always current. */
 	sessions(): Record<string, SessionRecord>;
 	updateSession(id: string, change: (record: SessionRecord) => void): Promise<SessionRecord | undefined>;
@@ -329,14 +335,15 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
 	const lostJobs = await jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
+	const owners = new Map<string, string>();
+	function rememberOwner(id: string, record: SessionRecord) {
+		owners.set(String(record.conversationId), record.parent ?? id);
+		for (const child of record.children ?? []) owners.set(String(child.conversationId), id);
+	}
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
 		const key = String(conversationId);
-		// A subagent's conversation answers to the session that started it, though it has an entry of its own.
-		for (const [id, record] of Object.entries(index))
-			if (record.children?.some((child) => String(child.conversationId) === key)) return id;
-		for (const [id, record] of Object.entries(index)) if (String(record.conversationId) === key) return id;
-		return sessionIdOf(key);
+		return owners.get(key) ?? sessionIdOf(key);
 	};
 	/** Where a conversation works: its session's folder, or for a subagent with a worktree of its own, that. */
 	const cwdOf = (conversationId: unknown) => {
@@ -1355,14 +1362,18 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	);
 	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
 	index = structuredClone(index);
-	// The registry is gateway-wide. Never put session-specific tools in the default extension list.
+	const resumeIds = new Set(lostJobs.map((job) => job.sessionId));
+	const backfill = new Map<string, NonNullable<SessionRecord["result"]>>();
+	for (const [id, record] of Object.entries(index)) rememberOwner(id, record);
+	// Pi's scheduler resumes independently of our display watches. Check the durable documents, not
+	// the last UI status: a crash can fall between admitting work and updating the session index.
 	for (const [id, record] of Object.entries(index)) {
 		if (record.deleted || record.parent) continue;
 		// Mark interrupted autonomous work before the scheduler starts. Ordinary approvals still recover.
 		const branch = record.conversationId as Conversation["id"];
 		const workflow = await harness.snapshot(WorkflowDoc, branch, context);
+		const live = await harness.snapshot(LiveDoc, branch, context);
 		if (workflow?.run) {
-			const live = await harness.snapshot(LiveDoc, branch, context);
 			if (live?.run?.inputs.includes(workflow.run.submission)) await harness.abortTask(live.run.taskId, context);
 			await harness.commit(async (tx) => {
 				const state = await tx.doc(WorkflowDoc, branch);
@@ -1371,13 +1382,50 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				restoreWorkflow(state);
 			}, context);
 		}
-		resources.sync(id);
-		const agent = await harness.snapshot(AgentDoc, record.conversationId as never, context);
-		if (!agent?.extensions)
-			await harness.commit(async (tx) => {
-				(await tx.doc(AgentDoc, record.conversationId as never)).extensions = { add: [resourceExtension(id)] };
-			}, context);
+		if (
+			live?.run ||
+			live?.compactions?.length ||
+			workflow?.run ||
+			record.result === "running" ||
+			record.subagents?.some((s) => s.status === "running") ||
+			(await harness.snapshot(InboxDoc, branch, context))?.items.length ||
+			(await harness.snapshot(Selection, branch, context))?.next
+		)
+			resumeIds.add(id);
+		if (record.result === undefined) {
+			const agent = await harness.snapshot(AgentDoc, branch, context);
+			if (!agent?.extensions)
+				await harness.commit(async (tx) => {
+					(await tx.doc(AgentDoc, branch)).extensions = { add: [resourceExtension(id)] };
+				}, context);
+		}
+		// Upgrade an existing index without mounting every old transcript. A prompt alone isn't
+		// evidence of completion; ambiguous tails and interrupted index writes get a full projection.
+		if (!resumeIds.has(id) && record.messageCount) {
+			let result: SessionRecord["result"] = live?.runFailure && unansweredResult(live.runFailure.reason);
+			if (!result && record.result === undefined) {
+				const chat = await harness.conversation(branch, context);
+				const tail = (await chat?.entries({}, 1, undefined, context))?.items[0];
+				if (tail?.kind === "pi.assistant" && tail.model?.length) result = "completed";
+			}
+			if (result && record.result !== result) {
+				record.result = result;
+				backfill.set(id, result);
+			}
+		}
+		if (
+			(record.messageCount && !record.result) ||
+			(!record.messageCount && record.lastPromptAt) ||
+			(!live?.runFailure && (record.result === "error" || record.result === "stopped"))
+		)
+			resumeIds.add(id);
+		if (resumeIds.has(id)) resources.sync(id);
 	}
+	if (backfill.size)
+		await harness.commit(async (tx) => {
+			const { sessions } = await tx.doc(SessionIndex);
+			for (const [id, result] of backfill) sessions[id]!.result = result;
+		}, context);
 
 	// A simultaneous title, permission or branch update must not restore a stale subagent list.
 	const serializeRecord = perParent();
@@ -1385,6 +1433,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const writeRecord = async (id: string, record: SessionRecord) => {
 		const previous = index[id];
 		const bind = !record.parent && previous?.conversationId !== record.conversationId;
+		if (bind && previous) delete record.result;
 		if (bind && !previous && !record.mcpChoices) record.mcpChoices = resources.defaults(record);
 		// Sharing follows one reviewed conversation. Branch changes must revoke it in the same commit.
 		if (record.archived || record.deleted || (previous && previous.conversationId !== record.conversationId))
@@ -1406,6 +1455,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			}
 		}, context);
 		index = { ...index, [id]: record };
+		if (bind && previous) owners.delete(String(previous.conversationId));
+		rememberOwner(id, record);
 		if (record.deleted) await resources.close(id);
 		else if (
 			!record.parent &&
@@ -1442,6 +1493,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	) => {
 		const record = index[sessionId];
 		if (!record || record.deleted) return;
+		const release = engine.holdDelivery?.(sessionId);
 		try {
 			const target = branch ?? record.conversationId;
 			if (
@@ -1471,6 +1523,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				);
 		} catch (error) {
 			log(`could not tell session ${sessionId} about a job:`, error);
+		} finally {
+			release?.();
 		}
 	};
 	jobs.onEnd((job) => {
@@ -1567,8 +1621,9 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 
 	// Concurrent clicks (including another device) must not interrupt the replacement run.
 	const delivering = new Set<string>();
-	return {
+	const engine: Engine = {
 		resources,
+		resumeIds,
 		edits,
 		services,
 		models,
@@ -2057,4 +2112,5 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			}
 		},
 	};
+	return engine;
 }

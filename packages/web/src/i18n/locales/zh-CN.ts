@@ -250,6 +250,7 @@ export const zhCN = {
 	},
 	attachments: {
 		dropFailed: "无法读取拖放的文件，请用附件按钮选择文件。",
+		imageDraftFull: "所有会话的图片草稿合计不能超过 {{limit, number}} MiB。请移除部分图片后重试。",
 		remove: "移除 {{file}}",
 		tooLarge: "{{file}} 超过 {{limit, number}}MB",
 		uploading: "正在上传…",
@@ -423,6 +424,8 @@ export const zhCN = {
 		timeout: "等待 Skydive 确认超时，连接已关闭。",
 	},
 	liveVoice: {
+		returnToCall: "返回通话",
+		pendingReview: "待确认语音任务",
 		qwen: "阿里千问",
 		doubao: "字节豆包",
 		cnSetup: "在语音输入中配置千问或豆包",
@@ -454,9 +457,9 @@ export const zhCN = {
 		confirm: "交办前确认",
 		auto: "直接交办",
 		chatHint: "只和语音模型对话，不提交开发任务。",
-		autoHint: "直接向当前会话提交开发任务，由语音模型讲解结果。",
+		autoHint: "直接向发起通话的会话提交开发任务，由语音模型讲解结果。",
 		confirmHint: "确认后再提交开发任务，由语音模型讲解结果。",
-		notice: "通话会共享麦克风并消耗额度。切换会话会挂断，已提交的任务继续执行。",
+		notice: "通话会使用麦克风并消耗额度。切换会话不会挂断，语音任务始终交给原会话。挂断后已提交的任务继续执行。",
 		empty: "请先连接语音账户。",
 		mute: "静音",
 		unmute: "取消静音",

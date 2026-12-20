@@ -124,6 +124,12 @@ interface InboxDoc {
 	items?: { id?: unknown; mode: string; content?: unknown; entry?: { kind: string; data?: unknown } }[];
 }
 
+/** Pi also records an intentional stop or an empty continuation as an unanswered run. */
+export function unansweredResult(reason: string) {
+	if (reason === "aborted") return "stopped";
+	return reason === "reset" || reason === "nothing_to_answer" ? "completed" : "error";
+}
+
 export function userText(data: unknown, content: unknown) {
 	const entry = data as { skillCommand?: unknown; goalCommand?: unknown } | undefined;
 	const command = entry?.skillCommand ?? entry?.goalCommand;
@@ -510,12 +516,7 @@ export function projectSession(
 	state.tools = tools;
 	state.status = live.run === undefined ? "idle" : "running";
 	const failure = state.status === "idle" ? live.runFailure : undefined;
-	// A run the user stopped, or one that had nothing to answer, did not fail.
-	const failed =
-		failure !== undefined &&
-		failure.reason !== "aborted" &&
-		failure.reason !== "reset" &&
-		failure.reason !== "nothing_to_answer";
+	const failed = failure !== undefined && unansweredResult(failure.reason) === "error";
 	if (state.status === "idle" && failed) state.lastRunOutcome = "error";
 	else if (state.status === "idle" && (failure || items.some((item) => item.kind === "assistant")))
 		state.lastRunOutcome = "completed";

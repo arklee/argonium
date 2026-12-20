@@ -1,6 +1,7 @@
 import type { SessionSummary } from "@argonium/shared";
 import {
 	Archive,
+	AudioLines,
 	ChevronRight,
 	Folder,
 	FolderOpen,
@@ -240,6 +241,7 @@ const SessionRow = memo(function SessionRow({
 	const { t } = useTranslation();
 	const [editing, setEditing] = useState(false);
 	const active = useApp((s) => s.activeSessionId === session.sessionId);
+	const calling = useApp((s) => s.voiceSessionId === session.sessionId);
 	const unseenOutcome = useApp((s) => s.unseenSessions[session.sessionId]);
 	// A tracked session's mirror is fresher than the list; other sessions fall back to the summary.
 	const awaitingInput = useApp((s) => {
@@ -293,6 +295,12 @@ const SessionRow = memo(function SessionRow({
 							)}
 						>
 							<span className="min-w-0 flex-1 truncate">{title}</span>
+							{calling && (
+								<AudioLines
+									aria-label={t("liveVoice.start")}
+									className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+								/>
+							)}
 							{projectLabel && (
 								<span className="max-w-24 shrink-0 truncate text-xs font-normal text-muted-foreground">
 									{projectLabel}

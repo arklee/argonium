@@ -6,6 +6,7 @@ import { AdminSetup } from "@/components/AdminSetup";
 import { ChatView } from "@/components/ChatView";
 import { connectionErrorText } from "@/components/ConnectionFailed";
 import { ConnectScreen } from "@/components/ConnectScreen";
+import { LiveVoiceHost } from "@/components/LiveVoiceButton";
 import { MemberWorkspace } from "@/components/MemberWorkspace";
 import { Onboarding } from "@/components/Onboarding";
 import { RenderBoundary } from "@/components/RenderBoundary";
@@ -141,7 +142,7 @@ function Shell() {
 				<div className="window-offline-banner">
 					<StatusBanner />
 				</div>
-				{hasActive ? <ActiveChat /> : <Welcome />}
+				<LiveVoiceHost>{hasActive ? <ActiveChat /> : <Welcome />}</LiveVoiceHost>
 			</main>
 			<SidebarToggle />
 		</div>

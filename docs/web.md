@@ -115,11 +115,14 @@
 2. **镜像逐条，界面可以合并。** 对已有会话的运行中更新，`pendingStates` 按会话只保留最近一次，用动画帧或 100 毫秒计时器刷新。新建、移除和非运行状态走即时路径。[SessionMirror](../packages/shared/src/session-store.ts) 在此之前已经处理序号、补齐缺口并应用事件。
 3. **订阅到会话，显示到行。** `Shell` 订阅有没有活动会话，`ActiveChat` 订阅活动状态。[ChatView](../packages/web/src/components/ChatView.tsx) 组合顶栏、等待交互、输入框与侧栏。仅流式正文或工具变化时可以跳过外框更新，[SessionContent](../packages/web/src/components/conversation/SessionContent.tsx) 让正文和插槽独立取得最新会话。成员连接进入独立的 [共享对话视图](../packages/web/src/components/MemberWorkspace.tsx)，通过专用接口获取正文和个人问答。开发会话的只读模式和成员身份分别判断。
 4. **输入不直接写入历史。** [Composer](../packages/web/src/components/Composer.tsx) 处理草稿、附件及 [内置命令](../packages/web/src/lib/builtin-commands.ts) `/compact`、`/name`、`/new`。普通消息交给 `sendPrompt`，特定 [@ 提及](../packages/web/src/lib/subagent-mentions.ts) 可转给子代理。等待发送的占位、服务端排队项和已确认的用户条目各有来源。[待处理区](#审批问答与计划审阅)与消息输入框可以同时使用。
-5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
+5. **客户端有独立的淘汰策略。** [SessionRetention](../packages/web/src/lib/session-retention.ts) 对可淘汰的空闲镜像使用 10 个和估算 128 MiB 的软预算。活动、正在写入、[通话中](live-voice.md)、同步、待交互及部分有关联的会话等会保留。预算只计算镜像状态的估算大小。
+6. **图片草稿独立于镜像。** [图片草稿](../packages/web/src/lib/image-drafts.ts)只存在当前窗口内存中，按会话 ID 隔离。粘贴后立即切换也能在原会话看到图片。发送失败保留，成功只清掉这次提交的图片。所有会话合用 64 MiB 编码预算，每张至少按 1 MiB 计，超额拒绝新增，不挤掉旧草稿。刷新、退出、更换网关或身份会清空，不写入 localStorage。
 
 [状态视图](../packages/web/src/lib/session-order.ts)重用已过滤的项目和置顶列表。[会话摘要](../packages/gateway/src/sessions.ts)有待响应交互时优先归入「等你处理」。重试中或无运行但仍有待发输入时归入「等待中」。运行中仅有插话时仍算「运行中」。其余按停止、失败、完成和空闲区分。只有摘要、缺少可靠结束信息时显示空闲。后台命令另看[任务面板](#任务面板)。
 
 ### 正文、工具和差异
+
+长历史先按[最近 80 条用户消息](../packages/web/src/lib/transcript/page.ts)生成显示行，向上滚动时追加更早的完整轮次。Home、定位历史及恢复阅读位置时可以展开全部。分页在显示层，网关仍发送原有会话快照，审阅和执行记录不受显示页数限制。
 
 [Transcript](../packages/web/src/components/Transcript.tsx) 使用一条显示路径。先由 [projectSegments](../packages/web/src/lib/transcript/build.ts) 分轮和分组，再由 [projectRows](../packages/web/src/lib/transcript/rows.ts) 为用户消息、正文、过程、通知和轮次尾部等分配稳定的行键。工具展开只改变组内内容。`virtua` 按视窗挂载行，[useReading](../packages/web/src/components/conversation/useReading.ts) 管理跟随和定位，[视图缓存](../packages/web/src/lib/transcript/cache.ts) 保存高度与阅读位置。
 

@@ -294,7 +294,7 @@ export interface SessionSummary {
 	/** True when the session is currently loaded in the backend. */
 	loaded: boolean;
 	running: boolean;
-	/** Outcome of the most recent settled run in this loaded session, cleared while running. */
+	/** Outcome of the most recent settled run, retained across idle unloads and cleared while running. */
 	lastRunOutcome?: SessionRunOutcome;
 	/** The loaded session has pending interactions (asks, approvals, extension dialogs) waiting for the user. */
 	awaitingInput?: boolean;

@@ -44,6 +44,30 @@ import { extensionAction, GOAL_USAGE, goalCommand, type WorkflowCommand } from "
 import { GOAL, TODO, WORKFLOW, type Workflow } from "./workflow-state.ts";
 
 const REPLAY_BUFFER = 2000;
+const MAX_REPLAY_BYTES = 8 * 1024 * 1024;
+const MAX_IDLE_BYTES = 128 * 1024 * 1024;
+const IDLE_TTL = 5 * 60_000;
+const MAX_IDLE = 10;
+
+// A soft budget for JSON data, not heap usage. Never stringify tool output or image payloads.
+function estimate(root: object, limit: number) {
+	let bytes = 0;
+	const pending = [root];
+	const seen = new Set<object>();
+	while (pending.length && bytes <= limit) {
+		const item = pending.pop()! as Record<string, unknown>;
+		if (seen.has(item)) continue;
+		seen.add(item);
+		bytes += 40;
+		for (const key in item) {
+			bytes += 8 + 2 * key.length;
+			const value = item[key];
+			if (typeof value === "string") bytes += 2 * value.length;
+			else if (value && typeof value === "object") pending.push(value);
+		}
+	}
+	return bytes;
+}
 
 export const sessionPathOf = (sessionId: string) => `argonium:${sessionId}`;
 export const sessionIdOfPath = (sessionPath: string) => sessionPath.replace(/^argonium:/, "");
@@ -52,7 +76,10 @@ export class LoadedSession {
 	state!: SessionState;
 	seq = 0;
 	view!: DurableView;
-	private readonly buffer: SessionEventEnvelope[] = [];
+	private readonly buffer: { envelope: SessionEventEnvelope; bytes: number }[] = [];
+	private replayBytes = 0;
+	private size?: number;
+	lastUsed = Date.now();
 	private stop: (() => Promise<void>) | undefined;
 	private reloadPending = false;
 
@@ -74,8 +101,10 @@ export class LoadedSession {
 		emit: (envelope: SessionEventEnvelope) => void,
 		statsChanged: (session: LoadedSession) => void,
 		firstPrompt: (session: LoadedSession, text: string) => void,
+		seq: number,
 	) {
 		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, firstPrompt);
+		session.seq = seq;
 		session.stop = await engine.watch(conversation, (view) => session.onView(conversation, view));
 		return session;
 	}
@@ -113,6 +142,8 @@ export class LoadedSession {
 	viewBranch?: string;
 	private onView(source: Conversation, view: DurableView) {
 		if (source !== this.conversation) return;
+		this.lastUsed = Date.now();
+		this.size = undefined;
 		this.viewBranch = String(source.id);
 		this.view = view;
 		this.refresh();
@@ -229,9 +260,23 @@ export class LoadedSession {
 	private publish(event: SessionEvent) {
 		this.state = applySessionEvent(this.state, event);
 		const envelope = { sessionId: this.id, seq: ++this.seq, event };
-		this.buffer.push(envelope);
-		if (this.buffer.length > REPLAY_BUFFER) this.buffer.shift();
+		this.size = undefined;
+		// A reset already requires a snapshot. Don't retain a chain of historical full transcripts.
+		const bytes = event.type === "reset" ? MAX_REPLAY_BYTES + 1 : estimate(envelope, MAX_REPLAY_BYTES);
+		if (bytes > MAX_REPLAY_BYTES) {
+			this.buffer.length = this.replayBytes = 0;
+		} else {
+			this.buffer.push({ envelope, bytes });
+			this.replayBytes += bytes;
+			while (this.buffer.length > REPLAY_BUFFER || this.replayBytes > MAX_REPLAY_BYTES)
+				this.replayBytes -= this.buffer.shift()!.bytes;
+		}
 		this.emit(envelope);
+	}
+
+	idleBytes() {
+		this.size ??= estimate([this.state, this.view], MAX_IDLE_BYTES) + this.replayBytes;
+		return this.size;
 	}
 
 	goalStatus() {
@@ -249,13 +294,28 @@ export class LoadedSession {
 
 	/** The index's message count and first message follow the transcript, so a resent prompt never counts twice. */
 	userMessages() {
-		const users = this.state.items.filter((item) => item.kind === "user");
-		return { count: users.length, first: users[0]?.kind === "user" ? users[0].text.slice(0, 200) : "" };
+		let count = 0;
+		let first = "";
+		for (const item of this.state.items) {
+			if (item.kind !== "user") continue;
+			if (!count) first = item.text.slice(0, 200);
+			count++;
+		}
+		return { count, first };
+	}
+
+	get result(): NonNullable<SessionRecord["result"]> {
+		return this.running ? "running" : lastRunAborted(this.view) ? "stopped" : (this.state.lastRunOutcome ?? "idle");
 	}
 
 	private checkStats() {
 		const { count, first } = this.userMessages();
-		if (count !== this.record.messageCount || first !== this.record.firstMessage) this.statsChanged(this);
+		if (
+			count !== this.record.messageCount ||
+			first !== this.record.firstMessage ||
+			(!this.record.parent && (count || this.record.result) && this.result !== this.record.result)
+		)
+			this.statsChanged(this);
 	}
 
 	snapshot(): SessionSnapshot {
@@ -269,8 +329,8 @@ export class LoadedSession {
 		if (sinceSeq > this.seq) return undefined;
 		if (sinceSeq === this.seq) return [];
 		const first = this.buffer[0];
-		if (!first || first.seq > sinceSeq + 1) return undefined;
-		return this.buffer.filter((envelope) => envelope.seq > sinceSeq);
+		if (!first || first.envelope.seq > sinceSeq + 1) return undefined;
+		return this.buffer.slice(sinceSeq + 1 - first.envelope.seq).map(({ envelope }) => envelope);
 	}
 
 	get running() {
@@ -307,6 +367,11 @@ export class LoadedSession {
 
 export class SessionRegistry {
 	private readonly loaded = new Map<string, Promise<LoadedSession>>();
+	private readonly ready = new Map<string, LoadedSession>();
+	private readonly closing = new Map<string, Promise<void>>();
+	private readonly nextSeq = new Map<string, number>();
+	private readonly writes = new Map<string, Promise<void>>();
+	private readonly holds = new Map<string, number>();
 	// Creating another reference and removing the last one must not race across clients.
 	private readonly byFolder = perParent();
 	/** In-process subscribers (chat channels): every session's events, whoever is attached. Set by the gateway. */
@@ -319,6 +384,7 @@ export class SessionRegistry {
 		/** A session started another one that clients showing it should open. */
 		private readonly sessionRequested: (fromSessionId: string, sessionPath: string) => void = () => {},
 	) {
+		engine.holdDelivery = (id) => this.hold(id);
 		engine.resources.onChange = (sessionId) => {
 			void this.loaded.get(sessionId)?.then((session) => session.refresh());
 		};
@@ -337,9 +403,80 @@ export class SessionRegistry {
 		});
 	}
 
-	/** After a restart: load every session with unfinished work, so their events and approvals flow again. */
-	async resumeAll() {
-		for (const id of Object.keys(this.engine.sessions())) await this.open(id).catch(() => undefined);
+	async resumePending() {
+		for (const id of this.engine.resumeIds) {
+			const record = this.engine.sessions()[id];
+			if (record && !record.deleted)
+				await this.open(id).catch((error) => log(`Could not restore session ${id}`, error));
+		}
+	}
+
+	/** A request can outlive the connection that issued it (e.g. MCP discovery before a prompt). */
+	hold(id: string) {
+		this.holds.set(id, (this.holds.get(id) ?? 0) + 1);
+		return () => {
+			const n = this.holds.get(id)!;
+			if (n === 1) this.holds.delete(id);
+			else this.holds.set(id, n - 1);
+		};
+	}
+
+	/** Only detach idle display watches. No abort, queue changes, history edits or forced client detach. */
+	async trim(attached: ReadonlySet<string>, now = Date.now()) {
+		const idle = [...this.ready.values()]
+			.filter((session) => {
+				const { id, state, view } = session;
+				return (
+					!attached.has(id) &&
+					!this.holds.has(id) &&
+					!this.writes.has(id) &&
+					!session.running &&
+					!state.retry &&
+					!state.compacting &&
+					!state.pendingInteractions.length &&
+					!state.queue.pending &&
+					!(view.docs[WORKFLOW] as Workflow | undefined)?.run &&
+					!this.engine.jobs.list(id).some((job) => !job.end) &&
+					!this.engine.sessions()[id]?.subagents?.some((s) => s.status === "running")
+				);
+			})
+			.sort((a, b) => b.lastUsed - a.lastUsed);
+		let bytes = 0;
+		let kept = 0;
+		const releases: Promise<void>[] = [];
+		for (const session of idle) {
+			if (now - session.lastUsed < IDLE_TTL && kept < MAX_IDLE && bytes < MAX_IDLE_BYTES) {
+				const size = session.idleBytes();
+				if (size <= MAX_IDLE_BYTES - bytes) {
+					bytes += size;
+					kept++;
+					continue;
+				}
+			}
+			const { id } = session;
+			// Claim before awaiting: a concurrent open must wait for the old MCP and watches to close.
+			this.loaded.delete(id);
+			this.ready.delete(id);
+			const release = Promise.allSettled([session.close(), this.engine.resources.close(id)])
+				.then((results) => {
+					for (const r of results) if (r.status === "rejected") log(`Could not unload session ${id}`, r.reason);
+				})
+				.finally(() => {
+					// Leave a gap across incarnations, even if no events were emitted. A reconnect with
+					// the pre-eviction cursor must receive a snapshot, never an apparently empty replay.
+					this.nextSeq.set(id, session.seq + 1);
+					this.closing.delete(id);
+				});
+			this.closing.set(id, release);
+			releases.push(release);
+		}
+		if (releases.length) this.sessionsChanged();
+		await Promise.all(releases);
+	}
+
+	async flush() {
+		while (this.closing.size || this.writes.size)
+			await Promise.all([...this.closing.values(), ...this.writes.values()]);
 	}
 
 	async create(cwd: string, createdBy?: string, folderless?: string): Promise<LoadedSession> {
@@ -370,32 +507,62 @@ export class SessionRegistry {
 	}
 
 	open(id: string): Promise<LoadedSession> {
+		const cached = this.ready.get(id);
+		if (cached) cached.lastUsed = Date.now();
 		let session = this.loaded.get(id);
 		if (!session) {
 			session = (async () => {
+				if (this.closing.has(id)) await this.closing.get(id);
 				const conversation = await this.engine.conversation(id);
 				const record = this.engine.sessions()[id];
 				if (!conversation || !record) throw new SessionNotFound(id);
-				return LoadedSession.load(
+				const coldDraft = !record.messageCount && !record.parent && !this.engine.resources.has(id);
+				const live = await LoadedSession.load(
 					id,
 					conversation,
 					record,
 					this.engine,
 					this.emit,
-					(loaded) => {
-						const { count, first } = loaded.userMessages();
-						void this.update(id, (stored) => {
-							stored.messageCount = count;
-							stored.firstMessage = first;
-						}).catch(() => undefined);
-					},
+					(loaded) => this.saveStats(loaded),
 					(loaded, text) => void this.nameFromFirstPrompt(loaded, text).catch(() => undefined),
+					this.nextSeq.get(id) ?? 0,
 				);
+				this.nextSeq.delete(id);
+				if (coldDraft && !live.running && !live.state.items.length)
+					await this.syncDraft(live, record).catch((error) => log(`Could not sync draft ${id}`, error));
+				this.ready.set(id, live);
+				return live;
 			})();
 			this.loaded.set(id, session);
 			session.catch(() => this.loaded.delete(id));
 		}
 		return session;
+	}
+
+	private saveStats(session: LoadedSession) {
+		const { id } = session;
+		if (this.writes.has(id)) return;
+		const write = this.engine
+			.updateSession(id, (stored) => {
+				if (stored.deleted || String(stored.conversationId) !== session.viewBranch) return;
+				const { count, first } = session.userMessages();
+				stored.messageCount = count;
+				stored.firstMessage = first;
+				if (!stored.parent) stored.result = session.result;
+			})
+			.then((record) => {
+				this.writes.delete(id);
+				if (record && !record.deleted && String(record.conversationId) === session.viewBranch) {
+					// Recheck after the write: the run may already have settled or received another input.
+					session.setRecord(record);
+					this.sessionsChanged();
+				}
+			})
+			.catch((error) => {
+				this.writes.delete(id);
+				log(`Could not save session summary ${id}`, error);
+			});
+		this.writes.set(id, write);
 	}
 
 	async get(id: string): Promise<LoadedSession> {
@@ -408,7 +575,8 @@ export class SessionRegistry {
 		for (const [id, record] of Object.entries(this.engine.sessions())) {
 			if (record.deleted || record.parent) continue;
 			if (record.messageCount === 0 && id !== includeEmptyId) continue;
-			const session = await this.loaded.get(id)?.catch(() => undefined);
+			const session = this.ready.get(id);
+			const result = session?.result ?? record.result;
 			summaries.push({
 				sessionId: id,
 				...(record.shared ? { shared: true } : {}),
@@ -423,11 +591,13 @@ export class SessionRegistry {
 				...(record.lastPromptAt === undefined ? {} : { lastPromptAt: record.lastPromptAt }),
 				loaded: session !== undefined,
 				running: session?.running ?? false,
-				...(session?.state.lastRunOutcome ? { lastRunOutcome: session.state.lastRunOutcome } : {}),
+				...(result === "completed" || result === "error" || result === "stopped"
+					? { lastRunOutcome: result === "error" ? "error" : "completed" }
+					: {}),
 				...(session && (session.state.retry || (!session.running && session.state.queue.pending))
 					? { waiting: true }
 					: {}),
-				...(session && lastRunAborted(session.view) ? { stopped: true } : {}),
+				...(result === "stopped" ? { stopped: true } : {}),
 				...(session && session.state.pendingInteractions.length > 0 ? { awaitingInput: true } : {}),
 				...(record.archived ? { archived: true } : {}),
 				...(record.pinnedAt === undefined ? {} : { pinnedAt: record.pinnedAt }),
@@ -654,17 +824,21 @@ export class SessionRegistry {
 				continue;
 			const session = await value.catch(() => undefined);
 			if (!session || session.running || session.state.items.length) continue;
-			const owner = record.createdBy ?? OWNER_ID;
-			const model = this.engine.defaultFor(owner);
-			const level = this.engine.settings.levelFor(owner, { provider: model.provider, id: model.modelId });
-			if (
-				session.state.model?.provider === model.provider &&
-				session.state.model.id === model.modelId &&
-				session.state.thinkingLevel === level
-			)
-				continue;
-			await this.engine.setModel(id, model, level, "draft");
+			await this.syncDraft(session, record);
 		}
+	}
+
+	private async syncDraft(session: LoadedSession, record: SessionRecord) {
+		const owner = record.createdBy ?? OWNER_ID;
+		const model = this.engine.defaultFor(owner);
+		const level = this.engine.settings.levelFor(owner, { provider: model.provider, id: model.modelId });
+		if (
+			session.state.model?.provider === model.provider &&
+			session.state.model.id === model.modelId &&
+			session.state.thinkingLevel === level
+		)
+			return;
+		await this.engine.setModel(session.id, model, level, "draft");
 	}
 
 	async setModel(id: string, model: ModelChoice, user: string, sessionOnly = false, level?: string) {
@@ -962,6 +1136,8 @@ export class SessionRegistry {
 		if (session?.running) await session.conversation.abort(context);
 		await session?.close();
 		this.loaded.delete(id);
+		this.ready.delete(id);
+		this.nextSeq.delete(id);
 		// Durable has no "delete conversation" yet; the index stops listing it.
 		await this.engine.updateSession(id, (record) => {
 			record.deleted = true;

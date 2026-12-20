@@ -28,6 +28,8 @@ import { reducedMotion } from "@/lib/smooth-text";
 import { useLinger } from "@/lib/steady";
 import { type TranscriptActions, transcriptActions } from "@/lib/transcript/actions";
 import { projectSegments, turnDiffFor } from "@/lib/transcript/build";
+import { readingPosition } from "@/lib/transcript/cache";
+import { pageStart } from "@/lib/transcript/page";
 import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import type { CallRef, Row, Segment, Tools, Turn } from "@/lib/transcript/types";
@@ -192,6 +194,15 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const sessionId = session?.sessionId;
 	const sessionTools = session?.tools ?? emptyTools;
 	const compacting = session?.compacting ?? false;
+	// Anchor the window once, not to the moving tail: appends must never evict a visible turn.
+	const initialStart = () => (!compact && sessionId && readingPosition(sessionId) ? 0 : pageStart(items));
+	const [boundary, setStart] = useState(() => (items.length ? initialStart() : undefined));
+	const start = boundary ?? initialStart();
+	if (boundary === undefined && items.length) setStart(start);
+	// An edit or replacement can truncate the history or invalidate the boundary.
+	if (start && items[start]?.kind !== "user") setStart(0);
+	const visible = useMemo(() => (start ? items.slice(start) : items), [items, start]);
+	const reveal = start ? (all: boolean) => setStart(all ? 0 : pageStart(items, start)) : undefined;
 	const branches = useMemo(() => {
 		const points = new Map<string, BranchPoint>();
 		if (session?.userBranches?.length) {
@@ -220,12 +231,12 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const projection = useMemo(() => {
 		const prev = committed.current;
 		return projectSegments(
-			items,
+			visible,
 			sessionTools,
 			{ running: running && !sendingNow, isPinned: isPinnedCall },
 			prev?.segments,
 		);
-	}, [items, sessionTools, running, sendingNow]);
+	}, [visible, sessionTools, running, sendingNow]);
 	const segments = useMemo(
 		() => (sendingItem ? projection.segments.concat({ type: "item", item: sendingItem }) : projection.segments),
 		[projection, sendingItem],
@@ -302,8 +313,13 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const requestRegenerate = useMemo(() => (regenerate ? () => setConfirmRegenerate(true) : undefined), [regenerate]);
 
 	const count = rows.length;
-	const { list, cache, scroller, located, anchorGroup, showScrollToBottom, scrollToBottom, onScroll, events, follow } =
-		useReading(rows, sessionId, compact, !!sendingItem);
+	const { virtualizer, scroller, located, anchorGroup, showScrollToBottom, scrollToBottom, events } = useReading(
+		rows,
+		sessionId,
+		compact,
+		!!sendingItem,
+		reveal,
+	);
 	const lastFooterKey = rows.findLast((row) => row.kind === "footer")?.key;
 	const renderRow = (row: Row, fresh: boolean) => {
 		switch (row.kind) {
@@ -387,18 +403,12 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				className="argon-chat min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable]"
 			>
 				<TranscriptSessionContext.Provider value={sessionId}>
-					<Virtualizer
-						cache={cache}
-						data={{ length: count }}
-						ref={list}
-						bufferSize={1000}
-						onResize={follow}
-						onScroll={onScroll}
-					>
+					<Virtualizer {...virtualizer} data={{ length: count }} bufferSize={1000}>
 						{(_: unknown, index: number) => {
 							const row = rows[index];
 							if (!row) return <div key={`missing-${index}`} />;
-							const gap = rowGap(row, rows[index - 1]);
+							// A page boundary is an ordinary user gap even before its predecessor mounts.
+							const gap = rowGap(row, index === 0 && start ? row : rows[index - 1]);
 							return (
 								<TranscriptRow
 									key={row.key}

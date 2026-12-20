@@ -1,8 +1,9 @@
 import { createEmptySessionState, type GlobalEvent, type SessionEventEnvelope } from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { watchWorkspaces } from "@/gui/adapters/workspaces";
-import { useApp } from "./app";
+import { reserveVoiceSession, returnToVoiceSession, useApp } from "./app";
 import { useSidePanel } from "./side-panel";
+import { useUsers } from "./users";
 
 const sessions = Array.from({ length: 13 }, (_, i) => ({
 	sessionId: String(i),
@@ -15,7 +16,7 @@ const sessions = Array.from({ length: 13 }, (_, i) => ({
 	messageCount: 1,
 	firstMessage: "hello",
 }));
-const connection = { status: "connected", capabilities: [] as string[], environment: { id: "test" } };
+const connection = { status: "connected", capabilities: ["audio.live"], environment: { id: "test" } };
 const connect = new Set<(state: typeof connection) => void>();
 const globalEvents = new Set<(event: GlobalEvent) => void>();
 const events = new Set<(event: SessionEventEnvelope) => void>();
@@ -70,6 +71,81 @@ function setup() {
 	for (const listener of connect) listener(connection);
 	return app;
 }
+it("keeps one voice origin through navigation, welcome and trim, returning without a new attach", async () => {
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	const call = new AbortController();
+	expect(reserveVoiceSession("0", call)).toBe(true);
+	for (const summary of sessions.slice(1)) await app().openSession(summary);
+	expect(reserveVoiceSession("12", new AbortController())).toBe(false);
+	app().clearActiveSession();
+	await vi.advanceTimersByTimeAsync(100);
+	expect(app().activeSessionId).toBeUndefined();
+	expect(app().voiceSessionId).toBe("0");
+	expect(app().sessionStates["0"]).toBeDefined();
+	expect(app().sessionStates["1"]).toBeUndefined();
+	calls.mockClear();
+	returnToVoiceSession();
+	expect(app().activeSessionId).toBe("0");
+	expect(calls).not.toHaveBeenCalled();
+	expect(call.signal.aborted).toBe(false);
+	for (const summary of sessions.slice(1)) await app().openSession(summary);
+	call.abort();
+	expect(app().voiceSessionId).toBeUndefined();
+	await vi.advanceTimersByTimeAsync(100);
+	expect(app().sessionStates["0"]).toBeUndefined();
+	expect(app().activeSessionId).toBe("12");
+});
+
+it("only treats a missing voice origin as remote deletion after it has appeared as saved", async () => {
+	const app = setup();
+	const blank = { ...sessions[0]!, sessionId: "blank", sessionPath: "blank", messageCount: 0, firstMessage: "" };
+	await app().openSession(blank);
+	const call = new AbortController();
+	expect(reserveVoiceSession(blank.sessionId, call)).toBe(true);
+	await app().openSession(sessions[1]!);
+	await app().refreshSessions();
+	calls.mockResolvedValueOnce({ sessions: [...sessions, blank] });
+	await app().refreshSessions();
+	await app().refreshSessions();
+	expect(call.signal.aborted).toBe(false);
+
+	calls.mockResolvedValueOnce({ sessions: [...sessions, { ...blank, messageCount: 1 }] });
+	await app().refreshSessions();
+	expect(call.signal.aborted).toBe(false);
+	for (const listener of globalEvents) listener({ type: "sessions_changed" });
+	await vi.advanceTimersByTimeAsync(110);
+	expect(call.signal.aborted).toBe(true);
+	expect(app().voiceSessionId).toBeUndefined();
+	expect(app().activeSessionId).toBe("1");
+});
+
+it.each(["disconnect", "delete", "readOnly", "identity", "unload"])(
+	"ends a background voice reservation on %s",
+	async (reason) => {
+		const app = setup();
+		await app().openSession(sessions[0]!);
+		const call = new AbortController();
+		expect(reserveVoiceSession("0", call)).toBe(true);
+		await app().openSession(sessions[1]!);
+		if (reason === "disconnect") app().disconnect();
+		else if (reason === "delete") await app().deleteSession(sessions[0]!);
+		else if (reason === "identity")
+			useUsers.setState({
+				loaded: true,
+				users: [{ id: "other", current: true, admin: true, name: "Other", createdAt: 0, deviceCount: 1, projects: [] }],
+			});
+		else if (reason === "unload") {
+			for (const listener of globalEvents) listener({ type: "session_unloaded", sessionId: "0" });
+		} else
+			useApp.setState(({ sessionStates }) => ({
+				sessionStates: { ...sessionStates, "0": { ...sessionStates["0"]!, readOnly: true } },
+			}));
+		expect(call.signal.aborted).toBe(true);
+		expect(app().voiceSessionId).toBeUndefined();
+	},
+);
+
 it("loads the model catalog once across session changes, without probing settings tools", async () => {
 	calls.mockClear();
 	const app = setup();

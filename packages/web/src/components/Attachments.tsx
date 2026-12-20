@@ -1,4 +1,3 @@
-import type { ImageData } from "@argonium/shared";
 import { Folder, Loader2, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,6 +9,14 @@ import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { type FileAttachment, hydrateFileAttachment, type PersistedFileAttachment } from "@/lib/file-attachments";
 import { type DraggedPath, isAttachableImage } from "@/lib/file-drag";
 import { formatBytes } from "@/lib/format";
+import {
+	beginImageSend,
+	IMAGE_BUDGET_MB,
+	type ImageAttachment,
+	readDraftImage,
+	removeImage,
+	useImageDrafts,
+} from "@/lib/image-drafts";
 import { uploadFile } from "@/lib/upload";
 import { cn } from "@/lib/utils";
 import { getClient } from "@/stores/app";
@@ -19,12 +26,10 @@ export { fileReference } from "@/lib/file-attachments";
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
-export interface ImageAttachment extends ImageData {
-	id: string;
-	name: string;
-}
+export type { ImageAttachment } from "@/lib/image-drafts";
 
 export interface UseAttachmentsOptions {
+	sessionId: string;
 	initialFiles?: readonly PersistedFileAttachment[];
 	/**
 	 * Optional seam for an inline editor: if it returns `true`, the file is handled by the caller
@@ -38,27 +43,39 @@ export interface UseAttachmentsOptions {
  * model); other files are uploaded to the backend machine (or keep their workspace path) and shown
  * as attachment chips until sent.
  */
-export function useAttachments(options?: UseAttachmentsOptions) {
+export function useAttachments(options: UseAttachmentsOptions) {
 	const { t } = useTranslation();
-	const [images, setImages] = useState<ImageAttachment[]>([]);
-	const [files, setFiles] = useState<FileAttachment[]>(() => options?.initialFiles?.map(hydrateFileAttachment) ?? []);
+	const { sessionId } = options;
+	const draft = useImageDrafts((drafts) => drafts.get(sessionId));
+	const images = draft?.slots.flatMap((slot) => slot.image ?? []) ?? [];
+	const reading = draft?.slots.filter((slot) => !slot.image) ?? [];
+	const onFull = useCallback(() => {
+		toast.error(t("attachments.imageDraftFull", { limit: IMAGE_BUDGET_MB }), { id: "image-budget" });
+	}, [t]);
+	const [files, setFiles] = useState<FileAttachment[]>(() => options.initialFiles?.map(hydrateFileAttachment) ?? []);
 	const removedIdsRef = useRef(new Set<string>());
-	const onFileReadyRef = useRef(options?.onFileReady);
-	onFileReadyRef.current = options?.onFileReady;
+	const onFileReadyRef = useRef(options.onFileReady);
+	onFileReadyRef.current = options.onFileReady;
 
 	const addFiles = useCallback(
 		async (picked: File[]) => {
+			// Claim every image before awaiting any uploads, including mixed file/image drops.
 			for (const file of picked) {
-				if (IMAGE_TYPES.has(file.type)) {
-					try {
-						if (file.size > MAX_IMAGE_BYTES) throw new Error(t("attachments.tooLarge", { file: file.name, limit: 20 }));
-						const data = await readFileAsBase64(file);
-						setImages((list) => [...list, { id: crypto.randomUUID(), name: file.name, mimeType: file.type, data }]);
-					} catch (error) {
-						toast.error(error instanceof Error ? error.message : String(error));
-					}
+				if (!IMAGE_TYPES.has(file.type)) continue;
+				if (file.size > MAX_IMAGE_BYTES) {
+					toast.error(t("attachments.tooLarge", { file: file.name, limit: 20 }));
 					continue;
 				}
+				void readDraftImage(
+					sessionId,
+					file.name,
+					file.size,
+					async () => ({ mimeType: file.type, data: await readFileAsBase64(file) }),
+					onFull,
+				).catch((error) => toast.error(error instanceof Error ? error.message : String(error)));
+			}
+			for (const file of picked) {
+				if (IMAGE_TYPES.has(file.type)) continue;
 
 				if (file.size > MAX_FILE_BYTES) {
 					toast.error(t("attachments.tooLarge", { file: file.name, limit: 25 }));
@@ -103,7 +120,7 @@ export function useAttachments(options?: UseAttachmentsOptions) {
 				}
 			}
 		},
-		[t],
+		[t, sessionId, onFull],
 	);
 
 	/** A file or directory dragged from the side panel's file tree: already on the backend machine. */
@@ -127,14 +144,22 @@ export function useAttachments(options?: UseAttachmentsOptions) {
 				);
 				return;
 			}
+			// The route must be live at dispatch. Once reserved, the read belongs to that session.
+			if (signal?.aborted) return;
 			try {
-				const content = await getClient().request("fs.readFile", { target: item.path, literal: true });
-				if (signal?.aborted) return;
-				if ("unchanged" in content || content.kind !== "image" || !content.image) {
-					throw new Error(t("attachments.tooLarge", { file: item.name, limit: 10 }));
-				}
-				const image = content.image;
-				setImages((list) => [...list, { id: crypto.randomUUID(), name: item.name, ...image }]);
+				await readDraftImage(
+					sessionId,
+					item.name,
+					10 * 1024 * 1024,
+					async () => {
+						const content = await getClient().request("fs.readFile", { target: item.path, literal: true });
+						if ("unchanged" in content || content.kind !== "image" || !content.image) {
+							throw new Error(t("attachments.tooLarge", { file: item.name, limit: 10 }));
+						}
+						return content.image;
+					},
+					onFull,
+				);
 			} catch (error) {
 				if (signal?.aborted) return;
 				toast.error(
@@ -142,37 +167,34 @@ export function useAttachments(options?: UseAttachmentsOptions) {
 				);
 			}
 		},
-		[t],
+		[t, sessionId, onFull],
 	);
 
 	const readyFiles = useMemo(() => files.filter((file) => file.status === "ready"), [files]);
 	const uploading = useMemo(() => files.some((file) => file.status === "uploading"), [files]);
-
-	const removeImage = useCallback((id: string) => {
-		setImages((list) => list.filter((image) => image.id !== id));
-	}, []);
 
 	const removeFile = useCallback((id: string) => {
 		removedIdsRef.current.add(id);
 		setFiles((list) => list.filter((file) => file.id !== id));
 	}, []);
 
-	const clear = useCallback(() => {
+	const clearFiles = useCallback(() => {
 		removedIdsRef.current.clear();
-		setImages([]);
 		setFiles([]);
 	}, []);
 
 	return {
 		images,
+		reading,
 		files,
 		readyFiles,
-		uploading,
+		uploading: uploading || reading.length > 0 || !!draft?.sending,
 		addFiles,
 		addBackendPath,
-		removeImage,
+		removeImage: (id: string) => removeImage(sessionId, id),
 		removeFile,
-		clear,
+		clearFiles,
+		beginImageSend: () => beginImageSend(sessionId, draft),
 	};
 }
 
@@ -225,20 +247,34 @@ export function FileTag({
 
 export function AttachmentStrip({
 	images,
+	reading,
 	files,
 	onRemoveImage,
 	onRemoveFile,
 }: {
 	images: ImageAttachment[];
+	reading: { id: string; name: string }[];
 	files: FileAttachment[];
 	onRemoveImage: (id: string) => void;
 	onRemoveFile: (id: string) => void;
 }) {
 	const { t } = useTranslation();
 	const navigation = useFileNavigation();
-	if (images.length === 0 && files.length === 0) return null;
+	if (images.length === 0 && !reading.length && files.length === 0) return null;
 	return (
 		<div className="flex flex-wrap items-center gap-2 px-3 pt-3">
+			{reading.map((slot) => (
+				<Button
+					key={slot.id}
+					variant="secondary"
+					className="size-16"
+					title={t("attachments.remove", { file: slot.name })}
+					onClick={() => onRemoveImage(slot.id)}
+				>
+					<Loader2 className="animate-spin" />
+					<X />
+				</Button>
+			))}
 			{images.map((image) => (
 				<div key={image.id} className="group relative">
 					<Thumbnail src={toDataUrl(image)} filename={image.name || undefined} className="size-16" />

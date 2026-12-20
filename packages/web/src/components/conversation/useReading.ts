@@ -4,7 +4,8 @@ import type { VirtualizerHandle } from "virtua";
 import { useScrollAnchor } from "@/lib/scroll-anchor";
 import { reducedMotion } from "@/lib/smooth-text";
 import { readingPosition, rememberPosition, transcriptCache } from "@/lib/transcript/cache";
-import { capturePosition, resolvePosition } from "@/lib/transcript/reading-position";
+import { isPrepend } from "@/lib/transcript/page";
+import { capturePosition, type ReadingPosition, resolvePosition } from "@/lib/transcript/reading-position";
 import type { Row } from "@/lib/transcript/types";
 
 import { useTreeView } from "@/stores/tree-view";
@@ -31,8 +32,11 @@ export function useReading(
 	sessionId: string | undefined,
 	compact: boolean | undefined,
 	sending: boolean,
+	reveal: ((all: boolean) => void) | undefined,
 ) {
 	const rowsRef = useRef(rows);
+	const previous = rowsRef.current;
+	const shift = isPrepend(previous, rows);
 	useLayoutEffect(() => {
 		rowsRef.current = rows;
 	}, [rows]);
@@ -80,7 +84,8 @@ export function useReading(
 		pinned.current = false;
 		clearSmoothScroll();
 	};
-	const cache = useMemo(() => choices.heights, [choices]);
+	const firstKey = rows[0]?.key;
+	const cache = choices.firstKey === firstKey ? choices.heights : undefined;
 	useLayoutEffect(() => {
 		const handle = list.current;
 		if (!handle) return;
@@ -97,6 +102,7 @@ export function useReading(
 			// StrictMode may tear down the initial mount before the list has measured anything.
 			if (!handle.viewportSize) return;
 			choices.heights = handle.cache;
+			choices.firstKey = rowsRef.current[0]?.key;
 			if (id) {
 				const position = pinned.current ? undefined : capturePosition(rowsRef.current, handle);
 				rememberPosition(id, choices, position);
@@ -125,6 +131,28 @@ export function useReading(
 		}
 	}, [count, syncScrollToBottom, selected]);
 	useLayoutEffect(follow, [follow]);
+	const onResize = () => {
+		const handle = list.current;
+		// After a history truncation the remaining page may not even have a scrollbar.
+		if (reveal && handle?.viewportSize && handle.scrollSize <= handle.viewportSize) reveal(false);
+		follow();
+	};
+
+	const home = useRef(false);
+	const prepend = useRef<ReadingPosition | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (home.current && !reveal) {
+			home.current = false;
+			prepend.current = undefined;
+			list.current?.scrollToIndex(0, { align: "start" });
+		} else if (prepend.current && firstKey !== previous[0]?.key) {
+			// A streaming append batched with a prepend makes virtua's length-based shift inaccurate.
+			const target = !shift && resolvePosition(rows, prepend.current);
+			if (target && !pinned.current)
+				list.current?.scrollToIndex(target.index, { align: "start", offset: target.offset });
+			prepend.current = undefined;
+		}
+	}, [firstKey, previous, reveal, rows, shift]);
 
 	const scrollToBottom = useCallback(() => {
 		cancelLocate();
@@ -157,6 +185,10 @@ export function useReading(
 	useEffect(() => {
 		const handle = list.current;
 		if (!handle || !scrollChatRequest || scrollChatRequest.sessionId !== sessionId || count === 0) return;
+		if (reveal) {
+			reveal(true);
+			return;
+		}
 		const idSet = new Set(scrollChatRequest.entryIds);
 		let targetIndex = rows.findIndex((row) => rowHasEntry(row, idSet));
 		if (targetIndex < 0 && scrollChatRequest.userOrdinal !== undefined) {
@@ -179,7 +211,7 @@ export function useReading(
 		const smooth = !reducedMotion() && distance < handle.viewportSize * 1.5;
 		handle.scrollToIndex(targetIndex, { align: "start", smooth });
 		setLocated({ key: targetRow.key, smooth });
-	}, [scrollChatRequest, sessionId, count, clearSmoothScroll, rows]);
+	}, [scrollChatRequest, sessionId, count, clearSmoothScroll, rows, reveal]);
 
 	// Keep the correction and highlight alive after the one-shot store request is consumed.
 	useEffect(() => {
@@ -228,6 +260,10 @@ export function useReading(
 			if (offset < lastOffset.current && distance > 1) unpin();
 			else if (offset > lastOffset.current && distance <= 3 && !selected()) pinned.current = true;
 		}
+		if (reveal && !pinned.current && offset < lastOffset.current && offset < 1000 && !prepend.current) {
+			prepend.current = capturePosition(rows, handle);
+			reveal(false);
+		}
 		lastOffset.current = offset;
 		syncScrollToBottom(distance);
 	};
@@ -242,8 +278,13 @@ export function useReading(
 			if (event.key !== "Home" && event.key !== "End") return;
 			event.preventDefault();
 			pinned.current = event.key === "End";
+			clearSmoothScroll();
+			if (event.key === "Home" && reveal) {
+				home.current = true;
+				reveal(true);
+				return;
+			}
 			if (event.key === "End") {
-				clearSmoothScroll();
 				setShowScrollToBottom(false);
 			}
 			if (count)
@@ -267,5 +308,13 @@ export function useReading(
 			touchY.current = y;
 		},
 	};
-	return { scroller, events, list, follow, onScroll, located, cache, anchorGroup, showScrollToBottom, scrollToBottom };
+	return {
+		scroller,
+		events,
+		virtualizer: { ref: list, onResize, onScroll, cache, shift },
+		located,
+		anchorGroup,
+		showScrollToBottom,
+		scrollToBottom,
+	};
 }

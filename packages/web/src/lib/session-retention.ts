@@ -141,9 +141,13 @@ export class SessionRetention {
 		for (const state of idle) {
 			const id = state.sessionId;
 			if (keep.has(id)) continue;
-			count++;
-			if (count <= MAX_IDLE && bytes <= MAX_BYTES) bytes += estimatedBytes(state);
-			if (bytes > MAX_BYTES || count > MAX_IDLE) excess.push(id);
+			// One oversized transcript should not consume the budget after we discard it.
+			const size = count < MAX_IDLE && bytes < MAX_BYTES ? estimatedBytes(state) : Infinity;
+			if (size > MAX_BYTES - bytes) excess.push(id);
+			else {
+				count++;
+				bytes += size;
+			}
 		}
 		for (const id of excess.reverse()) {
 			// detach synchronously forgets the state and emits to the store before the RPC completes.
