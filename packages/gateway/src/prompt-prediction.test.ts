@@ -11,15 +11,18 @@ import {
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "./config.ts";
 import { context, openEngine } from "./engine.ts";
-import { predictionText } from "./prompt-prediction.ts";
+import { predictionResult } from "./prompt-prediction.ts";
 import { SessionRegistry } from "./sessions.ts";
 
 it("accepts only a finished, short user message, never commands or tool calls", () => {
-	for (const value of ["NONE", "/new", "```code```", "one\ntwo", "x".repeat(161)])
-		expect(predictionText(fauxAssistantMessage(value))).toBeUndefined();
-	expect(predictionText(fauxAssistantMessage("Go", { stopReason: "length" }))).toBeUndefined();
-	expect(predictionText(fauxAssistantMessage([fauxText("Go"), fauxToolCall("bash", {})]))).toBeUndefined();
-	expect(predictionText(fauxAssistantMessage("  那第二种方案呢？ "))).toBe("那第二种方案呢？");
+	for (const value of ["/new", "```code```", "one\ntwo", "x".repeat(161)])
+		expect(predictionResult(fauxAssistantMessage(value))).toEqual({ reason: "filtered" });
+	expect(predictionResult(fauxAssistantMessage("NONE"))).toEqual({ reason: "none" });
+	expect(predictionResult(fauxAssistantMessage("Go", { stopReason: "length" }))).toEqual({ reason: "truncated" });
+	expect(predictionResult(fauxAssistantMessage([fauxText("Go"), fauxToolCall("bash", {})]))).toEqual({
+		reason: "filtered",
+	});
+	expect(predictionResult(fauxAssistantMessage("  那第二种方案呢？ "))).toEqual({ text: "那第二种方案呢？" });
 });
 
 const scenarios = [
@@ -93,9 +96,9 @@ async function checkPrediction({ api, level, flagged, managed, expected }: (type
 			return chat.state.items.at(-1)!.id;
 		};
 		const first = await send("first request");
-		const last = await send("second request");
 		const predict = (id: string, signal = new AbortController().signal) => engine.predictions.predict(chat, id, signal);
-		expect(await predict(first)).toBeUndefined();
+		const last = await send("second request");
+		expect(await predict(first)).toEqual({ reason: "unavailable" });
 		expect(calls).toHaveLength(2);
 		const before = await chat.conversation.context(context);
 		const usage = await engine.sessionModelUsage(chat.id);
@@ -103,9 +106,9 @@ async function checkPrediction({ api, level, flagged, managed, expected }: (type
 		const one = predict(last, controller.signal);
 		const two = predict(last);
 		controller.abort();
-		expect(await one).toBeUndefined();
-		expect(await two).toBe("Show me the tests");
-		expect(await predict(last)).toBe("Show me the tests");
+		expect(await one).toEqual({ reason: "unavailable" });
+		expect(await two).toEqual({ text: "Show me the tests" });
+		expect(await predict(last)).toEqual({ text: "Show me the tests" });
 		expect(calls).toHaveLength(3);
 		const [main, options, , model] = calls[1]!;
 		const [sample, sampling, , sampledModel] = calls[2]!;
@@ -141,8 +144,8 @@ async function checkPrediction({ api, level, flagged, managed, expected }: (type
 		const stop = new AbortController();
 		const pending = predict(next, stop.signal);
 		stop.abort();
-		expect(await pending).toBeUndefined();
-		expect(await predict(next)).toBeUndefined();
+		expect(await pending).toEqual({ reason: "unavailable" });
+		expect(await predict(next)).toEqual({ reason: "unavailable" });
 		expect(calls.length).toBeLessThanOrEqual(5);
 	} finally {
 		await chat.close();

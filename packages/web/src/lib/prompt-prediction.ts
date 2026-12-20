@@ -1,4 +1,4 @@
-import { type AgentClient, predictionReply, type SessionState } from "@argonium/shared";
+import { type AgentClient, type PredictionReason, predictionReply, type SessionState } from "@argonium/shared";
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { getClient, useApp } from "@/stores/app";
@@ -70,25 +70,52 @@ export function requestPrediction(
 	sessionId: string,
 	replyId: string,
 	show: (text: string) => void,
+	report?: (reason: PredictionReason | "hidden") => void,
 ) {
 	const params = { sessionId, replyId };
 	let cancelled = false;
 	let pending = false;
 	// Give users who are already typing a chance to skip the request altogether.
-	const timer = setTimeout(async () => {
+	const deadline = Date.now() + 10_000;
+	async function start() {
+		if (Date.now() >= deadline) {
+			report?.("unavailable");
+			return;
+		}
+		if (typeof document !== "undefined" && document.hidden) {
+			document.addEventListener("visibilitychange", resume);
+			timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
+			return;
+		}
 		if (!client.hasCapability("sessions.predictPrompt")) return;
 		pending = true;
 		try {
-			const { text } = await client.request("sessions.predictPrompt", params);
+			const { text, reason } = await client.request("sessions.predictPrompt", params);
 			if (!cancelled && text) show(text);
+			else if (!cancelled && reason) report?.(reason);
 		} catch {
-			// An unavailable suggestion should never interrupt composing.
+			if (!cancelled) report?.("failed");
 		} finally {
 			pending = false;
 		}
-	}, 180);
-	return () => {
+	}
+	function stopWaiting() {
 		clearTimeout(timer);
+		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", resume);
+	}
+	function expire() {
+		stopWaiting();
+		report?.("hidden");
+	}
+	function resume() {
+		if (document.hidden) return;
+		if (Date.now() >= deadline) return expire();
+		stopWaiting();
+		if (!cancelled) void start();
+	}
+	let timer = setTimeout(start, 180);
+	return () => {
+		stopWaiting();
 		cancelled = true;
 		if (pending && client.hasCapability("sessions.predictPrompt"))
 			void client.request("sessions.cancelPrediction", params).catch(() => undefined);
@@ -108,7 +135,12 @@ export function usePromptPrediction(session: SessionState, empty: boolean) {
 	const replyKey = reply && JSON.stringify([reply.id, reply.timestamp]);
 	const owner = JSON.stringify([scope, sessionId]);
 	const running = useRef<string | undefined>(undefined);
-	const [hint, setHint] = useState<{ owner: string; replyKey: string; text: string }>();
+	const [hint, setHint] = useState<{
+		owner: string;
+		replyKey: string;
+		text?: string;
+		reason?: PredictionReason | "hidden";
+	}>();
 	useEffect(() => {
 		const finished = running.current === owner;
 		running.current = ready && status === "running" ? owner : undefined;
@@ -120,14 +152,22 @@ export function usePromptPrediction(session: SessionState, empty: boolean) {
 			return;
 		}
 		// Never predict on mount, history replay, enabling the switch, or clearing a draft.
-		if (finished && !document.hidden)
-			return requestPrediction(getClient(), sessionId, replyId, (text) => {
-				saved.write(text);
-				setHint({ owner, replyKey, text });
-			});
+		if (finished)
+			return requestPrediction(
+				getClient(),
+				sessionId,
+				replyId,
+				(text) => {
+					saved.write(text);
+					setHint({ owner, replyKey, text });
+				},
+				(reason) => setHint({ owner, replyKey, reason }),
+			);
 	}, [ready, status, owner, scope, sessionId, replyId, replyKey, empty]);
+	const current = hint?.owner === owner && hint.replyKey === replyKey ? hint : undefined;
 	return {
-		hint: empty && hint?.owner === owner && hint.replyKey === replyKey ? hint.text : undefined,
+		hint: empty ? current?.text : undefined,
+		reason: current?.reason,
 		dismissHint() {
 			if (replyKey) savedPrediction(scope, sessionId, replyKey).write();
 			setHint(undefined);

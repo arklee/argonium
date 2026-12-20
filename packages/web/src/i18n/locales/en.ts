@@ -714,6 +714,16 @@ export const en = {
 		emptyCategory: "Not loaded",
 
 		cacheHit: "Cache hit",
+		prediction: {
+			noCache: "Prediction skipped: the last request in this turn reported no cache reads or writes.",
+			unavailable: "Prediction skipped: the original request expired or cannot be safely reused.",
+			timeout: "Prediction timed out after 10 seconds.",
+			failed: "Prediction request failed.",
+			truncated: "Prediction hidden because the output was truncated.",
+			none: "The model found no clear next message.",
+			filtered: "Prediction hidden because it was not a single short message.",
+			hidden: "Prediction skipped because the window stayed hidden after the reply.",
+		},
 		compactDescription: "Summarize older messages",
 		compacting: "Compacting",
 		compactNow: "Compact now",

@@ -193,7 +193,7 @@ export function Composer({ session }: { session: SessionState }) {
 	};
 	const running = session.status === "running";
 	const awaitingPrompt = useApp((s) => s.sendingPrompt?.sessionId === session.sessionId);
-	const { hint, dismissHint } = usePromptPrediction(
+	const { hint, dismissHint, reason } = usePromptPrediction(
 		session,
 		connected &&
 			!sending &&
@@ -457,7 +457,7 @@ export function Composer({ session }: { session: SessionState }) {
 							<ModelPicker session={session} />
 							<ThinkingPicker session={session} />
 							<div className="ml-auto flex shrink-0 items-center gap-0.5">
-								<ContextMeter session={session} />
+								<ContextMeter session={session} predictionReason={reason} />
 								<PermissionPicker session={session} />
 							</div>
 						</div>

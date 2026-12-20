@@ -75,6 +75,35 @@ it("only considers the successful final reply of an idle, writable conversation"
 	expect(predictionReply({ ...state, queue: { steering: [], followUp: ["test"] } })).toBeUndefined();
 });
 
+it("waits briefly for visibility without sampling in the background or retrying", async () => {
+	vi.useFakeTimers();
+	const page = Object.assign(new EventTarget(), { hidden: true });
+	vi.stubGlobal("document", page);
+	const request = vi.fn().mockResolvedValue({ reason: "none" });
+	const client = { request, hasCapability: () => true } as unknown as AgentClient;
+	const report = vi.fn();
+	const show = vi.fn();
+	const cancel = requestPrediction(client, "s", "a", show, report);
+	await vi.advanceTimersByTimeAsync(500);
+	expect(report).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	page.hidden = false;
+	page.dispatchEvent(new Event("visibilitychange"));
+	page.dispatchEvent(new Event("visibilitychange"));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(report).toHaveBeenLastCalledWith("none");
+	expect(request).toHaveBeenCalledTimes(1);
+	expect(show).not.toHaveBeenCalled();
+	cancel();
+	page.hidden = true;
+	requestPrediction(client, "s", "b", show, report);
+	await vi.advanceTimersByTimeAsync(11_000);
+	expect(report).toHaveBeenLastCalledWith("hidden");
+	page.hidden = false;
+	page.dispatchEvent(new Event("visibilitychange"));
+	expect(request).toHaveBeenCalledTimes(1);
+});
+
 it("skips a draft started during debounce and cancels an in-flight sample without showing late results", async () => {
 	vi.useFakeTimers();
 	let finish!: (value: { text: string }) => void;

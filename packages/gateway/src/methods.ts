@@ -279,8 +279,7 @@ export function createHandler(options: {
 			predicting.set(client, { sessionId, replyId, controller });
 			try {
 				const session = await registry.get(sessionId);
-				const text = await engine.predictions.predict(session, replyId, controller.signal);
-				return text ? { text } : {};
+				return await engine.predictions.predict(session, replyId, controller.signal);
 			} finally {
 				if (predicting.get(client)?.controller === controller) predicting.delete(client);
 			}

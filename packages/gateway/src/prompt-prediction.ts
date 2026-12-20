@@ -1,4 +1,4 @@
-import { predictionReply, type SessionState } from "@argonium/shared";
+import { type PredictionReason, predictionReply, type SessionState } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Api, AssistantMessage, Model, MutableModels, ThinkingLevel } from "@earendil-works/pi-ai";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
@@ -7,16 +7,23 @@ import type { DurableView } from "./project.ts";
 const instruction = `Predict what the user is most likely to type next, in their own language and style.
 Output only one short, natural user message. Do not answer it, call tools, quote it or add a label.
 Do not invent facts, give consent, or suggest destructive or sensitive actions.
-If the task is complete or no next message is clear, output NONE.`;
+Prefer a concrete follow-up about an unresolved issue or a question just asked.
+If no next message is clear, output NONE.`;
 
-export function predictionText(reply: AssistantMessage) {
-	if (reply.stopReason !== "stop" || reply.content.some((block) => block.type === "toolCall")) return;
+type Prediction = { text: string } | { reason: PredictionReason };
+
+export function predictionResult(reply: AssistantMessage): Prediction {
+	if (reply.stopReason === "length") return { reason: "truncated" };
+	if (reply.stopReason === "error" || reply.stopReason === "aborted") return { reason: "failed" };
+	if (reply.stopReason !== "stop" || reply.content.some((block) => block.type === "toolCall"))
+		return { reason: "filtered" };
 	const text = reply.content
 		.map((block) => (block.type === "text" ? block.text : ""))
 		.join("")
 		.trim();
-	if (!text || text.length > 160 || /[\r\n\u2028\u2029]|^[/`<>{[]|^(?:none[.!]?|null)$/i.test(text)) return;
-	return text;
+	if (/^(?:none[.!]?|null)$/i.test(text)) return { reason: "none" };
+	if (!text || text.length > 160 || /[\r\n\u2028\u2029]|^[/`<>{[]/.test(text)) return { reason: "filtered" };
+	return { text };
 }
 
 // Count the sample once, separately from the transcript and the active context window.
@@ -49,8 +56,8 @@ interface Candidate {
 	controller: AbortController;
 	expiry: ReturnType<typeof setTimeout>;
 	waiters: number;
-	sample: (conversation: Conversation) => Promise<string | undefined>;
-	result?: Promise<string | undefined>;
+	sample: (conversation: Conversation) => Promise<Prediction>;
+	result?: Promise<Prediction>;
 }
 
 function predictionEffort(model: Model<Api>, reply: AssistantMessage, level: ThinkingLevel | undefined) {
@@ -117,8 +124,8 @@ export function configurePromptPredictions(models: MutableModels) {
 					controller,
 					expiry: setTimeout(() => discard(sessionId), 20_000).unref(),
 					waiters: 0,
-					async sample(conversation) {
-						if (models.getProvider(model.provider) !== provider) return;
+					async sample(conversation): Promise<Prediction> {
+						if (models.getProvider(model.provider) !== provider) return { reason: "unavailable" };
 						const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
 						const answer = await stream(
 							model,
@@ -144,9 +151,15 @@ export function configurePromptPredictions(models: MutableModels) {
 								maxRetries: 0,
 								signal,
 							},
-						).result();
+						)
+							.result()
+							.catch((error) => {
+								if (!signal.aborted) throw error;
+							});
+						if (!answer) return { reason: "timeout" };
+						const timedOut = signal.aborted;
 						await recordSample(conversation, answer);
-						return signal.aborted ? undefined : predictionText(answer);
+						return timedOut ? { reason: "timeout" } : predictionResult(answer);
 					},
 				});
 			})
@@ -159,12 +172,15 @@ export function configurePromptPredictions(models: MutableModels) {
 			session: { state: SessionState; view: DurableView; conversation: Conversation },
 			replyId: string,
 			signal: AbortSignal,
-		) {
+		): Promise<Prediction> {
 			const last = predictionReply(session.state);
 			const key = (session.view.docs["pi.provider"] as { sessionId?: string } | undefined)?.sessionId;
 			const candidate = key && recent.get(key);
-			if (!last || last.id !== replyId || !candidate || candidate.timestamp !== last.timestamp || signal.aborted)
-				return;
+			if (!last || last.id !== replyId || signal.aborted) return { reason: "unavailable" };
+			if (!candidate || candidate.timestamp !== last.timestamp) {
+				if (last.usage && !last.usage.cacheRead && !last.usage.cacheWrite) return { reason: "noCache" };
+				return { reason: "unavailable" };
+			}
 			const { conversation } = session;
 			candidate.waiters++;
 			const leave = () => {
@@ -172,15 +188,16 @@ export function configurePromptPredictions(models: MutableModels) {
 			};
 			signal.addEventListener("abort", leave, { once: true });
 			try {
-				candidate.result ??= candidate.sample(conversation).catch(() => undefined);
-				const text = await candidate.result;
+				candidate.result ??= candidate.sample(conversation).catch(() => ({ reason: "failed" as const }));
+				const result = await candidate.result;
 				if (
 					!signal.aborted &&
 					!candidate.controller.signal.aborted &&
 					session.conversation === conversation &&
 					predictionReply(session.state)?.id === replyId
 				)
-					return text;
+					return result;
+				return { reason: "unavailable" };
 			} finally {
 				signal.removeEventListener("abort", leave);
 				if (!signal.aborted) candidate.waiters--;

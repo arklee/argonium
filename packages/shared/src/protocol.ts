@@ -1371,6 +1371,8 @@ export interface SessionSnapshot {
 	notifications?: Extract<SessionEvent, { type: "notification" }>[];
 }
 
+export type PredictionReason = "noCache" | "unavailable" | "timeout" | "failed" | "truncated" | "none" | "filtered";
+
 /** Both ends check the same completed turn before spending tokens on a suggestion. */
 export function predictionReply(session: SessionState) {
 	const last = session.items.at(-1);
@@ -1918,7 +1920,7 @@ export interface Methods {
 	"sessions.detach": { params: { sessionId: string }; result: Record<string, never> };
 	"sessions.predictPrompt": {
 		params: { sessionId: string; replyId: string };
-		result: { text?: string };
+		result: { text?: string; reason?: PredictionReason };
 	};
 	"sessions.cancelPrediction": {
 		params: { sessionId: string; replyId: string };

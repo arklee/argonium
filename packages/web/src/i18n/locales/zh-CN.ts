@@ -697,6 +697,16 @@ export const zhCN = {
 		emptyCategory: "未加载",
 
 		cacheHit: "缓存命中",
+		prediction: {
+			noCache: "未预测：本轮最后一次请求没有报告缓存读写。",
+			unavailable: "未预测：原请求已过期或无法安全复用。",
+			timeout: "预测超过 10 秒，已停止。",
+			failed: "预测请求失败。",
+			truncated: "预测输出被截断，未显示。",
+			none: "模型没有找到明确的下一条消息。",
+			filtered: "预测结果不符合单条短消息要求，未显示。",
+			hidden: "未预测：回复结束后窗口持续不可见。",
+		},
 		compactDescription: "总结较早的消息",
 		compacting: "正在压缩",
 		compactNow: "立即压缩",

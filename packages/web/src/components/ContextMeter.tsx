@@ -1,4 +1,4 @@
-import type { SessionState, UsageInfo } from "@argonium/shared";
+import type { PredictionReason, SessionState, UsageInfo } from "@argonium/shared";
 import { ArrowDownLeft, ArrowUpRight, ChartPie, CircleDollarSign, Database, Layers, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -247,7 +247,13 @@ export function ContextMeterPanel({
 }
 
 /** Composer-toolbar indicator of how full the context window is, with a manual compaction action. */
-export function ContextMeter({ session }: { session: SessionState }) {
+export function ContextMeter({
+	session,
+	predictionReason,
+}: {
+	session: SessionState;
+	predictionReason?: PredictionReason | "hidden";
+}) {
 	const { t } = useTranslation();
 	const compact = useApp((s) => s.compact);
 	const items = useApp((s) => s.sessionStates[session.sessionId]?.items ?? session.items);
@@ -301,6 +307,11 @@ export function ContextMeter({ session }: { session: SessionState }) {
 					onShowDetails={() => useSidePanel.getState().show("context")}
 					onCompact={() => void compact()}
 				/>
+				{predictionReason && (
+					<div className="border-t border-border/50 px-3 py-2 text-muted-foreground">
+						{t(`context.prediction.${predictionReason}`)}
+					</div>
+				)}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
