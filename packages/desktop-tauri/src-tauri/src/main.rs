@@ -407,6 +407,13 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
             }
         })
         .on_new_window(move |url, features| {
+            if smoke {
+                eprintln!(
+                    "Smoke popup: scheme={}, overlay={}",
+                    url.scheme(),
+                    overlays::popup_id(&url).is_some()
+                );
+            }
             if let Some(id) = overlays::popup_id(&url) {
                 return overlays::open(&handle, id, features);
             }
@@ -433,6 +440,15 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         builder.on_permission_request(linux::permission)
     };
     let _window = builder.build()?;
+    // Restoring a saved desktop pet has no user gesture. Keep the native
+    // on_new_window allowlist above in charge of which popups may open.
+    #[cfg(target_os = "macos")]
+    _window.with_webview(move |webview| unsafe {
+        // Tauri supplies the live WKWebView on the main thread for this callback.
+        let view = &*webview.inner().cast::<objc2_web_kit::WKWebView>();
+        let prefs = view.configuration().preferences();
+        prefs.setJavaScriptCanOpenWindowsAutomatically(true);
+    })?;
     #[cfg(any(windows, target_os = "linux"))]
     _window.hide_menu()?;
     #[cfg(target_os = "linux")]

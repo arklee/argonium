@@ -66,6 +66,7 @@ test("Claude reads the structured final result and reports failed turns", async 
 	const agent = fixture(
 		"claude",
 		`
+	require("fs").readFileSync(0, "utf8");
 	console.log("diagnostic");
 	console.log(JSON.stringify({type:"turn.failed"}));
 	console.log(JSON.stringify({type:"assistant",message:{content:[{type:"tool_use",name:"Read"}]}}));
@@ -79,7 +80,13 @@ test("Claude reads the structured final result and reports failed turns", async 
 	});
 	await expect(
 		runExternal(
-			fixture("claude", 'console.log(JSON.stringify({type:"result",is_error:true,result:"denied"}))'),
+			fixture(
+				"claude",
+				`
+	require("fs").readFileSync(0, "utf8");
+	console.log(JSON.stringify({type:"result",is_error:true,result:"denied"}));
+	`,
+			),
 			round(),
 		),
 	).rejects.toThrow("denied");
