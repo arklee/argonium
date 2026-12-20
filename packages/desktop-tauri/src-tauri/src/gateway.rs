@@ -8,13 +8,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Default, Serialize, Deserialize, Clone, Copy)]
+#[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct Settings {
     #[cfg(target_os = "linux")]
     pub system_title_bar: bool,
     pub keep_running: bool,
     pub share: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            system_title_bar: false,
+            keep_running: true,
+            share: false,
+        }
+    }
+}
+
+#[test]
+fn residence_defaults_on_but_respects_saved_preferences() {
+    assert!(Settings::default().keep_running);
+    let old: Settings = serde_json::from_str(r#"{"share":false}"#).unwrap();
+    assert!(old.keep_running);
+    let saved: Settings = serde_json::from_str(r#"{"keep_running":false}"#).unwrap();
+    assert!(!saved.keep_running);
 }
 
 pub struct Gateway {

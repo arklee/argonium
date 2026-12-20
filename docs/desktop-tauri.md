@@ -45,6 +45,14 @@ tar -xzf argonium-gateway-0.1.1-offline-linux-x64.tar.gz
 
 用 `bun --no-env-file packages/gateway/scripts/verify-package.ts <解压目录> --offline` 验证离线包。轻量版去掉 `--offline`，原生版将其换为 `--aot`。测试从独立临时配置启动，检查 Web 入口的 Brotli、gzip 和原始响应、终端能力、内置工具路径、全文搜索和文件补全。
 
+## 关窗与托盘
+
+Desktop 启动自己的网关后，系统托盘（macOS 菜单栏）会显示 Argonium 图标。关窗默认只隐藏窗口，手机等设备仍可连接。升级时保留已保存的 `keep_running` 值，包括 `false`。在托盘或 Gateway 菜单中勾选 **Keep Gateway Running After Closing the Window** 即可开启。
+
+- **Open Argonium** 唤回窗口，Windows 也可左键点图标。桌面环境不显示托盘时，重新启动应用可唤回。
+- **Quit Argonium and Stop Local Gateway** 完整退出并停止本应用启动的网关，其他设备会断开。关闭常驻选项后，下次关窗也会退出。
+- 托盘跟随本机网关的托管状态，不跟随当前页面。切到远程网关不会停止正在托管的网关。没有托管网关时（例如直接连接远程、复用独立网关或使用 Client），不显示托盘，关窗退出，不影响独立网关。
+
 ## 宿主边界
 
 新增功能时先区分**用户所在的桌面**与**提供项目和账户的网关**，不要把连接地址、客户端名称或操作系统当成授权。Web 通过 [hostFeatures](../packages/web/src/lib/host-features.ts) 读取当前能力；权限敏感的操作在调用时重新检查，并由原生层或网关独立判定。
@@ -69,6 +77,12 @@ tar -xzf argonium-gateway-0.1.1-offline-linux-x64.tar.gz
 - [gateway.rs](../packages/desktop-tauri/src-tauri/src/gateway.rs) 管理本机网关。默认探测 `127.0.0.1:7979`，端口可由 `ARGONIUM_PORT` 指定。只停止自己的子进程。Gateway 菜单可切换连接、开启局域网共享或关窗常驻。共享切换会重启本应用管理的网关，可能打断工作。关窗常驻会先静音，隐藏窗口后结束听写、试录和语音通话。若隐藏失败则恢复原来的麦克风状态，最小化不触发。再次启动可唤回，退出应用会停止其子进程。Linux 菜单中的 Gateway → Quit Argonium 可完整退出。独立常驻请运行 Gateway。
 - 网关仍需验证令牌。连接旧网关时需更新网关或在 `ARGONIUM_ALLOWED_ORIGINS` 现有列表中补入 `tauri://localhost`（macOS/Linux）及 `http://tauri.localhost`（Windows）。不要放行任意来源。
 - 更换壳时保持 Web 桥的调用语义、网关命令和产物目录约定，替换宿主、原生 IPC 和安装包构建，再登记新来源。用相同的启动、配对、权限与退出用例验收。
+
+### 跨设备能力约定
+
+新增功能先问两个问题：**在哪台设备上执行，谁可以发起？** 文件另存为由当前客户端执行；项目任务由所连网关执行；Skydive 由被操作的桌面执行，目前只能在该桌面连接自管网关时从本机发起。Desktop 可以一边托管网关供手机连接，一边作为客户端连接别处，不需要把整个应用切成互斥的角色。
+
+远程协助是后续设计，尚未开放。手机配对不等于获准查看或控制电脑。建议手机只能向明确标识的目标桌面请求协助，由目标桌面逐次同意，分开授权查看与操作，持续显示共享状态并提供本机随时停止入口。断线或授权到期即结束。不能直接向普通网关连接开放现有 Skydive 或原生命令。
 
 ## macOS 本地验收
 

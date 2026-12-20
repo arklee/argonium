@@ -7,6 +7,8 @@ mod linux;
 mod overlays;
 #[cfg(target_os = "macos")]
 mod pointer;
+#[cfg(feature = "bundled-gateway")]
+mod tray;
 
 use gateway::{err, Gateway};
 use serde_json::{json, Value};
@@ -33,6 +35,20 @@ struct Host {
     keep_during_transition: AtomicBool,
     settings: PathBuf,
     smoke: bool,
+}
+
+// The foreground connection may be remote while other devices still use our child.
+fn sync_residence(app: &AppHandle, host: &Host, gateway: &mut Gateway) {
+    let owned = gateway.owns_running();
+    let keep = gateway.settings.keep_running;
+    host.keep_during_transition
+        .store(keep && owned, Ordering::Release);
+    #[cfg(feature = "bundled-gateway")]
+    if !host.smoke {
+        tray::sync(app, owned, keep);
+    }
+    #[cfg(not(feature = "bundled-gateway"))]
+    let _ = app;
 }
 
 #[tauri::command]
@@ -75,10 +91,7 @@ async fn bootstrap(
                 }
             }
         }
-        host.keep_during_transition.store(
-            gateway.settings.keep_running && gateway.owns_running(),
-            Ordering::Release,
-        );
+        sync_residence(&app, &host, &mut gateway);
         result
     })
     .await
@@ -305,8 +318,7 @@ fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
         return result;
     }
     let settings = g.settings;
-    host.keep_during_transition
-        .store(settings.keep_running && g.owns_running(), Ordering::Release);
+    sync_residence(app, &host, &mut g);
     let saved = gateway::save_settings(&host.settings, settings).map_err(err);
     drop(g);
     app.set_menu(menu(app, settings).map_err(err)?)
@@ -446,8 +458,8 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
 fn on_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let action = event.id().as_ref().to_owned();
     match action.as_str() {
-        #[cfg(target_os = "linux")]
         "quit" => app.exit(0),
+        "tray-open" => focus(app),
         "local" | "remote" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval(format!(

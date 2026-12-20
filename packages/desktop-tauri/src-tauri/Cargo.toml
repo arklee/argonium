@@ -28,7 +28,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebV
 
 [features]
 default = ["custom-protocol"]
-bundled-gateway = []
+bundled-gateway = ["tauri/tray-icon"]
 aot-gateway = ["bundled-gateway"]
 custom-protocol = ["tauri/custom-protocol"]
 
