@@ -311,7 +311,7 @@ body {
 	animation: argon-breathe 2s ease-in-out infinite;
 }
 
-/* Slide a transparent gap over stationary text. Animating mask/background position
+/* Slide a gradient over stationary text. Animating mask/background position
  * repaints the row, and counter-translating a text copy can leave a ghost. */
 @keyframes argon-shimmer {
 	from {
@@ -329,14 +329,28 @@ body {
 	.argon-shimmer {
 		position: relative;
 		overflow: clip;
-		color: color-mix(in oklab, var(--primary) 40%, var(--foreground));
+		/* Light surfaces: brighten the ink without washing it out completely. */
+		color: color-mix(in oklab, var(--foreground) 60%, var(--muted-foreground));
+		--shimmer-edge: transparent;
+		--shimmer-center: var(--background);
+	}
+	.dark .argon-shimmer {
+		/* Dark surfaces: reveal white ink, rather than painting a light bar over the gaps. */
+		color: white;
+		--shimmer-edge: var(--background);
+		--shimmer-center: transparent;
 	}
 	.argon-shimmer::after {
 		content: "";
 		position: absolute;
 		inset: 0 -100%;
 		pointer-events: none;
-		background: linear-gradient(105deg, var(--background) 39%, transparent 49% 51%, var(--background) 61%);
+		background: linear-gradient(
+			105deg,
+			var(--shimmer-edge) 39%,
+			var(--shimmer-center) 49% 51%,
+			var(--shimmer-edge) 61%
+		);
 		opacity: 0.33;
 		animation: argon-shimmer 2s linear infinite;
 		animation-play-state: inherit;
