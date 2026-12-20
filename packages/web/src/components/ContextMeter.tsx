@@ -264,7 +264,7 @@ export function ContextMeter({ session }: { session: SessionState }) {
 	const sessionTotal = snapshot?.sessionUsage ?? sessionUsage(items);
 
 	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
+		<DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
 			<DropdownMenuTrigger asChild>
 				<Button
 					variant="ghost"

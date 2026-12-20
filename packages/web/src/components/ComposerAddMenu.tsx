@@ -119,6 +119,7 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 
 	return (
 		<DropdownMenu
+			modal={false}
 			onOpenChange={(open) => {
 				if (open) void refreshBrowserStatus();
 			}}
@@ -138,10 +139,10 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 				align="start"
 				side="top"
 				className="w-auto min-w-60 max-w-96"
-				// Every row acts on the draft, so typing should continue there rather than on the "+" button.
+				// Resume typing after a draft action, but don't steal focus from an outside click.
 				onCloseAutoFocus={(e) => {
 					e.preventDefault();
-					onFocusEditor();
+					if (document.activeElement === document.body) onFocusEditor();
 				}}
 			>
 				<ComposerMenuContext.Provider value={host}>

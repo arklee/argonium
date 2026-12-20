@@ -1,5 +1,5 @@
 import type { PermissionMode, SessionState } from "@argonium/shared";
-import { Settings2, Shield, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ChevronDown, Settings2, Shield, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ModelCombobox } from "@/components/ModelCombobox";
@@ -15,15 +15,6 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-	Select,
-	SelectContent,
-	SelectGroup,
-	SelectItem,
-	SelectLabel,
-	SelectTrigger,
-	SelectValue,
-} from "@/components/ui/select";
 import { thinkingPreferenceLabel } from "@/lib/format";
 import { canSaveMax, selectableLevels } from "@/lib/thinking-options";
 import { cn } from "@/lib/utils";
@@ -58,28 +49,30 @@ export function ThinkingPicker({ session }: { session: SessionState }) {
 	// A restored max session on a legacy backend can still switch to its only other level.
 	if (!levels.length || (levels.length === 1 && levels[0] === session.thinkingLevel)) return null;
 	return (
-		<Select value={session.thinkingLevel} onValueChange={(v) => void setThinkingLevel(v)}>
-			<SelectTrigger
-				size="sm"
-				title={t("chat.thinking")}
-				className={`${toolbarButton} gap-1 border-none bg-transparent shadow-none hover:bg-muted dark:bg-transparent dark:hover:bg-muted/50 [&_svg]:size-3.5`}
-			>
-				{/* Explicit label: Radix fills an empty SelectValue a frame late, which jolts the toolbar on remount. */}
-				<SelectValue>
-					{session.thinkingLevel ? thinkingPreferenceLabel(session.thinkingLevel, t, supportsMax) : null}
-				</SelectValue>
-			</SelectTrigger>
-			<SelectContent position="popper" align="end">
-				<SelectGroup>
-					<SelectLabel>{t("chat.thinking")}</SelectLabel>
+		// Radix Select is always modal: it swallows the first click back into the editor.
+		<DropdownMenu modal={false}>
+			<DropdownMenuTrigger asChild>
+				<Button variant="ghost" size="sm" title={t("chat.thinking")} className={`${toolbarButton} gap-1`}>
+					{session.thinkingLevel && thinkingPreferenceLabel(session.thinkingLevel, t, supportsMax)}
+					<ChevronDown className="size-3.5" />
+				</Button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end" className="min-w-36">
+				<DropdownMenuLabel>{t("chat.thinking")}</DropdownMenuLabel>
+				<DropdownMenuRadioGroup
+					value={session.thinkingLevel}
+					onValueChange={(level) => {
+						if (level !== session.thinkingLevel) void setThinkingLevel(level);
+					}}
+				>
 					{levels.map((level) => (
-						<SelectItem key={level} value={level}>
+						<DropdownMenuRadioItem key={level} value={level}>
 							{thinkingPreferenceLabel(level, t, supportsMax)}
-						</SelectItem>
+						</DropdownMenuRadioItem>
 					))}
-				</SelectGroup>
-			</SelectContent>
-		</Select>
+				</DropdownMenuRadioGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 
@@ -93,7 +86,7 @@ export function PermissionPicker({ session }: { session: SessionState }) {
 	const modeLabel = modes[mode].label;
 	return (
 		<>
-			<DropdownMenu>
+			<DropdownMenu modal={false}>
 				<DropdownMenuTrigger asChild>
 					<Button
 						variant="ghost"
