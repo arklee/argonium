@@ -69,6 +69,8 @@ description: Review the current git diff for missing tests and risky behavior.
 
 系统提示词只列名称、描述、路径；匹配时模型用 `read` 读取正文。`disable-model-invocation: true` 仅保留手动入口。输入 `/skill:review-diff 检查本次修改` 可显式展开；聊天记录显示原命令。会话顶部可开关技能和重新扫描。关闭命令补全不影响手动输入。技能不会增加命令权限，关闭技能也不等于限制对普通项目文件的读取。
 
+**制作桌宠形象**　输入 `/skill:hatch-pet 一只戴围巾的白色小狐狸，等待审批时举起小旗`，让代理在工作目录制作并检查 `.argonpet` 皮肤包。把文件带到使用桌宠的设备，在「设置 → 桌宠 → 形象」导入即可切换。这个[内置技能](../packages/gateway/src/hatch-pet.ts)只在手动调用时展开，不自动安装皮肤；同名的项目或全局技能优先。
+
 **MCP**　在设置的 MCP 页编辑或导入，也可以修改 `$ARGONIUM_HOME/mcp.json` 或 `<cwd>/.argonium/mcp.json`。支持 stdio 和 Streamable HTTP；当前读取文本和结构化结果，不包含 OAuth 登录、MCP Apps、图片返回或服务端提示词。`env` 和 `headers` 是字面值，不做 shell 插值，勿将凭据提交到项目仓库。
 
 ```json
@@ -120,11 +122,11 @@ description: Review the current git diff for missing tests and risky behavior.
 
 ## 目标与任务清单
 
-**Todo** 是共享的执行进度，不是待批准的计划。主会话用 [`update_plan`](../packages/gateway/src/todo.ts) 建立清单，`edit_tasks({})` 读取最新版本，带 `expectedRevision` 和 `changes` 按任务 ID 批量更新。未完成的清单换成另一份或覆盖用户编辑时必须核对版本。最多 50 步，状态为 `pending`、`in_progress` 或 `completed`，最多只有一步进行中。提示词按可独立验证的成果拆分，不要求固定条数。
+**Todo** 是共享的执行进度，不是待批准的计划。主会话用 [`update_plan`](../packages/gateway/src/todo.ts) 建立清单，`edit_tasks({})` 只读最新版本，`edit_tasks({resume:true})` 读取并关联尚未完成的清单，带 `expectedRevision` 和 `changes` 按任务 ID 批量更新。未完成的清单换成另一份或覆盖用户编辑时必须核对版本。最多 50 步，状态为 `pending`、`in_progress`、`completed`、`skipped` 或 `failed`，最多只有一步进行中。跳过不算成功，失败仍需处理。提示词按可独立验证的成果拆分，不要求固定条数。
 
-界面通过 `builtin:todo` 的 `edit` 使用同一套版本和校验规则。编辑不会启动或中断模型、授予权限或代替审批。每轮最后一次任务变更保留在对话中；清除已完成的活动清单不会删除历史记录。
+界面通过 `builtin:todo` 的 `edit` 使用同一套版本和校验规则。编辑不会启动或中断模型、授予权限或代替审批。插话与停止后继续的区别见[清单如何跨回答](task-progress.md#清单如何跨回答)；清除已完成的活动清单不会删除历史记录。
 
-**Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。模型可以 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这些工作流工具。
+**Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。仅在目标执行中，主助手可用 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。收尾报告不提供工具；回到普通对话后恢复常规工具，不再提供目标工具或 `goal_wait` 参数。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这些工作流工具。
 
 - [执行边界](../packages/gateway/src/goal.ts)：在同一次 Durable 运行内，用 `onYield` 判断是否继续，`afterTools` 检查工具轮次。自动继续不作为用户消息展示。排队的用户输入优先。每次启动或恢复最多 20 轮目标推进、100 轮模型回答（含工具轮）；连续三轮未获得新的有效工具结果时停下。模型仍需自行核验结果，不能把清单打勾当作证明。
 - [等待后台结果](../packages/gateway/src/goal-wait.test.ts)：本次目标派出或续派的后台子代理按 ID 和轮次匹配。需要命令退出结果时，主助手同时传 `run_in_background: true` 和 `goal_wait: true`；普通通知、PTY、前台等待到期或用户转后台的命令不自动等。等待期间不请求主模型、不增加轮次或停滞次数。匹配结果写入后按原预算继续，用户插话优先；10 分钟未收到结果则暂停，不终止后台工作。已暂停目标的迟到结果只记入历史，不另起回复。
@@ -144,12 +146,12 @@ description: Review the current git diff for missing tests and risky behavior.
 
 **等待和唤醒。** 进程是否继续运行（`background`）与是否需要模型再回答（`completion`）分开。`bash` 和 Code Mode 的 `tools.bash` 共用这套行为，不猜测命令是检查还是服务。
 
-| 调用结束时                                                            | 返回                                      | 进程退出时                                                                         |
-| --------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| 已拿到结果                                                            | `background: false`                       | 本次调用直接返回，不再通知。                                                       |
-| 前台等待到期（默认 120 秒，最多 600 秒）                              | `background: true, completion: "collect"` | 更新原命令和任务面板。即使失败，也不投递消息、不唤醒模型；用 `job_output` 取结果。 |
-| 主对话 `run_in_background: true`（先观察约 1 秒）或用户手动转后台     | `background: true, completion: "steer"`   | 原回复还在执行工具时可供下一步读取；否则只留记录，输出仍可领取。不会启动新回复。 |
-| 用户要求稍后汇报，主对话同时传 `run_in_background: true` 和 `wake_on_completion: true` | `background: true, completion: "notify"` | 未被领取的结果可以唤醒原分支。 |
+| 调用结束时                                                                             | 返回                                      | 进程退出时                                                                         |
+| -------------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| 已拿到结果                                                                             | `background: false`                       | 本次调用直接返回，不再通知。                                                       |
+| 前台等待到期（默认 120 秒，最多 600 秒）                                               | `background: true, completion: "collect"` | 更新原命令和任务面板。即使失败，也不投递消息、不唤醒模型；用 `job_output` 取结果。 |
+| 主对话 `run_in_background: true`（先观察约 1 秒）或用户手动转后台                      | `background: true, completion: "steer"`   | 原回复还在执行工具时可供下一步读取；否则只留记录，输出仍可领取。不会启动新回复。   |
+| 用户要求稍后汇报，主对话同时传 `run_in_background: true` 和 `wake_on_completion: true` | `background: true, completion: "notify"`  | 未被领取的结果可以唤醒原分支。                                                     |
 
 **结果归谁。** 正在用 `job_output` 等待的调用优先。[投递逻辑](../packages/gateway/src/job-delivery.ts)用本轮第一条输入标识原回复。`steer` 在工具执行期间走 Durable 的 `write`，避免最终答复边界把排队输入变成新请求。`notify` 才使用可唤醒的输入。不同策略不混批，不合并用户消息。主动领取时，按任务 ID 在同一事务里撤回排队片段，保留其他任务。已进入历史的通知不撤回。最多内联 2 KiB 未读输出；更长的只报状态和读取方式，不移动输出游标。
 

@@ -1,8 +1,10 @@
 import { createEmptySessionState, type EnvironmentInfo } from "@argonium/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { composerDraftKey, loadDraft, saveDraft } from "@/lib/drafts";
 import { useApp } from "@/stores/app";
 import {
 	captureComposer,
+	deliverDictation,
 	getComposerTarget,
 	onComposerReady,
 	registerComposer,
@@ -29,7 +31,28 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 	useApp.setState(useApp.getInitialState(), true);
+});
+
+it("keeps text, folded pastes and attachments separate when dictation and another blank share a folder", () => {
+	const storage = new Map<string, string>();
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => storage.get(key),
+		setItem: (key: string, value: string) => storage.set(key, value),
+	});
+	const sessions = { a, b };
+	const first = composerDraftKey(a, sessions);
+	const second = composerDraftKey(b, sessions);
+	const files = [
+		{ id: "1", name: "a.txt", ref: "a.txt", openPath: "a.txt", isDir: false, source: "workspace" as const },
+	];
+	const pastes = [{ id: 1, marker: "[paste]", text: "folded" }];
+	saveDraft(environment.id, first, "written [paste]", pastes, files);
+	saveDraft(environment.id, second, "other");
+	expect(loadDraft(environment.id, first)).toEqual({ text: "written [paste]", pastes, files });
+	saveDraft(environment.id, first, "written [paste] speech", pastes, files);
+	expect(loadDraft(environment.id, second)).toEqual({ text: "other", pastes: [], files: [] });
 });
 
 it("routes paths, selection and dictation to exactly one mounted composer, preserving it across deltas", () => {
@@ -57,7 +80,7 @@ it("routes paths, selection and dictation to exactly one mounted composer, prese
 	expect(second.insert).toHaveBeenCalledTimes(1);
 });
 
-it("revokes waiting reviews and in-flight recordings across batched switches, reloads and read-only changes", async () => {
+it("revokes waiting reviews and old editor bindings across batched switches, reloads and read-only changes", async () => {
 	for (const change of [
 		{ activeSessionId: "b" },
 		{ sessionStates: { a: { ...a, cwd: "/other" } } },
@@ -87,6 +110,40 @@ it("revokes waiting reviews and in-flight recordings across batched switches, re
 		expect(first.insert).not.toHaveBeenCalled();
 	}
 });
+
+it.each(["b", "welcome", "mounting", "remounted"])(
+	"delivers a transcript exactly once to A, even with two blank sessions sharing a cwd (finish on %s)",
+	async (finishOn) => {
+		useApp.setState({ voiceSessionId: "a", voiceCapability: "audio.transcribe" });
+		const old = editor();
+		registerComposer(getComposerTarget()!, old);
+		const original = captureComposer("a")!.signal;
+		useApp.setState({ activeSessionId: "b" });
+		const other = editor();
+		registerComposer(getComposerTarget()!, other);
+		expect(original.aborted).toBe(true);
+		const next = editor();
+		if (finishOn === "welcome") useApp.setState({ activeSessionId: undefined });
+		if (finishOn === "mounting" || finishOn === "remounted") useApp.setState({ activeSessionId: "a" });
+		if (finishOn === "remounted") registerComposer(getComposerTarget()!, next);
+		expect(deliverDictation("a", "speech", original)).toBe(finishOn === "remounted" ? "inserted" : "queued");
+		useApp.setState({ voiceSessionId: undefined, voiceCapability: undefined });
+		expect(deliverDictation("a", "late", original)).toBeUndefined();
+		await Promise.resolve();
+		if (finishOn !== "remounted") {
+			expect(useApp.getState().dictationDrafts.a?.text).toBe("speech");
+			useApp.setState({ activeSessionId: "a" });
+			registerComposer(getComposerTarget()!, old)!();
+			registerComposer(getComposerTarget()!, next);
+			await Promise.resolve();
+		}
+		expect(next.insert).toHaveBeenCalledExactlyOnceWith("speech", "appendTranscript");
+		expect(next.setText).not.toHaveBeenCalled();
+		expect(old.insert).not.toHaveBeenCalled();
+		expect(other.insert).not.toHaveBeenCalled();
+		expect(useApp.getState().dictationDrafts).toEqual({});
+	},
+);
 
 it("delivers only once after StrictMode remount and expires a missing composer", async () => {
 	vi.useFakeTimers();

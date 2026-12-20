@@ -1,8 +1,8 @@
 import type { SessionScope } from "@argonium/gui-sdk";
-import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ContextMeter } from "@/components/ContextMeter";
+import { LoadingRing } from "@/components/LoadingRing";
 import { PendingInteractions } from "@/components/PendingInteractions";
 import { Transcript } from "@/components/Transcript";
 import { Button } from "@/components/ui/button";
@@ -99,7 +99,7 @@ export function SubagentTranscript({
 				</div>
 			) : (
 				<div className="flex flex-1 items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
-					<Loader2 className="size-3.5 animate-spin" />
+					<LoadingRing className="size-3.5" />
 					{t("tools.subagent.loadingSession")}
 				</div>
 			)}

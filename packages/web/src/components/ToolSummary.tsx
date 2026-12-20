@@ -1,26 +1,18 @@
 import type { ToolDisplay } from "@argonium/shared";
 import {
-	Ban,
-	Bot,
-	CircleDashed,
+	Agent,
 	Code,
-	FileMinus,
-	FilePen,
-	FilePlus,
-	FileText,
+	Document,
+	EditXs,
 	FolderOpen,
 	Globe,
-	Hand,
-	ImageIcon,
-	Loader2,
-	type LucideIcon,
 	Search,
-	TerminalSquare,
-	TriangleAlert,
-	Wrench,
-} from "lucide-react";
+	TerminalLg,
+} from "@openai/apps-sdk-ui/components/Icon";
+import { Ban, CircleDashed, FileMinus, FilePlus, Hand, ImageIcon, TriangleAlert, Wrench } from "lucide-react";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { type Glyph, IconSwap } from "@/components/IconSwap";
 import type { CategoryCount } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { mediaKind } from "@/tools/registry";
@@ -118,28 +110,28 @@ export function useToolVerb(): (display: ToolDisplay, name: string, active?: boo
 	);
 }
 
-function iconForDisplay(display?: ToolDisplay, name?: string, source?: string): LucideIcon {
+function iconForDisplay(display?: ToolDisplay, name?: string, source?: string): Glyph {
 	if (!display) return Wrench;
 	switch (display.kind) {
 		case "shell":
 		case "process":
-			return TerminalSquare;
+			return TerminalLg;
 		case "file_read":
-			return FileText;
+			return Document;
 		case "search":
 			return display.mode === "list" ? FolderOpen : Search;
 		case "file_change": {
 			const op = display.files.length === 1 ? display.files[0]?.op : undefined;
 			if (op === "add") return FilePlus;
 			if (op === "delete") return FileMinus;
-			return FilePen;
+			return EditXs;
 		}
 		case "script":
 		case "script_wait":
 			return Code;
 		case "subagent":
 		case "agent":
-			return Bot;
+			return Agent;
 		case "generic": {
 			const media = mediaKind(source, name);
 			return media === "web_search" ? Globe : media === "imagegen" ? ImageIcon : Wrench;
@@ -149,7 +141,14 @@ function iconForDisplay(display?: ToolDisplay, name?: string, source?: string): 
 
 export type CallState = "pending" | "running" | "done" | "error" | "blocked" | "approval";
 
-/** Status for live states, the tool's semantic icon once settled. */
+const statusIcons = {
+	approval: [Hand, "text-amber-600 dark:text-amber-400"],
+	pending: [CircleDashed, "text-muted-foreground"],
+	error: [TriangleAlert, "text-destructive"],
+	blocked: [Ban, "text-amber-600 dark:text-amber-400"],
+} as const;
+
+/** A running tool keeps its identity. Only exceptional states replace the glyph. */
 export function CallIcon({
 	state,
 	display,
@@ -163,21 +162,16 @@ export function CallIcon({
 	source?: string;
 	className?: string;
 }) {
-	const base = cn("size-3.5 shrink-0", className);
-	switch (state) {
-		case "approval":
-			return <Hand className={cn(base, "text-amber-600 dark:text-amber-400")} />;
-		case "pending":
-			return <CircleDashed className={cn(base, "text-muted-foreground")} />;
-		case "running":
-			return <Loader2 className={cn(base, "motion-safe:animate-spin text-muted-foreground")} />;
-		case "error":
-			return <TriangleAlert className={cn(base, "text-destructive")} />;
-		case "blocked":
-			return <Ban className={cn(base, "text-amber-600 dark:text-amber-400")} />;
-		default: {
-			const Icon = iconForDisplay(display, name, source);
-			return <Icon className={cn(base, "text-muted-foreground")} />;
-		}
-	}
+	const action = state === "running" || state === "done";
+	const [icon, tone] = action
+		? [iconForDisplay(display, name, source), state === "running" ? "text-foreground" : "text-muted-foreground"]
+		: statusIcons[state];
+	return (
+		<IconSwap
+			state={action ? "action" : state}
+			icon={icon}
+			tone={cn("transition-colors", tone)}
+			className={cn("size-[15px]", className)}
+		/>
+	);
 }

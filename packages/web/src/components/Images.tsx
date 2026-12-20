@@ -1,8 +1,9 @@
 import type { ImageData } from "@argonium/shared";
-import { Copy, Download, Loader2, XIcon } from "lucide-react";
+import { Copy, Download, XIcon } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { LoadingRing } from "@/components/LoadingRing";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -203,7 +204,7 @@ export function SessionImages({
 	if (images === undefined) {
 		return (
 			<div className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", className)}>
-				<Loader2 className="size-3 animate-spin" /> {t("images.loadingCount", { count })}
+				<LoadingRing className="size-3" /> {t("images.loadingCount", { count })}
 			</div>
 		);
 	}

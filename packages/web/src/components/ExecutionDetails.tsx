@@ -178,7 +178,10 @@ function CallDetails({ operation: { call, parentName }, tool, cwd, approval }: C
 						<p className="text-xs text-muted-foreground">{emptyOutput}</p>
 					)}
 					{!!tool?.imageCount && <p className="text-xs">{t("tree.toolCall.images", { count: tool.imageCount })}</p>}
-					{tool?.process && <TextBlock label={t("execution.processOutput")} text={tool.process.output} />}
+					{tool?.process && tool.process.output !== output && (
+						<TextBlock label={t("execution.processOutput")} text={tool.process.output} />
+					)}
+					{call.completion?.text && <TextBlock label={t("execution.processOutput")} text={call.completion.text} />}
 				</Tabs.Content>
 				<Tabs.Content value="preview">
 					<ToolCallCard evidenceOnly call={call} tool={tool} cwd={cwd} awaitingApproval={approval} />

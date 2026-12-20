@@ -1,9 +1,10 @@
-import { Folder, Loader2, X } from "lucide-react";
+import { Folder, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { FileIcon } from "@/components/FileIcon";
 import { IMAGE_TYPES, readFileAsBase64, Thumbnail, toDataUrl } from "@/components/Images";
+import { LoadingRing } from "@/components/LoadingRing";
 import { Button } from "@/components/ui/button";
 import { useFileNavigation } from "@/gui/adapters/file-navigation";
 import { type FileAttachment, hydrateFileAttachment, type PersistedFileAttachment } from "@/lib/file-attachments";
@@ -271,7 +272,7 @@ export function AttachmentStrip({
 					title={t("attachments.remove", { file: slot.name })}
 					onClick={() => onRemoveImage(slot.id)}
 				>
-					<Loader2 className="animate-spin" />
+					<LoadingRing />
 					<X />
 				</Button>
 			))}
@@ -302,7 +303,7 @@ export function AttachmentStrip({
 							? formatBytes(file.size)
 							: undefined;
 				const icon = isUploading ? (
-					<Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
+					<LoadingRing className="text-muted-foreground" />
 				) : file.isDir ? (
 					<Folder className="size-4 shrink-0 text-muted-foreground" />
 				) : (

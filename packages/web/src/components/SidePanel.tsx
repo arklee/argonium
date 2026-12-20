@@ -14,7 +14,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { FileIcon, resolveFileIconId } from "@/components/FileIcon";
 import { FilePathMenuItems } from "@/components/FileLink";
-import { useFileTabActions } from "@/components/FilePanel";
+import { useFileTabActions } from "@/components/FileTabActions";
 import { PlanReview } from "@/components/PlanApprovalCard";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { ReviewCommentsTray } from "@/components/ReviewComments";

@@ -29,6 +29,26 @@ function replay(from: ToolCallState, to: ToolCallState) {
 	return result.events;
 }
 describe("live tool and process wire stream", () => {
+	it("checks the whole large prefix, UTF-16 offsets and running status", () => {
+		const prefix = "甲✅😀".repeat(128 * 1024);
+		const before = { ...tool, output: `${prefix}a` };
+		const after = { ...before, output: `${before.output}😀` };
+		expect(replay(before, after)).toEqual([
+			{ type: "tool_output_delta", toolCallId: "t", offset: before.output.length, delta: "😀" },
+		]);
+		for (const output of [`${prefix}b`, `${prefix}b😀`, prefix, ""]) {
+			expect(replay(before, { ...before, output })).toEqual([{ type: "tool_updated", toolCallId: "t", output }]);
+		}
+		expect(replay({ ...before, status: "pending" }, after).map((e) => e.type)).toEqual([
+			"tool_started",
+			"tool_updated",
+		]);
+		const changed = state({ ...after, args: { command: "ls" } });
+		expect(eventsBetween(state(before), changed)).toEqual({
+			exact: false,
+			events: [{ type: "reset", state: changed }],
+		});
+	});
 	it("appends only the suffix, replaces clipped tails, then sends authoritative failure", () => {
 		const next = { ...tool, output: `${tool.output}✅` };
 		const events = replay(tool, next);
@@ -69,6 +89,81 @@ const meta: SessionMeta = {
 	branchPoints: () => undefined,
 	previewOf: () => undefined,
 };
+
+it("replays a mutable long view like a cold projection across branch, reset and truncation", () => {
+	const entries: DurableEntry[] = Array.from({ length: 2000 }, (_, id) => ({
+		id,
+		kind: "pi.user",
+		model: [{ role: "user", content: `m${id}` }],
+	}));
+	const usage = { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60 };
+	entries.push({ id: 2000, kind: "pi.assistant", model: [{ role: "assistant", timestamp: 99, usage }] });
+	const message = { role: "assistant", timestamp: 99, content: "文".repeat(256 * 1024) };
+	const docs: Record<string, unknown> = { "pi.live": { run: { taskId: 1 }, generation: { message } } };
+	const view = { entries, docs };
+	let previous = projectSession(view, meta, []);
+	const refresh = () => {
+		const target = projectSession(view, meta, []);
+		expect(target).toEqual(projectSession(structuredClone(view), meta, []));
+		const { events } = eventsBetween(previous, target);
+		previous = events.reduce(applySessionEvent, previous);
+		expect(previous).toEqual(target);
+		return events;
+	};
+	message.content += "✅";
+	expect(refresh()).toEqual([
+		{ type: "assistant_delta", itemId: "a99.2", contentIndex: 0, blockType: "text", delta: "✅" },
+	]);
+	message.content = "short";
+	expect(refresh()[0]?.type).toBe("item_replaced");
+	entries[123] = { ...entries[123]!, model: [{ role: "user", content: "replaced" }] };
+	expect(refresh()[0]?.type).toBe("item_replaced");
+	entries.push({ id: 2001, kind: "pi.reset", model: [{ role: "user", content: "reset" }] });
+	docs["pi.live"] = {};
+	expect(refresh()[0]?.type).toBe("reset");
+	expect(refresh()).toEqual([]);
+	entries.length = 10;
+	expect(refresh()[0]?.type).toBe("reset");
+	expect(previous.lastUsage).toBeUndefined();
+});
+
+it("invalidates committed tool results on preview and review changes without retaining live slots", () => {
+	const entries: DurableEntry[] = [
+		{
+			id: 1,
+			kind: "pi.assistant",
+			model: [
+				{
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "t", name: "edit" },
+						{ type: "toolCall", id: "r", name: "read" },
+					],
+				},
+			],
+		},
+		{ id: 2, kind: "pi.tool-result", model: [{ role: "tool", toolCallId: "t", content: "ok" }] },
+	];
+	const previews = [{ path: "a", diff: "one" }];
+	let review: { path: string; diff: string } | undefined;
+	const options = { ...meta, previewOf: (id: string) => (id === "t" ? previews : undefined), editOf: () => review };
+	const slot = { callId: "r", name: "read", status: "running", output: "first" };
+	const view = { entries, docs: { "pi.live": { tools: [slot] } } };
+	const first = projectSession(view, options, []);
+	slot.output = "second";
+	const next = projectSession(view, options, []);
+	expect(next.tools.t).toBe(first.tools.t);
+	expect(next.tools.r?.output).toBe("second");
+	expect(first.tools.r?.output).toBe("first");
+	view.docs["pi.live"].tools.length = 0;
+	previews[0] = { path: "a", diff: "two" };
+	const changed = projectSession(view, options, []);
+	expect(changed.tools.t?.diffs).toEqual(previews);
+	expect(first.tools.t?.diffs?.[0]?.diff).toBe("one");
+	expect(changed.tools.r?.status).toBe("pending");
+	review = { path: "a", diff: "reviewed" };
+	expect(projectSession(view, options, []).tools.t?.diffs).toEqual([review]);
+});
 
 it("keeps job notices out of both the composer and clearQueue", () => {
 	const items = [{ id: 1, mode: "followUp", content: "job ended", entry: { kind: JOB_ENTRY } }];

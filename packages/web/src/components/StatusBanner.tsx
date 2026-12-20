@@ -1,6 +1,7 @@
-import { LoaderCircle, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { LoadingRing } from "@/components/LoadingRing";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/stores/app";
 
@@ -35,9 +36,7 @@ export function StatusBanner() {
 			className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b bg-amber-500/10 px-4 py-1.5 text-sm"
 		>
 			<div className="flex min-w-0 flex-1 items-center gap-2">
-				{isRetryingNow && (
-					<LoaderCircle className="size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400" />
-				)}
+				{isRetryingNow && <LoadingRing className="size-3.5 text-amber-600 dark:text-amber-400" />}
 				<span className="truncate">{summary}</span>
 			</div>
 			<div className="flex shrink-0 items-center gap-2">

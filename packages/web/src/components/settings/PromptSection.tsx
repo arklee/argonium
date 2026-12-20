@@ -59,7 +59,9 @@ export function PromptEditor({ saved, onSaved }: { saved: PromptSettings; onSave
 	const [error, setError] = useState<string>();
 	const [conflict, setConflict] = useState(false);
 	const dirty =
-		draft.preamble !== saved.overrides.preamble || draft.rules?.join("\n") !== saved.overrides.rules?.join("\n");
+		draft.preamble !== saved.overrides.preamble ||
+		draft.rules?.join("\n") !== saved.overrides.rules?.join("\n") ||
+		draft.addendum !== saved.overrides.addendum;
 	const preview = promptSections({ ...saved, overrides: normalizePrompt(draft, saved.defaults) });
 	useSettingsDraft("prompt", dirty);
 
@@ -83,15 +85,15 @@ export function PromptEditor({ saved, onSaved }: { saved: PromptSettings; onSave
 	}
 
 	function field(key: keyof PromptOverrides) {
-		const role = key === "preamble";
-		const value = role ? (draft.preamble ?? saved.defaults.preamble) : (draft.rules ?? saved.defaults.rules).join("\n");
+		const value = draft[key] ?? saved.defaults[key];
+		const hint = key === "preamble" ? "roleHint" : key === "rules" ? "rulesHint" : "addendumHint";
 		const custom = draft[key] !== undefined;
 		return (
 			<div className="space-y-2">
 				<div className="flex items-center gap-2">
 					<label htmlFor={`prompt-${key}`} className="text-sm font-medium">
 						{t(`settings.prompt.${key}`)}
-						{!role && <code className="ml-2 text-xs text-muted-foreground">&lt;rules&gt;</code>}
+						{key !== "preamble" && <code className="ml-2 text-xs text-muted-foreground">{`<${key}>`}</code>}
 					</label>
 					<span className="text-xs text-muted-foreground">
 						{t(custom ? "settings.prompt.custom" : "settings.prompt.default")}
@@ -109,13 +111,13 @@ export function PromptEditor({ saved, onSaved }: { saved: PromptSettings; onSave
 				<Textarea
 					id={`prompt-${key}`}
 					className="max-h-72 min-h-24 leading-relaxed"
-					value={value}
+					value={Array.isArray(value) ? value.join("\n") : value}
 					maxLength={PROMPT_LIMITS[key]}
-					onChange={({ target }) => setDraft({ ...draft, [key]: role ? target.value : target.value.split("\n") })}
+					onChange={({ target }) =>
+						setDraft({ ...draft, [key]: key === "rules" ? target.value.split("\n") : target.value })
+					}
 				/>
-				<p className="text-xs leading-5 text-muted-foreground">
-					{t(role ? "settings.prompt.roleHint" : "settings.prompt.rulesHint")}
-				</p>
+				<p className="text-xs leading-5 text-muted-foreground">{t(`settings.prompt.${hint}`)}</p>
 			</div>
 		);
 	}
@@ -128,11 +130,13 @@ export function PromptEditor({ saved, onSaved }: { saved: PromptSettings; onSave
 				<p className="mt-2 whitespace-pre-wrap">{saved.fixed}</p>
 			</details>
 			{field("rules")}
+			{saved.defaults.addendum !== undefined && field("addendum")}
 			<details className="text-xs leading-5">
 				<summary className="cursor-pointer">{t("settings.prompt.preview")}</summary>
 				<pre className="mt-2 rounded-lg bg-muted p-3 whitespace-pre-wrap wrap-anywhere">
 					{preview.role}
 					{preview.rules && `\n\n<rules>\n${preview.rules}\n</rules>`}
+					{preview.addendum && `\n\n<addendum>\n${preview.addendum}\n</addendum>`}
 				</pre>
 			</details>
 			<p className="text-xs text-muted-foreground">{t("settings.prompt.privacy")}</p>

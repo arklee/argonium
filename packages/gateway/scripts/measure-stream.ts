@@ -2,6 +2,7 @@
 import { strictEqual } from "node:assert";
 import { applySessionEvent } from "@argonium/shared";
 import { canonical, eventsBetween } from "../src/diff.ts";
+import { pagedEnvelope } from "../src/history.ts";
 import { type DurableEntry, type DurableMessage, projectSession, type SessionMeta } from "../src/project.ts";
 
 const meta: SessionMeta = {
@@ -34,14 +35,15 @@ function step(live: object = {}) {
 	const { events, exact } = eventsBetween(previous, target);
 	const end = performance.now();
 	// Check the actual result separately from the timed event generation.
-	strictEqual(canonical(events.reduce(applySessionEvent, previous)), canonical(target));
+	const reduced = events.reduce(applySessionEvent, previous);
+	strictEqual(canonical(reduced), canonical(target));
 	samples.push({
 		projection: mid - start,
 		diff: end - mid,
 		bytes: Buffer.byteLength(JSON.stringify(events)),
 		reset: !exact,
 	});
-	previous = target;
+	previous = reduced; // Like sessions.publish, keep the reducer's rows, not the projection's.
 }
 function report(label: string) {
 	const mean = (values: number[]) => (values.reduce((a, b) => a + b, 0) / values.length).toFixed(3);
@@ -93,3 +95,45 @@ for (let n = 0; n < 30; n++) {
 answer("检查完毕。");
 step();
 report("tools");
+
+for (let n = 0; n < 2000; n++) {
+	add("pi.user", `历史 ${n}`);
+	answer(`回复 ${n}`);
+}
+for (let n = 0; n < 250; n++) {
+	const id = `read${n}`;
+	add("pi.assistant", [{ type: "toolCall", id, name: "read", arguments: { path: `${n}` } }]);
+	add(
+		"pi.tool-result",
+		[
+			{ type: "text", text: "x".repeat(2048) },
+			{ type: "text", text: "end" },
+		],
+		{ toolCallId: id },
+	);
+}
+add("pi.assistant", [{ type: "toolCall", id: "large", name: "bash", arguments: {} }]);
+previous = snapshot({});
+let output = "文".repeat(512 * 1024);
+for (let n = 0; n < 80; n++) {
+	output += `${n} 确认✅\n`;
+	step({ run: { taskId: "l" }, tools: [{ callId: "large", name: "bash", status: "running", output }] });
+}
+report(`large (${entries.length} entries, 512K UTF-16 prefix)`);
+const final = {
+	sessionId: "bench",
+	seq: 1,
+	event: {
+		type: "tool_ended" as const,
+		toolCallId: "large",
+		isError: false,
+		output,
+		imageCount: 0,
+	},
+};
+const paged = pagedEnvelope(final, previous);
+strictEqual(paged.reuse?.head, output.length);
+console.log("tool completion", {
+	fullBytes: Buffer.byteLength(JSON.stringify(final)),
+	pagedBytes: Buffer.byteLength(JSON.stringify(paged)),
+});

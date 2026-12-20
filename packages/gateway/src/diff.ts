@@ -34,17 +34,24 @@ export function canonical(value: unknown): string {
 
 /** Protocol objects are JSON values. Compare the shared parts by identity and ignore omitted object fields.
  * Unlike canonical(), this does not allocate copies of the transcript and tool logs on every delta. */
-function wireEqual(a: unknown, b: unknown): boolean {
+function wireEqual(a: unknown, b: unknown, except?: string): boolean {
 	if (a === b) return true;
 	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-	if (Array.isArray(a))
-		return Array.isArray(b) && a.length === b.length && a.every((value, i) => wireEqual(value, b[i]));
+	if (Array.isArray(a)) {
+		if (!Array.isArray(b) || a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !wireEqual(a[i], b[i])) return false;
+		return true;
+	}
 	if (Array.isArray(b)) return false;
 	const left = a as Record<string, unknown>,
 		right = b as Record<string, unknown>;
-	for (const key of Object.keys(left))
+	for (const key in left) {
+		if (key === except || !Object.hasOwn(left, key)) continue;
 		if (!wireEqual(left[key], Object.hasOwn(right, key) ? right[key] : undefined)) return false;
-	for (const key of Object.keys(right)) if (right[key] !== undefined && !Object.hasOwn(left, key)) return false;
+	}
+	for (const key in right)
+		if (key !== except && Object.hasOwn(right, key) && right[key] !== undefined && !Object.hasOwn(left, key))
+			return false;
 	return true;
 }
 
@@ -54,7 +61,7 @@ function suffix(
 	after: string,
 	processId?: number,
 ): SessionEvent | undefined {
-	if (!before || !after.startsWith(before) || before.length >= after.length) return;
+	if (!before || before.length >= after.length || !after.startsWith(before)) return;
 	return {
 		type: "tool_output_delta",
 		toolCallId,
@@ -73,18 +80,22 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 	for (let index = 0; index < target.items.length; index++) {
 		const before = previous.items[index];
 		const after = target.items[index]!;
+		if (before === after) continue;
 		if (!before) events.push({ type: "item_added", item: after });
 		else if (before.id !== after.id) return undefined;
 		else if (!wireEqual(before, after)) events.push(...itemChange(before, after));
 	}
 
-	for (const [id, after] of Object.entries(target.tools)) {
+	const changedProcesses: string[] = [];
+	for (const id in target.tools) {
+		if (!Object.hasOwn(target.tools, id)) continue;
+		const after = target.tools[id]!;
 		const before = previous.tools[id];
-		if (before && wireEqual(before, after)) continue;
+		if (before === after) continue;
 		// Process updates are emitted below and must not repeat a finished command's result.
-		if (before?.process || after.process) {
-			if (before && wireEqual({ ...before, process: undefined }, { ...after, process: undefined })) continue;
-		}
+		if (after.process && !wireEqual(before?.process, after.process)) changedProcesses.push(id);
+		// Running tools only emit starts and output changes. Other field changes
+		// still have to pass the full reducer check in eventsBetween.
 		if (after.status === "running") {
 			if (before?.status !== "running")
 				events.push({
@@ -100,6 +111,7 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 				events.push(append ?? { type: "tool_updated", toolCallId: id, output: after.output });
 			}
 		} else if (after.status === "done" || after.status === "error") {
+			if (before && wireEqual(before, after, "process")) continue;
 			events.push({
 				type: "tool_ended",
 				toolCallId: id,
@@ -186,18 +198,16 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 	// Background processes: one event carries the state on the call and, with `command`, lists a running one.
 	const commands = new Map(target.processes?.map((process) => [process.id, process.command]));
 	const told = new Set<number>();
-	for (const [id, tool] of Object.entries(target.tools)) {
-		if (!tool.process || wireEqual(previous.tools[id]?.process, tool.process)) continue;
-		const command = commands.get(tool.process.id);
+	for (const id of changedProcesses) {
+		const process = target.tools[id]!.process!;
+		const command = commands.get(process.id);
 		const old = previous.tools[id]?.process;
 		const append =
-			old?.status === "running" && wireEqual({ ...old, output: undefined }, { ...tool.process, output: undefined })
-				? suffix(id, old.output, tool.process.output, old.id)
+			old?.status === "running" && wireEqual(old, process, "output")
+				? suffix(id, old.output, process.output, old.id)
 				: undefined;
-		events.push(
-			append ?? { type: "exec_process", toolCallId: id, process: tool.process, ...(command ? { command } : {}) },
-		);
-		told.add(tool.process.id);
+		events.push(append ?? { type: "exec_process", toolCallId: id, process, ...(command ? { command } : {}) });
+		told.add(process.id);
 	}
 	// One started on another branch has no call in this transcript; it is still listed.
 	for (const process of target.processes ?? []) {
@@ -229,9 +239,9 @@ function itemChange(before: TranscriptItem, after: TranscriptItem): SessionEvent
 	const replaced: SessionEvent[] = [{ type: "item_replaced", item: after }];
 	if (before.kind !== "assistant" || after.kind !== "assistant" || !before.streaming || !after.streaming)
 		return replaced;
-	const { blocks: beforeBlocks, ...beforeRest } = before;
-	const { blocks: afterBlocks, ...afterRest } = after;
-	if (!wireEqual(beforeRest, afterRest) || afterBlocks.length < beforeBlocks.length) return replaced;
+	const beforeBlocks = before.blocks;
+	const afterBlocks = after.blocks;
+	if (afterBlocks.length < beforeBlocks.length || !wireEqual(before, after, "blocks")) return replaced;
 	const deltas: SessionEvent[] = [];
 	for (let index = 0; index < afterBlocks.length; index++) {
 		const old = beforeBlocks[index];
@@ -241,15 +251,10 @@ function itemChange(before: TranscriptItem, after: TranscriptItem): SessionEvent
 			continue;
 		}
 		const oldText = old && old.type === now.type ? old.text : old ? undefined : "";
-		if (
-			oldText === undefined ||
-			!now.text.startsWith(oldText) ||
-			!wireEqual({ ...now, text: "" }, { type: now.type, text: "" })
-		) {
-			return replaced;
-		}
+		if (oldText === undefined || !wireEqual(now, { type: now.type }, "text")) return replaced;
 		// A block that exists but is still empty needs its (empty) delta too, or the reducer never creates it.
 		if (now.text !== oldText || !old) {
+			if (now.text.length < oldText.length || !now.text.startsWith(oldText)) return replaced;
 			deltas.push({
 				type: "assistant_delta",
 				itemId: after.id,

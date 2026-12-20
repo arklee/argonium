@@ -11,8 +11,8 @@ import {
 } from "lucide-react";
 import { type MouseEventHandler, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { ExecutionDetails, requestDuration } from "@/components/ExecutionDetails";
-import { ShimmerText } from "@/components/ShimmerText";
 import { SubagentStatusIcon } from "@/components/subagents/SubagentRow";
 import { callState, isPinnedCall, rowTarget } from "@/components/ToolCallCard";
 import { CallIcon } from "@/components/ToolSummary";
@@ -23,7 +23,7 @@ import { projectSegments } from "@/lib/transcript/build";
 import { type ExecutionCall, executionRequests, failedCall, filterRequests } from "@/lib/transcript/execution";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import { cn } from "@/lib/utils";
-import { useActiveSession } from "@/stores/app";
+import { loadHistory, useActiveSession } from "@/stores/app";
 import { useTreeView } from "@/stores/tree-view";
 
 interface OperationProps extends ExecutionCall {
@@ -125,6 +125,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
 	const { sessionId, items, tools, status, subagents } = session;
 	const [query, setQuery] = useState("");
+	const [loading, setLoading] = useState(false);
 	const [onlyFailed, setOnlyFailed] = useState(false);
 	const [choices, setChoices] = useState<Record<string, boolean>>({});
 	const [selection, select] = useState<{ requestId: string; callId?: string }>();
@@ -229,6 +230,22 @@ function ActivityLog({ session }: { session: SessionState }) {
 					</Button>
 				</div>
 				<div ref={list} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pb-5">
+					{session.history && (
+						<Button
+							variant="ghost"
+							size="sm"
+							className="w-full"
+							disabled={loading}
+							onClick={() => {
+								setLoading(true);
+								void loadHistory(sessionId, filtering)
+									.catch(() => toast.error(t("review.turnUnavailable")))
+									.finally(() => setLoading(false));
+							}}
+						>
+							{loading ? t("common.loading") : t("common.earlierHistory")}
+						</Button>
+					)}
 					{visibleMentions.length > 0 && (
 						<section className="border-b px-2 py-2">
 							{visibleMentions.map((agent) => (
@@ -284,7 +301,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 											/>
 										)}
 										{turn.status === "running" ? (
-											<span className="size-2 rounded-full bg-primary motion-safe:animate-pulse" />
+											<span className="size-1.5 rounded-full bg-primary" />
 										) : (
 											turn.workMs !== undefined && (
 												<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
@@ -324,7 +341,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 															aria-label={t("tree.toolCall.failed")}
 														/>
 													) : item.streaming ? (
-														<ShimmerText>{t("chat.working")}</ShimmerText>
+														<span className="shrink-0">{t("chat.working")}</span>
 													) : (
 														ms !== undefined && <span className="shrink-0 tabular-nums">{formatDuration(ms)}</span>
 													)}

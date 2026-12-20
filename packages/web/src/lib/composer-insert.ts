@@ -10,7 +10,7 @@ interface Target {
 }
 
 interface Editor {
-	insert(text: string, mode?: "transcript"): boolean;
+	insert(text: string, mode?: "transcript" | "appendTranscript"): boolean;
 	addPath(item: DraggedPath, signal: AbortSignal): boolean;
 	getText(): string;
 	setText(text: string): boolean;
@@ -89,6 +89,19 @@ export function registerComposer(target: Target, editor: Editor) {
 		insertText: (text) => current() && editor.insertText(text),
 	};
 	useRoute.setState({ composer });
+	// Wait out StrictMode's disposable mount and any fork draft replacement.
+	queueMicrotask(() => {
+		const id = target.sessionId;
+		const { dictationDrafts, environment } = useApp.getState();
+		const draft = dictationDrafts[id];
+		if (!draft || draft.environmentId !== environment?.id || draft.cwd !== target.cwd) return;
+		if (!composer.insert(draft.text, "appendTranscript")) return;
+		useApp.setState((s) => {
+			const dictationDrafts = { ...s.dictationDrafts };
+			delete dictationDrafts[id];
+			return { dictationDrafts };
+		});
+	});
 	return () => {
 		controller.abort();
 		if (useRoute.getState().composer === composer) useRoute.setState({ composer: undefined });
@@ -98,6 +111,20 @@ export function registerComposer(target: Target, editor: Editor) {
 export function captureComposer(sessionId: string) {
 	const { target, composer } = useRoute.getState();
 	return target?.sessionId === sessionId ? composer : undefined;
+}
+
+/** Called while holding the original voice reservation, not the original editor. */
+export function deliverDictation(sessionId: string, text: string, original: AbortSignal) {
+	const s = useApp.getState();
+	const session = s.sessionStates[sessionId];
+	if (!s.environment || !session || s.voiceSessionId !== sessionId || s.voiceCapability !== "audio.transcribe") return;
+	const editor = captureComposer(sessionId);
+	if (editor?.insert(text, editor.signal === original ? "transcript" : "appendTranscript")) return "inserted";
+	// A may still be flushing its last edit. Don't read/modify/write localStorage
+	// here: a late unmount could overwrite it, and blank A and B may share a cwd.
+	const draft = { text, cwd: session.cwd, environmentId: s.environment.id };
+	useApp.setState({ dictationDrafts: { ...s.dictationDrafts, [sessionId]: draft } });
+	return "queued";
 }
 
 export function useComposer(cwd?: string) {

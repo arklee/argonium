@@ -163,7 +163,7 @@ const SECTION_KEYWORDS: Readonly<Record<string, string>> = {
 	accounts: "provider openai anthropic google api key oauth base url 供应商 兼容接口 账号 密钥 登录 模型",
 	aiServices: "search voice dictation image tts live skydive 联网搜索 语音 听写 图像生成 屏幕",
 	plugins: "plugin marketplace account checkin 插件 商店 账号 登录 签到",
-	prompt: "system prompt preamble rules 系统提示词 角色 通用规则",
+	prompt: "system prompt preamble rules addendum additional instructions 系统提示词 角色 通用规则 附加指令",
 	permissions: "permission sandbox rule allow deny 权限 沙箱 规则",
 	subagents: "subagent agent prompt concurrent 子代理 并发",
 	mcp: "mcp server stdio http 服务器",
@@ -734,7 +734,7 @@ function GeneralDefaults() {
 				<FolderlessRootRow />
 			</Group>
 			{(has("network.proxy") || (!capabilities && proxyDraft)) && <NetworkSettings />}
-			{has("browser.modes") && <BrowserSettingsGroup />}
+			{(has("browser.launch") || has("browser.modes")) && <BrowserSettingsGroup />}
 			<SearchToolsSection />
 		</>
 	);

@@ -1,10 +1,41 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type Conversation, type EntryDraft, InboxDoc, LiveDoc, UsageDoc } from "@earendil-works/pi-durable";
+import {
+	type Conversation,
+	type EntryDraft,
+	InboxDoc,
+	LiveDoc,
+	type TaskId,
+	type Tx,
+	UsageDoc,
+} from "@earendil-works/pi-durable";
 import { USER_ENTRY } from "./project.ts";
 import { RequestError } from "./server.ts";
 import { clearTodo, editTasks, snapshot, type TaskChanges, taskChanges } from "./todo.ts";
 import { charge, GOAL, spent, TODO, transition, WorkflowDoc } from "./workflow-state.ts";
+
+/** Freeze the list at actual delivery. The origin call may be outside a replayed history page. */
+export async function carryTasks(tx: Tx, conversationId: Conversation["id"], task: TaskId) {
+	const { run } = await tx.doc(LiveDoc, conversationId);
+	if (!run || run.taskId !== task || run.inputs.length < 2) return;
+	const { todo } = await tx.doc(WorkflowDoc, conversationId);
+	if (!todo?.callId || todo.runId !== String(run.inputs[0])) return;
+	const input = await tx.submission(run.inputs.at(-1)!);
+	if (input?.type !== "input" || input.status !== "placed") return;
+	const user = await tx.entry(input.entry);
+	if (user?.kind !== USER_ENTRY && user?.kind !== "pi.user") return;
+	// Retries, wakeups and recovery may ask again with the same placed input.
+	let cursor: Parameters<Tx["scanEntries"]>[2];
+	do {
+		const tail = await tx.scanEntries({ conversationId, minEntryId: input.entry }, 16, cursor);
+		if (tail.items.some((e) => e.kind === "argonium.task-carry" || e.kind === "pi.assistant")) return;
+		cursor = tail.next;
+	} while (cursor);
+	await tx.appendEntry(conversationId, {
+		kind: "argonium.task-carry",
+		data: { user: String(input.entry), callId: todo.callId, snapshot: snapshot(todo) },
+	});
+}
 
 export const GOAL_USAGE =
 	"/goal [--tokens N] <objective> | status | pause | resume [--tokens N] | edit <objective> | complete | clear";

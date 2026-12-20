@@ -6,6 +6,8 @@
 import { randomUUID } from "node:crypto";
 import {
 	applySessionEvent,
+	type HistoryCursor,
+	type HistoryPage,
 	type ImageData,
 	type InteractionResponse,
 	type PermissionMode,
@@ -14,8 +16,9 @@ import {
 	type SessionSnapshot,
 	type SessionState,
 	type SessionSummary,
+	todoProgress,
 } from "@argonium/shared";
-import type { Conversation, EntryDraft } from "@earendil-works/pi-durable";
+import { type Conversation, type EntryDraft, LiveDoc } from "@earendil-works/pi-durable";
 import { branchPoints, neighbour } from "./branches.ts";
 import { log } from "./config.ts";
 import { contextBreakdown } from "./context-breakdown.ts";
@@ -25,6 +28,7 @@ import { context, type Engine, type SessionRecord } from "./engine.ts";
 import { jobIdOf } from "./exec/jobs.ts";
 import { describeEnd } from "./exec/tools.ts";
 import { createChatFolder, folderInfo, removeChatFolder, sharedWith } from "./folderless.ts";
+import { countUsers, historyPage, olderEntries, recentState, reverseEntries, TURNS } from "./history.ts";
 import type { ModelChoice } from "./models.ts";
 import {
 	type DurableView,
@@ -34,15 +38,17 @@ import {
 	lastRunAborted,
 	projectSession,
 	queuedSubmissionIds,
+	type SessionMeta,
 	sleepingTaskIds,
 	USER_ENTRY,
 } from "./project.ts";
 import { RequestError } from "./server.ts";
 import { generateSessionTitle } from "./session-title.ts";
 import { perParent, subagentSessionId } from "./subagents.ts";
+import { snapshot as taskSnapshot } from "./todo.ts";
 import { navigationTarget, sessionTree } from "./tree.ts";
 import { extensionAction, GOAL_USAGE, goalCommand, type WorkflowCommand } from "./workflow-commands.ts";
-import { GOAL, TODO, WORKFLOW, type Workflow } from "./workflow-state.ts";
+import { GOAL, TODO, WORKFLOW, type Workflow, WorkflowDoc } from "./workflow-state.ts";
 
 const REPLAY_BUFFER = 2000;
 const MAX_REPLAY_BYTES = 8 * 1024 * 1024;
@@ -83,13 +89,15 @@ export class LoadedSession {
 	lastUsed = Date.now();
 	private stop: (() => Promise<void>) | undefined;
 	private reloadPending = false;
+	private history?: HistoryCursor;
+	private prefix?: DurableView["entries"];
 
 	private constructor(
 		readonly id: string,
 		public conversation: Conversation,
 		private record: SessionRecord,
 		private readonly engine: Engine,
-		private readonly emit: (envelope: SessionEventEnvelope) => void,
+		private readonly emit: (envelope: SessionEventEnvelope, previous: SessionState) => void,
 		private readonly statsChanged: (session: LoadedSession) => void,
 		private readonly firstPrompt: (session: LoadedSession, text: string) => void,
 	) {}
@@ -99,14 +107,23 @@ export class LoadedSession {
 		conversation: Conversation,
 		record: SessionRecord,
 		engine: Engine,
-		emit: (envelope: SessionEventEnvelope) => void,
+		emit: (envelope: SessionEventEnvelope, previous: SessionState) => void,
 		statsChanged: (session: LoadedSession) => void,
 		firstPrompt: (session: LoadedSession, text: string) => void,
 		seq: number,
+		paged: boolean,
 	) {
 		const session = new LoadedSession(id, conversation, record, engine, emit, statsChanged, firstPrompt);
 		session.seq = seq;
-		session.stop = await engine.watch(conversation, (view) => session.onView(conversation, view));
+		const summary =
+			paged && !record.parent && record.result !== "running" && record.historyHead
+				? { count: record.messageCount, head: record.historyHead }
+				: undefined;
+		session.stop = await engine.watch(
+			conversation,
+			(view, history) => session.onView(conversation, view, history),
+			summary,
+		);
 		return session;
 	}
 
@@ -151,19 +168,22 @@ export class LoadedSession {
 
 	// During rebind the old view remains visible until the new watcher publishes.
 	viewBranch?: string;
-	private onView(source: Conversation, view: DurableView) {
+	private onView(source: Conversation, view: DurableView, history?: HistoryCursor) {
 		if (source !== this.conversation) return;
 		this.lastUsed = Date.now();
 		this.size = undefined;
 		this.viewBranch = String(source.id);
-		this.view = view;
-		this.refresh();
+		const expanding = !!(this.prefix && this.history);
+		this.history = this.prefix ? undefined : history;
+		this.view = this.prefix ? { ...view, entries: this.prefix.concat(view.entries) } : view;
+		this.refresh(expanding);
 	}
 
 	/** Follow another conversation from now on (the session was rewound onto a fork). Clients get the new transcript. */
 	async rebind(conversation: Conversation, record: SessionRecord) {
 		await this.stop?.();
 		this.lastJobs = "";
+		this.prefix = undefined;
 		this.conversation = conversation;
 		this.record = record;
 		this.stop = await this.engine.watch(conversation, (view) => this.onView(conversation, view));
@@ -181,8 +201,31 @@ export class LoadedSession {
 		return { pending: this.reloadPending };
 	}
 
+	private metadata(): SessionMeta {
+		return {
+			sessionId: this.id,
+			sessionPath: sessionPathOf(this.id),
+			cwd: this.record.cwd,
+			name: this.record.name,
+			permissionMode: this.engine.permissionMode(this.id),
+			planMode: this.engine.planMode(this.id),
+			modelInfo: (model) => this.engine.models.info(model),
+			previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
+			editOf: (toolCallId, index) => this.engine.edits.get(String(this.conversation.id), toolCallId, index),
+			jobs: () => this.engine.jobs.list(this.id),
+			subagents: () =>
+				this.engine.subagents
+					.list(this.id)
+					.map((record) =>
+						record.external ? record : { ...record, sessionPath: sessionPathOf(subagentSessionId(this.id, record.id)) },
+					),
+			branchPoints: (userMessages) =>
+				branchPoints(this.record.branches, this.record.conversationId, userMessages + (this.history?.remaining ?? 0)),
+		};
+	}
+
 	/** Recompute the state from committed data and publish whatever changed. */
-	refresh() {
+	refresh(expanding = false) {
 		if (!this.view) return;
 		// An approval is live only while its call is still parked; anything else is a leftover of a call that moved on.
 		const parked = sleepingTaskIds(this.view);
@@ -190,31 +233,8 @@ export class LoadedSession {
 			// A subagent's calls park in its own conversation, which this view does not show.
 			(approval) => approval.subagent !== undefined || parked.has(approval.taskId),
 		);
-		const target = projectSession(
-			this.view,
-			{
-				sessionId: this.id,
-				sessionPath: sessionPathOf(this.id),
-				cwd: this.record.cwd,
-				name: this.record.name,
-				permissionMode: this.engine.permissionMode(this.id),
-				planMode: this.engine.planMode(this.id),
-				modelInfo: (model) => this.engine.models.info(model),
-				previewOf: (toolCallId) => this.engine.previewOf(toolCallId),
-				editOf: (toolCallId, index) => this.engine.edits.get(String(this.conversation.id), toolCallId, index),
-				jobs: () => this.engine.jobs.list(this.id),
-				subagents: () =>
-					this.engine.subagents
-						.list(this.id)
-						.map((record) =>
-							record.external
-								? record
-								: { ...record, sessionPath: sessionPathOf(subagentSessionId(this.id, record.id)) },
-						),
-				branchPoints: (userMessages) => branchPoints(this.record.branches, this.record.conversationId, userMessages),
-			},
-			approvals,
-		);
+		const target = projectSession(this.view, this.metadata(), approvals);
+		if (this.history) target.history = this.history;
 		if (this.record.folderless) target.folderless = true;
 		if (!this.record.parent && !this.record.deleted) {
 			const work = this.view.docs[WORKFLOW] as Workflow | undefined;
@@ -251,6 +271,21 @@ export class LoadedSession {
 					handle: subagent.handle,
 				};
 		}
+		// Loading a historical prefix for a second (legacy) reader isn't a live edit.
+		// Keep the first reader's scroll position and event cursor if the visible tail is unchanged.
+		if (expanding && this.state) {
+			const offset = target.items.length - this.state.items.length;
+			const tail = {
+				...target,
+				history: this.state.history,
+				items: target.items.slice(offset),
+				tools: Object.fromEntries(Object.keys(this.state.tools).map((id) => [id, target.tools[id]!])),
+			};
+			if (offset > 0 && !eventsBetween(this.state, tail).events.length) {
+				this.state = target;
+				return;
+			}
+		}
 		if (!this.state) {
 			this.state = target;
 			this.checkStats();
@@ -269,6 +304,7 @@ export class LoadedSession {
 	}
 
 	private publish(event: SessionEvent) {
+		const previous = this.state;
 		this.state = applySessionEvent(this.state, event);
 		const envelope = { sessionId: this.id, seq: ++this.seq, event };
 		this.size = undefined;
@@ -282,7 +318,7 @@ export class LoadedSession {
 			while (this.buffer.length > REPLAY_BUFFER || this.replayBytes > MAX_REPLAY_BYTES)
 				this.replayBytes -= this.buffer.shift()!.bytes;
 		}
-		this.emit(envelope);
+		this.emit(envelope, previous);
 	}
 
 	idleBytes() {
@@ -312,7 +348,7 @@ export class LoadedSession {
 			if (!count) first = item.text.slice(0, 200);
 			count++;
 		}
-		return { count, first };
+		return this.history ? { count: count + this.history.remaining, first: this.record.firstMessage } : { count, first };
 	}
 
 	get result(): NonNullable<SessionRecord["result"]> {
@@ -324,15 +360,57 @@ export class LoadedSession {
 		if (
 			count !== this.record.messageCount ||
 			first !== this.record.firstMessage ||
-			(!this.record.parent && (count || this.record.result) && this.result !== this.record.result)
+			(!this.record.parent && (count || this.record.result) && this.result !== this.record.result) ||
+			(!this.record.parent && !this.running && count > TURNS && this.record.historyHead !== lastEntryId(this.view))
 		)
 			this.statsChanged(this);
 	}
 
-	snapshot(): SessionSnapshot {
+	snapshot(paged = false): SessionSnapshot {
 		// Earlier protocol 5 composers read .length on these unconditionally.
 		const state = { ...this.state, statusEntries: [], widgets: [] };
-		return { state, seq: this.seq };
+		return { state: paged ? recentState(state) : state, seq: this.seq };
+	}
+
+	/** Fetch detached pages without growing the live projection or changing its event sequence. */
+	async earlier(cursor: HistoryCursor): Promise<HistoryPage> {
+		if (typeof cursor?.before !== "string" || !Number.isSafeInteger(cursor.remaining) || cursor.remaining < 1)
+			throw new RequestError("bad_request", "Invalid history cursor");
+		const end = this.state.items.findIndex((item) => item.kind === "user" && item.id === cursor.before);
+		if (end >= 0) {
+			const users = countUsers(this.state.items, end);
+			if (cursor.remaining !== users + (this.history?.remaining ?? 0))
+				throw new RequestError("conflict", "History position has changed");
+			if (users) return historyPage(this.state, end);
+		}
+		if (this.history && cursor.remaining <= this.history.remaining) {
+			const chat = this.conversation;
+			const older = await olderEntries(chat, cursor, context);
+			if (older && chat === this.conversation) {
+				const meta = this.metadata();
+				const page = projectSession(
+					{ entries: older.entries, docs: {} },
+					{ ...meta, jobs: undefined, subagents: undefined, branchPoints: () => undefined },
+					[],
+				);
+				return historyPage({ items: page.items, tools: page.tools, history: older.history });
+			}
+		}
+		throw new RequestError("conflict", "History changed while reading a page");
+	}
+
+	/** Old protocol clients and operations that use absolute entry positions need the whole branch. */
+	async complete() {
+		const cursor = this.history;
+		if (!cursor) return this;
+		const chat = this.conversation;
+		const older = await olderEntries(chat, cursor, context, true);
+		if (!older || chat !== this.conversation) throw new RequestError("conflict", "History changed while opening");
+		if (cursor === this.history) {
+			this.prefix = older.entries;
+			this.onView(chat, this.view);
+		}
+		return this;
 	}
 
 	/** Events after `sinceSeq`, or undefined when the buffer no longer reaches back that far. */
@@ -390,7 +468,7 @@ export class SessionRegistry {
 
 	constructor(
 		private readonly engine: Engine,
-		private readonly emit: (envelope: SessionEventEnvelope) => void,
+		private readonly emit: (envelope: SessionEventEnvelope, previous: SessionState) => void,
 		private readonly sessionsChanged: () => void,
 		/** A session started another one that clients showing it should open. */
 		private readonly sessionRequested: (fromSessionId: string, sessionPath: string) => void = () => {},
@@ -517,7 +595,7 @@ export class SessionRegistry {
 		return key ? this.byFolder(key, run) : run();
 	}
 
-	open(id: string): Promise<LoadedSession> {
+	open(id: string, paged = false): Promise<LoadedSession> {
 		const cached = this.ready.get(id);
 		if (cached) cached.lastUsed = Date.now();
 		let session = this.loaded.get(id);
@@ -537,6 +615,7 @@ export class SessionRegistry {
 					(loaded) => this.saveStats(loaded),
 					(loaded, text) => void this.nameFromFirstPrompt(loaded, text).catch(() => undefined),
 					this.nextSeq.get(id) ?? 0,
+					paged,
 				);
 				this.nextSeq.delete(id);
 				if (coldDraft && !live.running && !live.state.items.length)
@@ -559,7 +638,11 @@ export class SessionRegistry {
 				const { count, first } = session.userMessages();
 				stored.messageCount = count;
 				stored.firstMessage = first;
-				if (!stored.parent) stored.result = session.result;
+				if (!stored.parent) {
+					stored.result = session.result;
+					if (!session.running && count > TURNS) stored.historyHead = lastEntryId(session.view);
+					else delete stored.historyHead;
+				}
 			})
 			.then((record) => {
 				this.writes.delete(id);
@@ -578,6 +661,10 @@ export class SessionRegistry {
 
 	async get(id: string): Promise<LoadedSession> {
 		return this.open(id);
+	}
+
+	async complete(id: string) {
+		return (await this.open(id)).complete();
 	}
 
 	/** Sessions nobody has written in yet stay out of the list, except the one the client is looking at. */
@@ -733,13 +820,38 @@ export class SessionRegistry {
 		const session = await this.open(id);
 		if (session.running) throw new RequestError("conflict", "The session is still working.");
 		await this.engine.resources.prepare(id);
-		await session.conversation.submit({ type: "continue", requestId: clientMessageId }, context);
+		const chat = session.conversation;
+		await chat.commit(async (tx) => {
+			if (await tx.submissionByRequest(chat.id, clientMessageId)) return;
+			const live = await tx.doc(LiveDoc, chat.id);
+			const previous = live.runFailure?.inputs[0];
+			const state = await tx.doc(WorkflowDoc, chat.id);
+			const submission = await chat.admit(tx, { type: "continue", requestId: clientMessageId });
+			// A continue may also deliver queued messages. Only adopt the prior list on
+			// an unambiguous direct retry of its owner, never for a new instruction.
+			const todo = state.todo;
+			if (
+				!previous ||
+				live.run?.inputs[0] !== submission ||
+				!todo ||
+				todo.runId !== String(previous) ||
+				todoProgress(todo.items).finished ||
+				this.engine.planMode(id).active
+			)
+				return;
+			todo.runId = String(submission);
+			todo.callId = `resume:${submission}`;
+			await tx.appendEntry(chat.id, {
+				kind: "argonium.task-resume",
+				data: { callId: todo.callId, snapshot: taskSnapshot(todo) },
+			});
+		}, context);
 		return "started" as const;
 	}
 
 	/** Replace a user message: the session goes back to just before it and runs `text` from there. */
 	async editMessage(id: string, itemId: string, text: string, clientMessageId: string, author?: string) {
-		const session = await this.open(id);
+		const session = await this.complete(id);
 		// Don't rewind and discard the visible branch to execute a control command.
 		if (goalCommand(text))
 			throw new RequestError("bad_request", "Send /goal commands as new messages. To change a goal use /goal edit.");
@@ -760,7 +872,7 @@ export class SessionRegistry {
 
 	/** Show the previous or next version of an edited user message, with what followed it. */
 	async switchBranch(id: string, itemId: string, direction: -1 | 1) {
-		const session = await this.open(id);
+		const session = await this.complete(id);
 		if (session.running) throw new RequestError("conflict", "The session is still working.");
 		const users = session.state.items.filter((candidate) => candidate.kind === "user");
 		const ordinal = users.findIndex((candidate) => candidate.id === itemId);
@@ -777,7 +889,7 @@ export class SessionRegistry {
 
 	/** A new session holding this one's transcript up to just before a user message; returns that message's text. */
 	async fork(id: string, itemId: string) {
-		const session = await this.open(id);
+		const session = await this.complete(id);
 		const item = session.state.items.find((candidate) => candidate.id === itemId);
 		if (item?.kind !== "user" || !item.entryId) throw new RequestError("not_found", "No such message in this session.");
 		const before = entryBefore(session.view, item.entryId);
@@ -880,7 +992,18 @@ export class SessionRegistry {
 	}
 
 	async images(id: string, target: { itemId?: string; toolCallId?: string }): Promise<ImageData[]> {
-		return imagesOf((await this.open(id)).view, target);
+		const session = await this.open(id, true);
+		const images = imagesOf(session.view, target);
+		if (images.length || !session.state.history) return images;
+		const chat = session.conversation;
+		const max = Number((target.itemId ?? session.state.history.before).slice(1));
+		if (!Number.isSafeInteger(max) || max < 1) return [];
+		for await (const entries of reverseEntries(chat, context, max)) {
+			if (chat !== session.conversation) return [];
+			const older = imagesOf({ entries, docs: {} }, target);
+			if (older.length || target.itemId) return older;
+		}
+		return [];
 	}
 
 	/** The default permission mode or the offered models changed: loaded sessions show the new state. */
@@ -1056,7 +1179,7 @@ export class SessionRegistry {
 
 	/** Go to a node of the session tree: show the branch that ends there, or start a new one from it. */
 	async navigateTree(id: string, targetId: string, toLatestLeaf: boolean) {
-		const session = await this.open(id);
+		const session = await this.complete(id);
 		if (session.running) throw new RequestError("conflict", "The session is still working.");
 		const tree = await this.tree(id);
 		const target = navigationTarget(tree, targetId, toLatestLeaf);

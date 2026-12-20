@@ -53,7 +53,7 @@ function Frame({ session }: { session: SessionState }) {
 		session.items.length === 0 && !session.retry && !sending && session.status === "idle" && !session.compacting;
 
 	const [renaming, setRenaming] = useState<string>();
-	const firstUser = session.items.find((i) => i.kind === "user");
+	const firstUser = session.history ? undefined : session.items.find((i) => i.kind === "user");
 	const headerTitle =
 		(session.name ? titleText(session.name) : undefined) ??
 		(firstUser?.kind === "user" ? titleText(firstUser.text.split("\n")[0] ?? "").slice(0, 80) : undefined) ??

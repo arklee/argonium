@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GoalState, SessionEvent } from "@argonium/shared";
+import { prepareResponsesPrompt } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { fauxAssistantMessage as answer, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "./config.ts";
 import { context, openEngine } from "./engine.ts";
@@ -118,6 +120,63 @@ function check(name: string, test: (s: Awaited<ReturnType<typeof fixture>>, root
 	}, 15000);
 }
 
+check("appends Plan and Goal changes without rewriting incremental Responses input", async (s) => {
+	const requests: { prefix: string[]; folded: string; tools: string[]; system: string }[] = [];
+	const send = async (text: string) => {
+		s.fake.appendResponses([
+			(request, _, __, model) => {
+				const incremental = prepareResponsesPrompt(model, request, new Set(), {
+					supportsMidConvoSystemMessages: true,
+					supportsAdditionalTools: true,
+				});
+				const folded = prepareResponsesPrompt(model, request, new Set());
+				requests.push({
+					prefix: incremental.input.map((item) => JSON.stringify(item)),
+					folded: JSON.stringify(folded.input[0]),
+					tools: getCurrentTools(request.messages).map((tool) => tool.name),
+					system: getCurrentSystemPrompt(request.messages),
+				});
+				return answer("ok");
+			},
+		]);
+		await s.prompt(text);
+		await s.idle();
+		return requests.at(-1)!;
+	};
+	const initial = await send("ordinary request");
+	expect(initial.tools).not.toContain("get_goal");
+	expect(initial.tools).not.toContain("update_goal");
+	await s.engine.setPlanMode(s.chat.id, true);
+	const plan = await send("inspect");
+	expect(plan.system).toContain("<plan_mode>");
+	expect(plan.tools).not.toContain("job_input");
+	expect(plan.tools).not.toContain("bash");
+	await s.engine.setPlanMode(s.chat.id, false);
+	const normal = await send("resume");
+	expect(normal.tools.toSorted()).toEqual(initial.tools.toSorted());
+	expect(normal.system).not.toContain("<plan_mode>");
+	const goal = await send("/goal --tokens 1 check");
+	expect(goal.system).toContain("<goal>");
+	expect(goal.tools.toSorted()).toEqual([...normal.tools, "get_goal", "update_goal"].toSorted());
+	const done = await send("ordinary request again");
+	expect(done.system).not.toContain("<goal>");
+	expect(done.tools.toSorted()).toEqual(initial.tools.toSorted());
+	s.engine.settings.update({ argon: { codemode: true } });
+	const hybrid = await send("enable scripts");
+	expect(hybrid.tools).toContain("codemode");
+	expect(hybrid.tools).toContain("read");
+	s.engine.settings.update({ argon: { codemode: "only" } });
+	const only = await send("scripts only");
+	expect(only.tools).not.toContain("read");
+	expect(only.system).toContain("read(args:");
+	for (const [i, after] of requests.entries()) {
+		if (!i) continue;
+		const before = requests[i - 1]!;
+		expect(after.folded).not.toBe(before.folded);
+		expect(after.prefix.slice(0, before.prefix.length)).toEqual(before.prefix);
+	}
+});
+
 check("only briefs background jobs when a goal is admitted", async ({ engine, chat, prompt, fake, idle }) => {
 	const job = {
 		id: "job-1",
@@ -188,6 +247,8 @@ check(
 		expect(chat.running).toBe(false);
 		expect(fake.state.callCount).toBe(2);
 		const edited = todo()!;
+		expect(edited.listId).toBe(original.listId);
+		expect(edited.runId).toBe(original.runId);
 		expect(chat.state.tools[callId]?.todo?.items).toEqual(edited.items);
 		fake.appendResponses([
 			plan("completed"),
@@ -206,6 +267,8 @@ check(
 		expect(Object.values(chat.state.tools).map((t) => t.status)).toEqual(["done", "error", "done", "done"]);
 		expect(todo()?.items[0]).toMatchObject({ id, description: "All suites", status: "completed" });
 		expect(todo()?.items[1]?.status).toBe("in_progress");
+		expect(todo()?.listId).toBe(original.listId);
+		expect(todo()?.runId).not.toBe(original.runId);
 		expect(chat.state.tools[callId]?.todo?.items).toEqual(edited.items);
 		expect(chat.state.tools[todo()!.callId!]?.todo?.items).toEqual(todo()?.items);
 		expect(chat.userMessages().count).toBe(2);
@@ -442,6 +505,77 @@ check(
 	},
 );
 
+it("reattaches stopped work after restart only on explicit resume, preserving user edits", async () => {
+	const root = mkdtempSync(join(tmpdir(), "argonium-resume-tasks-"));
+	const first = await fixture(root);
+	let stopped: TodoState;
+	try {
+		first.fake.appendResponses([plan("failed"), ask()]);
+		await first.prompt("verify");
+		await vi.waitFor(() => expect(first.chat.state.pendingInteractions).toHaveLength(1));
+		await first.registry.abort(first.chat.id);
+		await first.idle();
+		stopped = first.todo()!;
+		expect(stopped.listId).toEqual(expect.any(String));
+		expect(stopped.runId).toEqual(expect.any(String));
+	} finally {
+		await first.close();
+	}
+	const s = await fixture(root, first.chat.id);
+	try {
+		await s.idle();
+		expect(s.fake.state.callCount).toBe(0);
+		expect(s.todo()).toEqual(stopped);
+		let system = "";
+		s.fake.appendResponses([
+			({ messages }) => {
+				system = getCurrentSystemPrompt(messages);
+				return answer("four");
+			},
+		]);
+		await s.prompt("what is two plus two?");
+		await s.idle();
+		expect(system).toContain("resume:true");
+		expect(s.todo()).toEqual(stopped);
+		await s.registry.extensionCall(
+			s.chat.id,
+			TODO,
+			"edit",
+			{ expectedRevision: stopped.actionRevision, changes: [{ step: "private task title", status: "skipped" }] },
+			"owner",
+		);
+		await vi.waitFor(() => expect(s.todo()?.userEdited).toBe(true));
+		const edited = s.todo()!;
+		s.fake.appendResponses([tool("edit_tasks", {}), answer("one failure")]);
+		await s.prompt("show status only");
+		await s.idle();
+		expect(s.todo()).toEqual(edited);
+		expect(Object.values(s.chat.state.tools).at(-1)?.todo).toBeUndefined();
+		s.fake.appendResponses([
+			({ messages }) => {
+				system = getCurrentSystemPrompt(messages);
+				return tool("edit_tasks", { resume: true });
+			},
+			answer("ready"),
+		]);
+		await s.prompt("continue verification");
+		await s.idle();
+		expect(system).toContain("<task_updates>");
+		expect(system).not.toContain("private task title");
+		const resumed = s.todo()!;
+		const runId = resumed.runId;
+		expect(resumed.callId).not.toBe(stopped.callId);
+		expect(resumed.runId).not.toBe(stopped.runId);
+		expect(resumed).toEqual({ ...edited, runId, callId: resumed.callId });
+		expect(s.chat.state.tools[resumed.callId!]?.todo).toEqual({ listId: stopped.listId, runId, items: edited.items });
+		expect(s.chat.state.tools[stopped.callId!]?.todo?.runId).toBe(stopped.runId);
+		expect(s.fake.state.callCount).toBe(5);
+	} finally {
+		await s.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 15000);
+
 it("restarts with interrupted goals paused, never restarting a tool or authorizing a new model request", async () => {
 	const root = mkdtempSync(join(tmpdir(), "argonium-restored-goal-"));
 	const first = await fixture(root);
@@ -464,3 +598,59 @@ it("restarts with interrupted goals paused, never restarting a tool or authorizi
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 10000);
+
+check(
+	"Continue reattaches a stopped checklist without a user message or rewriting its original snapshot",
+	async (s) => {
+		s.fake.appendResponses([plan("in_progress"), ask(), plan("completed"), answer("done")]);
+		await s.prompt("start");
+		await vi.waitFor(() => expect(s.chat.state.pendingInteractions).toHaveLength(1));
+		const before = s.todo()!;
+		await s.registry.abort(s.chat.id);
+		await s.idle();
+		await vi.waitFor(() => expect(s.chat.state.items.at(-1)).toMatchObject({ stopReason: "aborted" }));
+		await s.registry.continue(s.chat.id, "resume");
+		await s.idle();
+		const after = s.todo()!;
+		expect(after.listId).toBe(before.listId);
+		expect(after.runId).not.toBe(before.runId);
+		expect(after.items[0]?.status).toBe("completed");
+		expect(s.chat.userMessages().count).toBe(1);
+		expect(s.chat.state.tools[before.callId!]?.todo?.items).toEqual(before.items);
+		const resume = s.chat.state.items.find((item) => item.kind === "assistant" && item.todoResume);
+		expect(resume).toMatchObject({
+			todoResume: { snapshot: { runId: after.runId, listId: before.listId, items: before.items } },
+		});
+	},
+);
+
+it("only moves a checklist for a steer delivered inside its run, including after reloading the transcript", async () => {
+	const root = mkdtempSync(join(tmpdir(), "argonium-todo-steer-"));
+	const s = await fixture(root);
+	const { id } = s.chat;
+	try {
+		s.fake.appendResponses([plan("in_progress"), ask(), answer("adjusted"), answer("other question")]);
+		await s.prompt("start");
+		await vi.waitFor(() => expect(s.chat.state.pendingInteractions).toHaveLength(1));
+		await s.registry.prompt(id, "steer", "add coverage", true, [], "owner");
+		await s.registry.respond(id, s.chat.state.pendingInteractions[0]!.id, { cancelled: true });
+		await s.idle();
+		await s.registry.prompt(id, "next", "unrelated", true, [], "owner");
+		await s.idle();
+	} finally {
+		await s.close();
+	}
+	const restored = await fixture(root, id);
+	try {
+		const users = restored.chat.state.items.filter((item) => item.kind === "user");
+		const todo = restored.todo()!;
+		expect(users.map((u) => u.todoCarry)).toEqual([
+			undefined,
+			{ callId: todo.callId, snapshot: { listId: todo.listId, runId: todo.runId, items: todo.items } },
+			undefined,
+		]);
+	} finally {
+		await restored.close();
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 15000);

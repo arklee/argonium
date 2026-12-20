@@ -243,9 +243,32 @@ export type InteractionResult =
 
 /** A turn's task list at this point in its history, without live editing authority. */
 export type TodoSnapshot = {
-	items: { id?: string; step: string; description?: string; status: "pending" | "in_progress" | "completed" }[];
+	/** Stable across edits; absent on old recordings. */
+	listId?: string;
+	/** First durable submission of the execution that adopted this list, not the latest tool call. */
+	runId?: string;
+	items: {
+		id?: string;
+		step: string;
+		description?: string;
+		status: "pending" | "in_progress" | "completed" | "skipped" | "failed";
+	}[];
 	explanation?: string;
 };
+
+/** Skipped work isn't a success or part of the denominator. Failures still need attention. */
+export function todoProgress(items: TodoSnapshot["items"]) {
+	let done = 0;
+	let skipped = 0;
+	let failed = 0;
+	for (const { status } of items) {
+		if (status === "completed") done++;
+		else if (status === "skipped") skipped++;
+		else if (status === "failed") failed++;
+	}
+	const total = items.length - skipped;
+	return { done, total, skipped, failed, finished: items.length > 0 && done === total };
+}
 
 export interface ToolCallState {
 	todo?: TodoSnapshot;
@@ -294,6 +317,8 @@ export interface ExtensionToolView {
 export type TranscriptItem =
 	| {
 			kind: "user";
+			/** A steer actually delivered inside the execution, never merely queued. */
+			todoCarry?: { callId: string; snapshot: TodoSnapshot };
 			id: string;
 			/** Persisted session entry ID; matches `id` for loaded history and is attached once saved for live items. */
 			entryId?: string;
@@ -305,6 +330,8 @@ export type TranscriptItem =
 	  }
 	| {
 			kind: "assistant";
+			/** Explicit Continue starts a new execution without inventing a user message. */
+			todoResume?: { callId: string; snapshot: TodoSnapshot };
 			id: string;
 			/** Persisted session entry ID; matches `id` for loaded history and is attached once saved for live items. */
 			entryId?: string;

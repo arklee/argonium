@@ -27,6 +27,7 @@ import {
 	type SessionState,
 	type SessionSummary,
 	type SessionTreeSnapshot,
+	sessionUserCount,
 	socketFor,
 	type ThinkingLevel,
 	WebSocketAgentClient,
@@ -70,6 +71,9 @@ interface AppState {
 	sessionStates: Record<string, SessionState>;
 	activeSessionId: string | undefined;
 	voiceSessionId?: string;
+	voiceCapability?: "audio.live" | "audio.transcribe";
+	/** Append on the origin's next mount; never replace a draft or share a blank folder's key. */
+	dictationDrafts: Record<string, { text: string; cwd: string; environmentId: string }>;
 	projects: ProjectPrefs[];
 	search: string;
 	unloadedSessions: Record<string, true>;
@@ -157,16 +161,33 @@ export function getClient(): AgentClient {
 	return client;
 }
 
+/** A page belongs to its mirror, not to whichever session happens to be active on arrival. */
+export async function loadHistory(id: string, all = false) {
+	const source = mirror;
+	if (!source) return false;
+	do {
+		if (!(await source.loadEarlier(id)) || mirror !== source) return false;
+	} while (all && source.get(id)?.history && useApp.getState().activeSessionId === id);
+	return true;
+}
+
 /** Reserve the already attached session synchronously, within the microphone click gesture. */
-export function reserveVoiceSession(sessionId: string, controller: AbortController) {
-	const { connection, activeSessionId, voiceSessionId, sessionStates, unloadedSessions } = useApp.getState();
+export function reserveVoiceSession(
+	sessionId: string,
+	controller: AbortController,
+	capability: "audio.live" | "audio.transcribe" = "audio.live",
+) {
+	const { connection, activeSessionId, voiceSessionId, sessionStates, unloadedSessions, syncingSessions, environment } =
+		useApp.getState();
 	const origin = sessionStates[sessionId];
 	if (
 		!retention ||
 		voiceSessionId ||
 		activeSessionId !== sessionId ||
 		connection?.status !== "connected" ||
-		!connection.capabilities.includes("audio.live") ||
+		!connection.capabilities.includes(capability) ||
+		environment?.id !== connection.environment.id ||
+		(capability === "audio.transcribe" && syncingSessions[sessionId]) ||
 		!origin ||
 		origin.readOnly ||
 		unloadedSessions[sessionId] ||
@@ -189,6 +210,8 @@ export function reserveVoiceSession(sessionId: string, controller: AbortControll
 			!s.sessions.some((item) => item.sessionId === sessionId);
 		if (
 			s.connection !== connection ||
+			s.environment?.id !== environment.id ||
+			(capability === "audio.transcribe" && s.syncingSessions[sessionId]) ||
 			removed ||
 			!state ||
 			state.cwd !== cwd ||
@@ -209,18 +232,24 @@ export function reserveVoiceSession(sessionId: string, controller: AbortControll
 			offApp();
 			offUsers();
 			release();
-			useApp.setState({ voiceSessionId: undefined });
+			useApp.setState({ voiceSessionId: undefined, voiceCapability: undefined });
 		},
 		{ once: true },
 	);
-	useApp.setState({ voiceSessionId: sessionId });
-	return true;
+	useApp.setState({ voiceSessionId: sessionId, voiceCapability: capability });
+	return !controller.signal.aborted;
 }
 
 /** No attach or snapshot reload: even a new, unlisted voice session is still held. */
-export function returnToVoiceSession() {
-	const { voiceSessionId: id, sessionStates, environment } = useApp.getState();
-	if (!id || !sessionStates[id]) return;
+export function returnToVoiceSession(id: string | undefined = useApp.getState().voiceSessionId): void {
+	const { voiceSessionId, dictationDrafts, sessionStates, environment, sessions, openSession } = useApp.getState();
+	if (!id || (id !== voiceSessionId && dictationDrafts[id]?.environmentId !== environment?.id)) return;
+	if (!sessionStates[id]) {
+		// A completed background draft can outlive the mirror's retention hold.
+		const summary = sessions.find((item) => item.sessionId === id);
+		if (summary) void openSession(summary);
+		return;
+	}
 	navigationEpoch++;
 	useApp.setState({ activeSessionId: id, openingSession: false });
 	const path = sessionStates[id].sessionPath;
@@ -365,6 +394,13 @@ export const useApp = create<AppState>((set, get) => ({
 		const s = get();
 		if (s.openingSession) return;
 		const epoch = ++navigationEpoch;
+		// Blank origins are not listed. Prefer the exact session, not another blank in the same folder.
+		for (const [id, draft] of Object.entries(s.dictationDrafts).reverse()) {
+			const state = s.sessionStates[id];
+			if (!state || state.items.length || state.readOnly || state.status !== "idle" || mirror?.isUnloaded(id)) continue;
+			if (draft.environmentId !== s.environment?.id || draft.cwd !== state.cwd) continue;
+			if (!requested || requested === targetOf(state)) return returnToVoiceSession(id);
+		}
 		// No folder asked for: the folder with an unsent new-session draft wins, so "New session" brings it back.
 		const target =
 			requested ??
@@ -409,6 +445,7 @@ export const useApp = create<AppState>((set, get) => ({
 	syncingSessions: {},
 	unseenSessions: {},
 	composerDrafts: {},
+	dictationDrafts: {},
 	sessionStates: {},
 	activeSessionId: undefined,
 	models: [],
@@ -424,7 +461,7 @@ export const useApp = create<AppState>((set, get) => ({
 			// A relay URL gets an end-to-end encrypted tunnel; a direct one the plain socket.
 			WebSocketImpl: socketFor(config.url, config.token),
 		});
-		mirror = new SessionMirror(client);
+		mirror = new SessionMirror(client, { paged: true });
 		const c = client;
 		const m = mirror;
 		let lastInstanceId: string | undefined;
@@ -486,7 +523,7 @@ export const useApp = create<AppState>((set, get) => ({
 						: updateUnseenFromState(s.unseenSessions, sessionId, s.sessionStates[sessionId], state, activeSessionId);
 				let sendingPrompt = s.sendingPrompt;
 				if (sendingPrompt?.sessionId === sessionId) {
-					const userCount = state ? state.items.reduce((n, item) => n + Number(item.kind === "user"), 0) : -1;
+					const userCount = state ? sessionUserCount(state) : -1;
 					if (!state || state.status === "running" || userCount !== sendingPrompt.userCount) {
 						sendingPrompt = undefined;
 					}
@@ -527,8 +564,34 @@ export const useApp = create<AppState>((set, get) => ({
 		};
 		disposers.push(discardPendingStates);
 
+		// A finished transcript can await a remount after the microphone hold ends.
+		// Losing an idle mirror is fine; losing the account or the saved session isn't.
+		const pruneDictations = (drop: (id: string, cwd: string) => boolean) => {
+			const drafts = get().dictationDrafts;
+			const kept = Object.entries(drafts).filter(([id, draft]) => !drop(id, draft.cwd));
+			if (kept.length !== Object.keys(drafts).length) set({ dictationDrafts: Object.fromEntries(kept) });
+		};
 		disposers.push(
+			useUsers.subscribe((next, prev) => {
+				if (!Object.keys(get().dictationDrafts).length) return;
+				const me = next.users.find((u) => u.current);
+				const changed = me?.id !== prev.users.find((u) => u.current)?.id;
+				pruneDictations((_, cwd) => changed || !canWorkIn(me, next.loaded, cwd));
+			}),
 			useApp.subscribe((s, prev) => {
+				if (
+					s.sessions !== prev.sessions ||
+					s.environment?.id !== prev.environment?.id ||
+					s.connection?.status === "failed"
+				) {
+					pruneDictations(
+						(id) =>
+							s.environment?.id !== prev.environment?.id ||
+							s.connection?.status === "failed" ||
+							(prev.sessions.some((item) => item.sessionId === id && item.messageCount > 0) &&
+								!s.sessions.some((item) => item.sessionId === id)),
+					);
+				}
 				if (s.activeSessionId !== prev.activeSessionId) notifications?.viewed();
 				if (s.activeSessionId !== prev.activeSessionId && s.activeSessionId) cache.touch(s.activeSessionId);
 				else if (s.activeSessionId !== prev.activeSessionId || s.sendingPrompt !== prev.sendingPrompt) cache.schedule();
@@ -538,11 +601,13 @@ export const useApp = create<AppState>((set, get) => ({
 				// reduces every event; only the store update is coalesced to one per frame. New, removed and
 				// non-running states apply at once so code awaiting attach/open sees them synchronously.
 				const previous = get().sessionStates[sessionId];
+				if (state && (state.readOnly || (previous && previous.cwd !== state.cwd)))
+					pruneDictations((id) => id === sessionId);
 				if (!state || m.isUnloaded(sessionId)) useSidePanel.getState().forgetViews(sessionId);
 				if (!state) cache.forget(sessionId);
 				else if (!previous) cache.touch(sessionId);
 				else if (state.status === "idle") cache.schedule();
-				if (state && previous && state.status === "running") {
+				if (state && previous && state.status === "running" && state.history === previous.history) {
 					pendingStates.set(sessionId, state);
 					schedulePendingFlush();
 					return;
@@ -618,6 +683,7 @@ export const useApp = create<AppState>((set, get) => ({
 						sessions: [],
 						projects: [],
 						composerDrafts: {},
+						dictationDrafts: {},
 						search: "",
 					});
 					void useUsers.getState().refresh(c);
@@ -711,6 +777,7 @@ export const useApp = create<AppState>((set, get) => ({
 			syncingSessions: {},
 			unseenSessions: {},
 			composerDrafts: {},
+			dictationDrafts: {},
 			sendingPrompt: undefined,
 		});
 	},
@@ -1096,7 +1163,7 @@ export const useApp = create<AppState>((set, get) => ({
 			// Queued prompts (steer / follow-up) show in the queue, and commands may never become a message.
 			const sending =
 				state && state.status === "idle" && !text.startsWith("/")
-					? { sessionId, text, userCount: state.items.filter((item) => item.kind === "user").length }
+					? { sessionId, text, userCount: sessionUserCount(state) }
 					: undefined;
 			if (sending) set({ sendingPrompt: sending });
 			try {

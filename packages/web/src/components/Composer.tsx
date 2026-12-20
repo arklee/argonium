@@ -20,7 +20,7 @@ import { matchBuiltin } from "@/lib/builtin-commands";
 import { commandDraft } from "@/lib/command-draft";
 import { editedText, type Suggestion, textEdit } from "@/lib/composer-completion";
 import { registerComposer, useComposerTarget } from "@/lib/composer-insert";
-import { draftKey, loadDraft, saveDraft } from "@/lib/drafts";
+import { composerDraftKey, loadDraft, saveDraft } from "@/lib/drafts";
 import {
 	type FileAttachment,
 	fileReference,
@@ -40,7 +40,8 @@ import { useApp } from "@/stores/app";
 export function Composer({ session }: { session: SessionState }) {
 	const { t } = useTranslation();
 	const environmentId = useApp((s) => s.environment?.id);
-	const storedDraftKey = draftKey(session);
+	const [blankKey] = useState(() => composerDraftKey(session, useApp.getState().sessionStates));
+	const storedDraftKey = session.items.length && session.sessionPath ? session.sessionPath : blankKey;
 	const [initialDraft] = useState(() => loadDraft(environmentId, storedDraftKey));
 	const [initialInlineFiles] = useState<FileAttachment[]>(() =>
 		initialDraft.files
@@ -140,7 +141,8 @@ export function Composer({ session }: { session: SessionState }) {
 			insert(text, mode) {
 				const editor = editorRef.current;
 				if (!editor) return false;
-				editor.insertText(text, mode === "transcript" ? { latinSpacing: true } : { spacer: true });
+				if (mode === "appendTranscript") editor.setCursor(Number.MAX_SAFE_INTEGER);
+				editor.insertText(text, mode ? { latinSpacing: true } : { spacer: true });
 				return true;
 			},
 			addPath(item, signal) {

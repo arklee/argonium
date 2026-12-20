@@ -8,6 +8,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type {
 	FileDiff,
+	HistoryCursor,
 	InteractionResponse,
 	PermissionMode,
 	PermissionRule,
@@ -15,6 +16,7 @@ import type {
 	SessionRunOutcome,
 	UsageInfo,
 } from "@argonium/shared";
+import { todoProgress } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import { clampThinkingLevel, type Message, type Tool } from "@earendil-works/pi-ai";
@@ -64,6 +66,7 @@ import { windowsShell } from "./exec/windows.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
 import { changesFiles, FILE_VERSIONS, fileDenial, fileOperation } from "./file-operations.ts";
 import { goalExtension, goalTools, settleGoal } from "./goal.ts";
+import { HISTORY_WINDOW, HistoryWindow, reverseEntries } from "./history.ts";
 import {
 	ASK,
 	askPrompts,
@@ -105,15 +108,16 @@ import {
 import { editTasksTool, todoTool } from "./todo.ts";
 import { configureToolDescriptions, requestWithDescriptions, wantsDescriptions } from "./tool-descriptions.ts";
 import {
-	planToolReplay,
 	scriptDeclaration,
 	scriptModeWraps,
 	scriptOnlySection,
 	toolRules,
+	type WorkflowPhase,
 	withGuidelines,
+	workflowToolReplay,
 } from "./tool-prompt.ts";
-import { applyCommand, type WorkflowCommand } from "./workflow-commands.ts";
-import { charge, restoreWorkflow, trackGoalWork, WORKFLOW, WorkflowDoc } from "./workflow-state.ts";
+import { applyCommand, carryTasks, type WorkflowCommand } from "./workflow-commands.ts";
+import { charge, restoreWorkflow, trackGoalWork, WORKFLOW, type Workflow, WorkflowDoc } from "./workflow-state.ts";
 import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
 
 export const context = BACKGROUND_CONTEXT;
@@ -142,6 +146,8 @@ export interface SessionRecord {
 	messageCount: number;
 	/** Last projected idle result on this branch. Missing on older indexes and while changing branches. */
 	result?: SessionRunOutcome | "stopped" | "idle" | "running";
+	/** Durable tail whose user count and first message the long-session index describes. */
+	historyHead?: string;
 	createdAt: number;
 	modifiedAt: number;
 	lastPromptAt?: number;
@@ -253,8 +259,12 @@ export interface Engine {
 	sendPending(id: string, submissionId: string, runId: string | null): Promise<"sent" | "stale" | "busy">;
 	abortSession(id: string, conversation: Conversation): Promise<void>;
 	withdraw(submissionIds: readonly unknown[]): Promise<void>;
-	/** Watch one conversation's whole transcript; `listener` gets the first value, then every later one. */
-	watch(conversation: Conversation, listener: (view: DurableView) => void): Promise<() => Promise<void>>;
+	/** Watch a conversation from its trusted tail or, without a checkpoint, the entire transcript. */
+	watch(
+		conversation: Conversation,
+		listener: (view: DurableView, history?: HistoryCursor) => void,
+		summary?: { count: number; head?: string },
+	): Promise<() => Promise<void>>;
 	/**
 	 * Start a compaction. False when it ended at once with nothing to summarize: the conversation is still shorter
 	 * than what a compaction keeps. True while it is still working, which the session state shows.
@@ -507,20 +517,24 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				// From the session's conversation as it stood before the message that holds this call: everything
 				// there is complete, and what the model is sent for it is what it was sent before.
 				const parent = await harness.conversation(index[sessionId]!.conversationId as never, context);
-				const watching = await parent!.watch(context, { min: 5000, max: 10000 });
-				const entries = (watching.value as unknown as DurableView).entries;
-				await watching.stop();
-				const calling = entries.findLastIndex((entry) =>
-					(entry.model ?? []).some(
-						(message) =>
-							Array.isArray(message.content) &&
-							message.content.some(
-								(block: { type?: string; id?: unknown }) =>
-									block.type === "toolCall" && String(block.id) === options.forkAt,
-							),
-					),
-				);
-				const before = calling > 0 ? entries[calling - 1] : undefined;
+				let found = false;
+				let before: DurableView["entries"][number] | undefined;
+				search: for await (const page of reverseEntries(parent!, context)) {
+					for (const entry of page) {
+						if (found) {
+							before = entry;
+							break search;
+						}
+						found = (entry.model ?? []).some(
+							(message) =>
+								Array.isArray(message.content) &&
+								message.content.some(
+									(block: { type?: string; id?: unknown }) =>
+										block.type === "toolCall" && String(block.id) === options.forkAt,
+								),
+						);
+					}
+				}
 				if (before)
 					return {
 						conversation: (await parent!.fork(
@@ -724,7 +738,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		...(isError ? { isError: true } : {}),
 		output: [{ type: "text" as const, text }],
 	});
-	const agentTool = defineTool({
+	const startAgent = defineTool({
 		name: SUBAGENT,
 		callers: ["model"],
 		// Run again after a restart, the call finds the subagent it started.
@@ -785,6 +799,11 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			return textResult(describeSubagent(ended), ended.status !== "completed");
 		},
 	});
+	const agentTool = withGuidelines(
+		startAgent,
+		"Use Agent for broad investigations, substantial independent subtasks or explicit delegation requests. Handle known-path reads, targeted searches and small fixes directly.",
+		"Launch independent agents together. Set run_in_background: false only if blocked on the result.",
+	);
 	const subagentResultTool = defineTool({
 		name: SUBAGENT_RESULT,
 		callers: ["model"],
@@ -850,25 +869,33 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			delete selection.next;
 		}, context);
 	}
-	// Resolve from the active conversation, never from a queued model change or a provider's display name.
 	// Ordinary writable forks share the parent prefix for caching. Never share it for research,
 	// even after the parent approves a plan. Execution permissions are always checked as the child.
 	const sharesParentPrompt = (conversationId: unknown) => {
 		const child = childOf(conversationId);
 		return child?.inheritContext && !child.readOnly && !index[sessionOfConversation(conversationId)]?.planMode;
 	};
-	const toolView = (conversationId: unknown, model?: ModelChoice, plan?: boolean) => {
+	const currentPhase = (conversationId: unknown, state?: Workflow): WorkflowPhase => {
+		if (index[sessionOfConversation(conversationId)]?.planMode) return "plan";
+		if (!mainConversation(conversationId) || !state?.run) return "ordinary";
+		if (state.run.reporting) return "report";
+		return state.goal?.status === "active" ? "goal" : "ordinary";
+	};
+	const toolView = (conversationId: unknown, model: ModelChoice | undefined, phase: WorkflowPhase) => {
 		const id = sessionOfConversation(conversationId);
 		const child = index[id]?.children?.find((c) => String(c.conversationId) === String(conversationId));
 		const limited = restricted(id, conversationId);
-		const planning = plan ?? !!index[id]?.planMode;
+		const planning = phase === "plan";
 		const main = mainConversation(conversationId);
+		const goal = main && phase === "goal";
 		const shared = child && sharesParentPrompt(conversationId);
 		const writable = planning ? main : !limited;
 		const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
 		const behavior = resolveHarness(model);
 		const visible = ({ name }: { name: string }) => {
+			if (phase === "report") return false;
 			if (child?.tools && name !== CODEMODE_TOOL_NAME && !child.tools.includes(name)) return false;
+			if (goalTools.some((tool) => tool.name === name)) return goal;
 			if (workflowNames.has(name)) return !planning && (main || !!shared);
 			if (name === EXIT_PLAN_MODE) return main && planning;
 			if (!main && !shared && (name === ASK || SUBAGENT_TOOLS.has(name))) return false;
@@ -883,11 +910,18 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		};
 		const describe = <T extends Tool>(tool: T): T => {
 			if (tool.name !== "bash") return tool;
+			const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
+			if (!goal) delete properties.goal_wait;
+			if (!main || goal) delete properties.wake_on_completion;
+			const parameters = { ...tool.parameters, properties };
 			if (!limited && !planning)
 				return powershell
-					? { ...tool, description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command") }
-					: tool;
-			const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
+					? {
+							...tool,
+							parameters,
+							description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command"),
+						}
+					: { ...tool, parameters };
 			delete properties.unsandboxed;
 			delete properties.justification;
 			return {
@@ -895,13 +929,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				description: powershell
 					? "Run a read-only Windows PowerShell command without network access."
 					: "Run a read-only Bash command without network access.",
-				parameters: { ...tool.parameters, properties },
+				parameters,
 			};
 		};
 		return { limited, visible, describe };
 	};
-	const scriptAgent = (conversationId: unknown, agent: Agent): Agent => {
-		const { visible, describe } = toolView(conversationId, agent.model);
+	const scriptAgent = (conversationId: unknown, agent: Agent, phase: WorkflowPhase): Agent => {
+		const { visible, describe } = toolView(conversationId, agent.model, phase);
 		return { ...agent, callable: agent.callable.filter(visible).map(describe).map(scriptDeclaration) };
 	};
 	// Requests, compaction and the context panel share this projection, never the delivery hooks.
@@ -910,18 +944,22 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		current: ModelChoice | undefined,
 		messages: readonly Message[],
 	) => {
-		const normal = toolView(conversationId, current, false);
-		const plan = toolView(conversationId, current, true);
-		const search = !normal.limited && (await services.route("search", current));
-		const image = !normal.limited && (await services.route("image"));
-		const replay = planToolReplay((tools, planning) => {
-			const { visible, describe } = planning ? plan : normal;
+		const views = {
+			ordinary: toolView(conversationId, current, "ordinary"),
+			plan: toolView(conversationId, current, "plan"),
+			goal: toolView(conversationId, current, "goal"),
+		};
+		const search = !views.ordinary.limited && (await services.route("search", current));
+		const image = !views.ordinary.limited && (await services.route("image"));
+		const replay = workflowToolReplay((tools, phase) => {
+			if (phase === "report") return [];
+			const { visible, describe } = views[phase];
 			return tools
 				.filter((tool) => {
 					if (!visible(tool)) return false;
 					if (tool.name === "web_search") return !!search;
 					if (tool.name === "url_context") return !!search && search.fetch;
-					if (tool.name === "codex_imagegen") return !planning && !!image;
+					if (tool.name === "codex_imagegen") return phase !== "plan" && !!image;
 					return true;
 				})
 				.map(describe);
@@ -941,10 +979,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				if (!record || record.deleted || record.parent) return;
 				return resources.skills.prompt(resources.state(id).skills);
 			}),
-			section("tool-rules", ({ conversationId, agent }) =>
-				toolRules(agent.tools.filter(toolView(conversationId, agent.model).visible)),
-			),
+			section("tool-rules", async ({ conversationId, agent, read }, ctx) => {
+				const phase = currentPhase(conversationId, await read.snapshot(WorkflowDoc, conversationId, ctx));
+				return toolRules(agent.tools.filter(toolView(conversationId, agent.model, phase).visible));
+			}),
 			section("rules", (input) => renderPrompt(input).rules),
+			section("addendum", (input) => renderPrompt(input).addendum),
 		],
 		hooks: [
 			// Code Mode can call registered tools even when absent from the request.
@@ -958,6 +998,17 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			}),
 			hook(GenerationTask, {
 				async beforeRequest(request, api, ctx) {
+					// A queued steer can still become a new run (stop-and-send, final boundary).
+					// Record the handoff only once Durable has placed it in the original run.
+					if (
+						mainConversation(api.conversationId) &&
+						request.messages.findLast((m) => m.role !== "system")?.role === "user"
+					) {
+						const conversationId = api.conversationId;
+						const live = await api.snapshot(LiveDoc, conversationId, ctx);
+						if (live?.run && live.run.inputs.length > 1)
+							await harness.commit((tx) => carryTasks(tx, conversationId, api.taskId), ctx);
+					}
 					// A passive report becomes delivered when the original goal actually takes its next request.
 					// Do not consume a later round of the same agent, or a report arriving after pause.
 					const id = sessionOfConversation(api.conversationId);
@@ -1244,9 +1295,23 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		sections: [
 			section("task_updates", async ({ conversationId, read }, ctx) => {
 				if (!workflowAllowed(conversationId)) return;
-				const todo = (await read.snapshot(WorkflowDoc, conversationId, ctx))?.todo;
-				if (todo?.userEdited)
-					return `The user edited the shared task list (revision ${todo.actionRevision}). Read edit_tasks before continuing related work. An edit does not authorize new work.`;
+				const state = await read.snapshot(WorkflowDoc, conversationId, ctx);
+				if (state?.run?.reporting) return;
+				const todo = state?.todo;
+				if (!todo?.items.length) return;
+				const edited = todo.userEdited
+					? `The user edited the shared task list (revision ${todo.actionRevision}). Read edit_tasks before continuing related work. An edit does not authorize new work.`
+					: "";
+				if (todoProgress(todo.items).finished) return edited || undefined;
+				const live = await read.snapshot(LiveDoc, conversationId, ctx);
+				if (live?.run && todo.runId === String(live.run.inputs[0]))
+					return (
+						edited ||
+						(todo.callId?.startsWith("resume:")
+							? "Continuing interrupted work. Read edit_tasks({}) for the existing checklist before proceeding."
+							: undefined)
+					);
+				return `${edited} An unfinished checklist exists. Only when continuing that work, use edit_tasks({resume:true}) or edit it directly. Ignore it for unrelated requests. It grants no authorization.`.trim();
 			}),
 			section("plan_mode", (input) => {
 				if (!mainConversation(input.conversationId)) return;
@@ -1387,8 +1452,11 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				const only = scriptOnly();
 				return {
 					...original,
-					render(input, ctx) {
-						const agent = scriptAgent(input.conversationId, input.agent);
+					async render(input, ctx) {
+						const state = await input.read.snapshot(WorkflowDoc, input.conversationId, ctx);
+						const phase = currentPhase(input.conversationId, state);
+						if (phase === "report") return;
+						const agent = scriptAgent(input.conversationId, input.agent, phase);
 						return only ? scriptOnlySection(agent) : original.render({ ...input, agent }, ctx);
 					},
 				};
@@ -1399,7 +1467,17 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				execute: (args, api, ctx) =>
 					tool.execute(
 						args,
-						{ ...api, agent: async (context) => scriptAgent(api.conversationId, await api.agent(context)) },
+						{
+							...api,
+							agent: async (context) => {
+								const state = await api.snapshot(WorkflowDoc, api.conversationId, context);
+								return scriptAgent(
+									api.conversationId,
+									await api.agent(context),
+									currentPhase(api.conversationId, state),
+								);
+							},
+						},
 						ctx,
 					),
 			})),
@@ -1520,7 +1598,10 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const writeRecord = async (id: string, record: SessionRecord) => {
 		const previous = index[id];
 		const bind = !record.parent && previous?.conversationId !== record.conversationId;
-		if (bind && previous) delete record.result;
+		if (bind && previous) {
+			delete record.result;
+			delete record.historyHead;
+		}
 		if (bind && !previous && !record.mcpChoices) record.mcpChoices = resources.defaults(record);
 		// Sharing follows one reviewed conversation. Branch changes must revoke it in the same commit.
 		if (record.archived || record.deleted || (previous && previous.conversationId !== record.conversationId))
@@ -1751,9 +1832,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			if (!findAgent(agentTypes(index[sessionId]!.cwd), target) && subagents.find(sessionId, target))
 				return { disposition: await subagents.steer(sessionId, target, text, key) };
 			const conversation = await harness.conversation(index[sessionId]!.conversationId as never, context);
-			const watching = await conversation!.watch(context, { min: 5000, max: 10000 });
-			const agent = (watching.value as unknown as DurableView).docs["pi.agent"] as { model?: ModelChoice } | undefined;
-			await watching.stop();
+			const agent = await harness.snapshot(AgentDoc, conversation!.id, context);
 			const known = subagents.list(sessionId).length;
 			const record = await launch(sessionId, {
 				type: target,
@@ -2006,6 +2085,15 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const drained = await harness.commit((tx) => drainShellSteers(tx, conversation.id), context);
 			for (const jobId of drained) jobs.releaseNotice(jobId);
 			await conversation.abort(context);
+			// A stop at a tool boundary has no partial model answer to mark aborted.
+			// Keep that break through retries, later questions and cold reloads.
+			await conversation.commit(async (tx) => {
+				const live = await tx.doc(LiveDoc, conversation.id);
+				if (live.run || live.runFailure?.reason !== "aborted") return;
+				const { todo } = await tx.doc(WorkflowDoc, conversation.id);
+				if (todo?.runId !== String(live.runFailure.inputs[0])) return;
+				await tx.appendEntry(conversation.id, { kind: "argonium.task-stop" });
+			}, context);
 		},
 		async withdraw(submissionIds) {
 			for (const submissionId of submissionIds) {
@@ -2013,10 +2101,9 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				await submission?.abort(context);
 			}
 		},
-		async watch(conversation, listener) {
-			// The protocol's clients keep the whole transcript for now, so the window is effectively unbounded.
-			// Paging through Durable's windowed view is a later protocol change.
-			const watch = await conversation.watch(context, { min: 5000, max: 10000 });
+		async watch(conversation, listener, summary) {
+			const window = new HistoryWindow(conversation, context);
+			const watch = await conversation.watch(context, HISTORY_WINDOW);
 			// Durable's conversation watch includes only built-in documents.
 			let selection = await harness.watchDoc(Selection, conversation.id, context);
 			let workflow = await harness.watchDoc(WorkflowDoc, conversation.id, context);
@@ -2028,7 +2115,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				selection ??= await harness.watchDoc(Selection, conversation.id, context);
 				workflow ??= await harness.watchDoc(WorkflowDoc, conversation.id, context);
 			}
-			const publish = async () => {
+			const update = async () => {
 				const view = watch.value as unknown as DurableView;
 				const chosen = selection?.value;
 				const run = (view.docs["pi.live"] as { run?: { inputs: number[] } } | undefined)?.run;
@@ -2040,15 +2127,27 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				if (meter && !run?.inputs.includes(meter.submission) && mainConversation(conversation.id))
 					await settleGoal(conversation, context);
 				// Always use the latest view after awaiting a commit; other watches may have advanced.
-				const latest = watch.value as unknown as DurableView;
-				listener({
-					...latest,
-					docs: {
-						...latest.docs,
-						...(selection?.value.next ? { "argonium.selection": selection.value } : {}),
-						[WORKFLOW]: workflow?.value,
+				const latest = watch.value;
+				const { entries, history } = await window.update(latest, summary);
+				listener(
+					{
+						entries,
+						docs: {
+							...latest.docs,
+							...(selection?.value.next ? { "argonium.selection": selection.value } : {}),
+							[WORKFLOW]: workflow?.value,
+						},
 					},
-				});
+					history,
+				);
+			};
+			// The three independent watches share one mutable Pi transcript. Serialize
+			// their merges, including the asynchronous fill of a spliced-out gap.
+			let pending = Promise.resolve();
+			const publish = () => {
+				const result = pending.then(update);
+				pending = result.catch(() => {});
+				return result;
 			};
 			await publish();
 			watch.start(async (call) => {
@@ -2131,9 +2230,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			for (const conversationId of conversationsOf(record.branches ?? [], record.conversationId)) {
 				const conversation = await harness.conversation(conversationId as never, context);
 				if (!conversation) continue;
-				const watch = await conversation.watch(context, { min: 5000, max: 10000 });
-				views.push({ conversationId, view: watch.value as unknown as DurableView });
-				await watch.stop();
+				const watch = await conversation.watch(context, HISTORY_WINDOW);
+				try {
+					const { entries } = await new HistoryWindow(conversation, context).update(watch.value);
+					views.push({ conversationId, view: { entries, docs: watch.value.docs } });
+				} finally {
+					await watch.stop();
+				}
 			}
 			return views;
 		},

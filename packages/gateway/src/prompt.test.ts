@@ -86,11 +86,17 @@ it("applies saved sections to the next actual model request, including on a fork
 		};
 		const initial = await send(chat);
 		expect(initial.sent).toContain(settings.prompt.defaults.preamble);
-		const custom = settings.savePrompt(0, { preamble: "Another role", rules: ["- Test rule"] })!;
+		expect(initial.sent).toContain("<model>\nYou are powered by the model gpt-5-test.\n</model>");
+		expect(initial.sent).not.toContain(model.provider);
+		expect(initial.sent).not.toContain("<addendum>");
+		const addendum = "Example:\n\n    - keep indentation";
+		const custom = settings.savePrompt(0, { preamble: "Another role", rules: ["- Test rule"], addendum })!;
+		expect(openSettings(config).prompt.overrides.addendum).toBe(addendum);
 		const changed = await send(chat);
 		expect(changed.tools).toEqual(initial.tools);
 		expect(changed.sent).toContain(promptSections(custom).role);
 		expect(changed.sent).toContain("<rules>\n- Test rule\n</rules>");
+		expect(changed.sent).toContain(`<addendum>\n${addendum}\n</addendum>`);
 		expect(changed.sent).not.toContain(settings.prompt.defaults.preamble);
 		await engine.setPlanMode(id, true);
 		const planning = await send(chat);
@@ -102,13 +108,14 @@ it("applies saved sections to the next actual model request, including on a fork
 		expect((await send(chat)).tools.toSorted()).toEqual(initial.tools.toSorted());
 		const view = await chat.context(context);
 		const fork = await chat.fork(view.entries.at(-1)!.id, { ownership: { kind: "ownerless" } }, context);
-		settings.savePrompt(custom.revision, { rules: [] });
+		settings.savePrompt(custom.revision, { rules: [], addendum: "  \n " });
 		expect(openSettings(config).prompt.overrides).toEqual({ rules: [] });
 		expect((await send(fork)).sent).not.toContain("<rules>");
 		expect((await send(chat)).sent).not.toContain("Test rule");
 		settings.savePrompt(settings.prompt.revision, settings.prompt.defaults);
 		const restored = await send(chat);
 		expect(restored.sent).toContain(settings.prompt.defaults.preamble);
+		expect(restored.sent).not.toContain("<addendum>");
 		expect(restored.sent).toContain(promptSections(settings.prompt).rules);
 		expect(JSON.parse(readFileSync(join(config.home, "settings.json"), "utf8")).prompt).toEqual({ revision: 3 });
 	} finally {

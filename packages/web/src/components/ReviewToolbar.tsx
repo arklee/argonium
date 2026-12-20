@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, ChevronDown, GitBranch, History, Maximize2, Minimize2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { DiffStat } from "@/components/DiffView";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +13,7 @@ import {
 import { titleText } from "@/lib/format";
 import { historyFor } from "@/lib/review-history";
 import { cn } from "@/lib/utils";
+import { loadHistory, useApp } from "@/stores/app";
 import { useSidePanel, type WorkspaceTab } from "@/stores/side-panel";
 
 export interface ReviewProps {
@@ -33,6 +35,7 @@ export function ReviewToolbar({
 	const { t } = useTranslation();
 	const onlyReview = useSidePanel((s) => s.tabs.length === 1);
 	const [turns, setTurns] = useState(() => historyFor(cwd));
+	const [loading, setLoading] = useState(false);
 	const current = turns.find((turn) => turn.key === page.key);
 	const turnLabel = (number: number) => t("chat.reviewTurn", { number: String(number) });
 	const toggle = expanded ? t("chat.reviewDock") : t("chat.reviewExpand");
@@ -57,7 +60,17 @@ export function ReviewToolbar({
 			<div className="inline-flex items-center gap-0.5 rounded-lg bg-muted/65 p-0.5 text-muted-foreground">
 				<DropdownMenu
 					onOpenChange={(open) => {
-						if (open) setTurns(historyFor(cwd));
+						if (!open) return;
+						setTurns(historyFor(cwd));
+						const { activeSessionId: id, sessionStates } = useApp.getState();
+						if (!id || !sessionStates[id]?.history) return;
+						setLoading(true);
+						void loadHistory(id, true)
+							.then(() => {
+								if (useApp.getState().activeSessionId === id) setTurns(historyFor(cwd));
+							})
+							.catch(() => toast.error(t("review.turnUnavailable")))
+							.finally(() => setLoading(false));
 					}}
 				>
 					<DropdownMenuTrigger asChild>
@@ -77,7 +90,9 @@ export function ReviewToolbar({
 						align="start"
 						className="max-h-[min(24rem,65vh)] w-[min(22rem,86vw)] border-border shadow-xl"
 					>
-						{!turns.length && <p className="p-3 text-xs text-muted-foreground">{t("chat.reviewEmpty")}</p>}
+						{(loading || !turns.length) && (
+							<p className="p-3 text-xs text-muted-foreground">{t(loading ? "common.loading" : "chat.reviewEmpty")}</p>
+						)}
 						{turns.map((turn) => (
 							<DropdownMenuItem
 								key={turn.key}

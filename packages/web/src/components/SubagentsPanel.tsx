@@ -1,18 +1,5 @@
 import type { SubagentRunItem } from "@argonium/shared";
-import {
-	AlertCircle,
-	ArrowLeft,
-	CheckCircle2,
-	ChevronRight,
-	Clock,
-	Inbox,
-	List,
-	Loader2,
-	Maximize2,
-	Minimize2,
-	Square,
-	XCircle,
-} from "lucide-react";
+import { ArrowLeft, ChevronRight, Inbox, List, Maximize2, Minimize2, Square } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { VList } from "virtua";
@@ -41,22 +28,6 @@ function formatDuration(ms: number): string {
 	const sec = ms / 1000;
 	if (sec < 60) return `${sec.toFixed(1)}s`;
 	return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
-}
-
-function LegacyStatusIcon({ status, className }: { status: SubagentRunItem["status"]; className?: string }) {
-	const base = cn("size-3.5 shrink-0", className);
-	switch (status) {
-		case "running":
-			return <Loader2 className={cn(base, "animate-spin text-primary")} />;
-		case "queued":
-			return <Clock className={cn(base, "text-muted-foreground")} />;
-		case "done":
-			return <CheckCircle2 className={cn(base, "text-emerald-500")} />;
-		case "failed":
-			return <XCircle className={cn(base, "text-destructive")} />;
-		case "aborted":
-			return <AlertCircle className={cn(base, "text-amber-500")} />;
-	}
 }
 
 function LegacyRunRow({ run, selected, onOpen }: { run: SubagentRunItem; selected: boolean; onOpen(): void }) {
@@ -94,7 +65,7 @@ function LegacyRunRow({ run, selected, onOpen }: { run: SubagentRunItem; selecte
 			)}
 		>
 			<span className="mt-0.5">
-				<LegacyStatusIcon status={run.status} />
+				<SubagentStatusIcon status={run.status} />
 			</span>
 			<div className="min-w-0 flex-1 space-y-1">
 				<div className="flex items-center gap-1.5">

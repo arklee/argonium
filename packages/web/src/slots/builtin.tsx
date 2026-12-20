@@ -1,11 +1,11 @@
 import { ChartPie, FileText, GitBranch, ListTodo, ListTree, SquareTerminal } from "lucide-react";
-import { FileEditorMainView, FilesTab } from "@/components/FilePanel";
 import { JobsPanel } from "@/components/JobsPanel";
 import { lazyFeature } from "@/components/lazyFeature";
 import { canExpandEditor, fileNavigationService } from "@/gui/adapters/file-navigation";
 import { gitHistoryCommand, openTerminalCommand } from "@/gui/adapters/panel-commands";
 import { registerSlot } from "./registry";
 
+const FilePanel = lazyFeature(() => import("@/components/FilePanel").then((m) => m.FilePanel));
 const GitTab = lazyFeature(() => import("@/components/GitTab").then((m) => m.GitTab));
 const TerminalTab = lazyFeature(() => import("@/components/TerminalTab").then((m) => m.TerminalTab));
 const ContextPanel = lazyFeature(() => import("@/components/ContextPanel").then((m) => m.ContextPanel));
@@ -28,9 +28,10 @@ export function registerBuiltinSlots(): void {
 		order: 10,
 		icon: FileText,
 		title: (t) => t("sidePanel.files"),
-		component: FilesTab,
+		component: FilePanel,
+		preload: FilePanel.preload,
 		commands: { "files.open": fileNavigationService },
-		main: { scope: "workspace", component: FileEditorMainView, canExpand: canExpandEditor },
+		main: { scope: "workspace", component: FilePanel, canExpand: canExpandEditor },
 	});
 	registerSlot("sidePanel.tab", {
 		id: "git",

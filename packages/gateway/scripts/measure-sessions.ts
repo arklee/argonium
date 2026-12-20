@@ -3,7 +3,7 @@
  * One long conversation, one turn in each other session. Fresh processes, warm filesystem cache.
  * Measures registry calls, not protocol serialization or client rendering. Only the last sample forces GC.
  */
-import { strictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -45,7 +45,12 @@ async function seed(registry: SessionRegistry) {
 				if (Date.now() > deadline) throw new Error(`Timed out: session ${i} turn ${j}`);
 				await sleep(5);
 			}
-			strictEqual(session.state.lastRunOutcome, "completed");
+			if (session.state.lastRunOutcome !== "completed") {
+				const last = session.state.items.at(-1);
+				throw new Error(
+					`session ${i} turn ${j}: ${last?.kind === "assistant" ? last.errorMessage : JSON.stringify(session.state.diagnostics)}`,
+				);
+			}
 		}
 	}
 	console.log(JSON.stringify({ sessions, turns, seedMs: elapsed(start) }));
@@ -70,11 +75,36 @@ async function measure(registry: SessionRegistry) {
 	);
 	const long = rows.find((row) => row.firstMessage === "Session 0 turn 0")!;
 	strictEqual(long.messageCount, turns);
-	const open = async (id: string) => (await registry.open(id)).snapshot();
+	const open = async (id: string) => (await registry.open(id, true)).snapshot(true);
 	const start = performance.now();
 	const first = await open(long.sessionId);
 	const firstOpenMs = elapsed(start);
-	strictEqual(first.state.items.filter((item) => item.kind === "assistant").length, turns);
+	const mounted = await registry.open(long.sessionId);
+	const visible = first.state.items.filter((item) => item.kind === "assistant").length;
+	strictEqual(visible, Math.min(turns, 80));
+	strictEqual(mounted.userMessages().count, turns);
+	let cursor = first.state.history;
+	const ids = first.state.items.map((item) => item.entryId);
+	let count = visible;
+	let pages = 1;
+	const pageStart = performance.now();
+	while (cursor) {
+		const earlier = await mounted.earlier(cursor);
+		ids.unshift(...earlier.items.map((item) => item.entryId));
+		count += earlier.items.filter((item) => item.kind === "assistant").length;
+		cursor = earlier.history;
+		pages++;
+	}
+	strictEqual(count, turns);
+	console.log(
+		JSON.stringify({
+			visible,
+			pages,
+			earlierMs: elapsed(pageStart),
+			firstBytes: Buffer.byteLength(JSON.stringify(first)),
+			watchedEntries: mounted.view.entries.length,
+		}),
+	);
 	const repeat = performance.now();
 	for (let i = 0; i < 100; i++) await open(long.sessionId);
 	console.log(JSON.stringify({ firstOpenMs, repeat100Ms: elapsed(repeat) }));
@@ -92,6 +122,15 @@ async function measure(registry: SessionRegistry) {
 	await sleep(0);
 	Bun.gc(true);
 	console.log(JSON.stringify({ phase: "afterGC", ...memory() }));
+	const legacy = performance.now();
+	const full = (await registry.complete(long.sessionId)).snapshot();
+	const expandMs = elapsed(legacy);
+	deepStrictEqual(
+		ids,
+		full.state.items.map((item) => item.entryId),
+	);
+	strictEqual(full.state.history, undefined);
+	console.log(JSON.stringify({ expandMs, fullBytes: Buffer.byteLength(JSON.stringify(full)) }));
 }
 
 async function worker(phase: string) {

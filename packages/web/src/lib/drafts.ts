@@ -34,6 +34,18 @@ export function draftKey(session: Pick<SessionState, "sessionPath" | "cwd" | "fo
 	return session.sessionPath;
 }
 
+/** Keep the usual recoverable folder draft for the first blank. A second
+ * simultaneous blank (e.g. /new during dictation) must not read or flush over it. */
+export function composerDraftKey(session: SessionState, sessions: Record<string, SessionState>): string {
+	const key = draftKey(session);
+	if (!key.startsWith("new:")) return key;
+	for (const other of Object.values(sessions)) {
+		if (other.sessionId === session.sessionId) break;
+		if (!other.readOnly && draftKey(other) === key) return `blank:${session.sessionId}`;
+	}
+	return key;
+}
+
 /** The folder (or FOLDERLESS) of the most recently edited new-session draft, if any. */
 export function latestNewSessionDraft(environmentId: string | undefined): string | undefined {
 	if (!environmentId) return undefined;

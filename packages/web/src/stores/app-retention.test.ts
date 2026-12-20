@@ -22,6 +22,7 @@ const globalEvents = new Set<(event: GlobalEvent) => void>();
 const events = new Set<(event: SessionEventEnvelope) => void>();
 const calls = vi.fn(async (method: string, { sessionId }: { sessionId: string }) => {
 	if (method === "sessions.list") return { sessions };
+	if (method === "users.list") return { users: [] };
 	if (method === "sessions.attach") {
 		const state = createEmptySessionState({ sessionId, sessionPath: sessionId, cwd: "project" });
 		return { snapshot: { state, seq: 0 } };
@@ -52,10 +53,58 @@ vi.mock("@argonium/shared", async (original) => ({
 }));
 
 afterEach(() => {
+	connection.capabilities = ["audio.live"];
 	useApp.getState().disconnect();
 	useSidePanel.setState(useSidePanel.getInitialState(), true);
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+it("allows dictation alone, keeps a blank origin on Welcome and excludes live calls in both directions", async () => {
+	connection.capabilities = ["audio.transcribe"];
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	expect(reserveVoiceSession("0", new AbortController())).toBe(false);
+	const mic = new AbortController();
+	expect(reserveVoiceSession("0", mic, "audio.transcribe")).toBe(true);
+	await app().openSession(sessions[1]!);
+	connection.capabilities.push("audio.live");
+	expect(reserveVoiceSession("1", new AbortController())).toBe(false);
+	expect(reserveVoiceSession("1", new AbortController(), "audio.transcribe")).toBe(false);
+	app().clearActiveSession();
+	expect(mic.signal.aborted).toBe(false);
+	returnToVoiceSession();
+	expect(app().activeSessionId).toBe("0");
+	mic.abort();
+	const call = new AbortController();
+	expect(reserveVoiceSession("0", call)).toBe(true);
+	expect(reserveVoiceSession("0", new AbortController(), "audio.transcribe")).toBe(false);
+	call.abort();
+	expect(app().voiceCapability).toBeUndefined();
+});
+
+it("reopens an unlisted blank draft on New session after background transcription", async () => {
+	const app = setup();
+	await app().openSession({ ...sessions[0]!, sessionId: "blank", messageCount: 0 });
+	await app().openSession(sessions[1]!);
+	useApp.setState({ dictationDrafts: { blank: { text: "hello", cwd: "project", environmentId: "test" } } });
+	app().clearActiveSession();
+	await app().newSession();
+	expect(app().activeSessionId).toBe("blank");
+});
+
+it("clears queued transcription on saved session removal or account change, not on blank disappearance", async () => {
+	const app = setup();
+	await app().refreshSessions();
+	const draft = { text: "hello", cwd: "project", environmentId: "test" };
+	useApp.setState({ dictationDrafts: { "0": draft, blank: draft } });
+	useApp.setState({ sessions: sessions.slice(1) });
+	expect(app().dictationDrafts).toEqual({ blank: draft });
+	useUsers.setState({
+		loaded: true,
+		users: [{ id: "other", current: true, admin: true, name: "Other", createdAt: 0, deviceCount: 1, projects: [] }],
+	});
+	expect(app().dictationDrafts).toEqual({});
 });
 
 function setup() {
@@ -120,31 +169,34 @@ it("only treats a missing voice origin as remote deletion after it has appeared 
 	expect(app().activeSessionId).toBe("1");
 });
 
-it.each(["disconnect", "delete", "readOnly", "identity", "unload"])(
-	"ends a background voice reservation on %s",
-	async (reason) => {
-		const app = setup();
-		await app().openSession(sessions[0]!);
-		const call = new AbortController();
-		expect(reserveVoiceSession("0", call)).toBe(true);
-		await app().openSession(sessions[1]!);
-		if (reason === "disconnect") app().disconnect();
-		else if (reason === "delete") await app().deleteSession(sessions[0]!);
-		else if (reason === "identity")
-			useUsers.setState({
-				loaded: true,
-				users: [{ id: "other", current: true, admin: true, name: "Other", createdAt: 0, deviceCount: 1, projects: [] }],
-			});
-		else if (reason === "unload") {
-			for (const listener of globalEvents) listener({ type: "session_unloaded", sessionId: "0" });
-		} else
-			useApp.setState(({ sessionStates }) => ({
-				sessionStates: { ...sessionStates, "0": { ...sessionStates["0"]!, readOnly: true } },
-			}));
-		expect(call.signal.aborted).toBe(true);
-		expect(app().voiceSessionId).toBeUndefined();
-	},
-);
+const revoked = ["disconnect", "delete", "readOnly", "identity", "unload"];
+it.each([
+	...revoked.map((reason) => ({ reason, capability: "audio.live" as const })),
+	...[...revoked, "syncing"].map((reason) => ({ reason, capability: "audio.transcribe" as const })),
+])("ends a background $capability reservation on $reason", async ({ reason, capability }) => {
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	const call = new AbortController();
+	connection.capabilities.push("audio.transcribe");
+	expect(reserveVoiceSession("0", call, capability)).toBe(true);
+	await app().openSession(sessions[1]!);
+	if (reason === "disconnect") app().disconnect();
+	else if (reason === "syncing") useApp.setState({ syncingSessions: { "0": true } });
+	else if (reason === "delete") await app().deleteSession(sessions[0]!);
+	else if (reason === "identity")
+		useUsers.setState({
+			loaded: true,
+			users: [{ id: "other", current: true, admin: true, name: "Other", createdAt: 0, deviceCount: 1, projects: [] }],
+		});
+	else if (reason === "unload") {
+		for (const listener of globalEvents) listener({ type: "session_unloaded", sessionId: "0" });
+	} else
+		useApp.setState(({ sessionStates }) => ({
+			sessionStates: { ...sessionStates, "0": { ...sessionStates["0"]!, readOnly: true } },
+		}));
+	expect(call.signal.aborted).toBe(true);
+	expect(app().voiceSessionId).toBeUndefined();
+});
 
 it("loads the model catalog once across session changes, without probing settings tools", async () => {
 	calls.mockClear();

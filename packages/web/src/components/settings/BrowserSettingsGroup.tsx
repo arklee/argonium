@@ -2,6 +2,7 @@ import type { BrowserMode, BrowserSettings, BrowserStatus, DetectedBrowser } fro
 import { Check, ChevronRight, CircleAlert, CircleCheck, Copy, Loader2, RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { browserAvailable, DEBUG_ENDPOINT, useBrowserControls } from "@/components/ManagedBrowser";
 import { Choice, Group, Row } from "@/components/settings/parts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,8 +21,87 @@ const AUTO_CHOICE = "__auto__";
 const CUSTOM_CHOICE = "__custom__";
 
 export function BrowserSettingsGroup() {
-	const modes = useApp((s) => s.hasCapability("browser.modes"));
-	return modes ? <BrowserModesGroup /> : <LegacyBrowserSettingsGroup />;
+	const connection = useApp((s) => s.connection);
+	if (connection?.status !== "connected") return null;
+	if (connection.capabilities.includes("browser.launch")) return <ManagedBrowserGroup />;
+	return connection.capabilities.includes("browser.modes") ? <BrowserModesGroup /> : <LegacyBrowserSettingsGroup />;
+}
+
+function ManagedBrowserGroup() {
+	const { t } = useTranslation();
+	const { status, checking, action, refresh, launch, stop, dialog } = useBrowserControls();
+	useEffect(() => {
+		const timer = setInterval(() => {
+			if (document.visibilityState === "visible") void refresh?.();
+		}, STATUS_POLL_MS);
+		return () => clearInterval(timer);
+	}, [refresh]);
+	const state = action === "launch" ? "starting" : action === "stop" ? "stopping" : status?.managedState;
+	const label = state
+		? t(`settings.browser.managed.${state}`)
+		: status?.connected
+			? t("settings.browser.connected")
+			: status?.canLaunch
+				? t("settings.browser.managed.ready")
+				: checking && !status
+					? t("settings.browser.checking")
+					: t("settings.browser.statusUnavailable");
+	return (
+		<Group
+			title={t("settings.general.browser")}
+			actions={
+				<Button
+					variant="ghost"
+					size="icon"
+					className="size-6"
+					aria-label={t("settings.browser.refresh")}
+					disabled={checking || !!action}
+					onClick={() => void refresh?.()}
+				>
+					<RefreshCw className={checking ? "size-3.5 animate-spin" : "size-3.5"} />
+				</Button>
+			}
+		>
+			<Row
+				label={status?.browserVersion || "Chrome"}
+				description={
+					<>
+						<span role="status">{label}</span>
+						{status?.executablePath && <div className="break-all font-mono">{status.executablePath}</div>}
+						{status?.canStop && <div>{t("settings.browser.managed.stopHint")}</div>}
+					</>
+				}
+			>
+				{status?.canStop ? (
+					<Button size="sm" variant="outline" disabled={!!action} onClick={stop}>
+						{t("settings.browser.managed.stop")}
+					</Button>
+				) : (
+					browserAvailable(status) && (
+						<Button size="sm" variant="outline" disabled={!!action} onClick={launch}>
+							{t("settings.browser.launch")}
+						</Button>
+					)
+				)}
+			</Row>
+			{status?.error && <ErrorNote text={status.error} />}
+			<Row
+				label={t("settings.browser.profile")}
+				description={
+					<>
+						{t("settings.browser.managed.profile")}
+						{status?.profileDir && <div className="break-all font-mono">{status.profileDir}</div>}
+					</>
+				}
+			>
+				{status?.profileDir && <CopyIconButton text={status.profileDir} label={t("settings.browser.copyProfile")} />}
+			</Row>
+			<Row label={t("settings.browser.managed.address")} description={t("settings.browser.managed.risk")}>
+				<code className="text-xs">{DEBUG_ENDPOINT}</code>
+			</Row>
+			{dialog}
+		</Group>
+	);
 }
 
 function usePatchBrowser() {

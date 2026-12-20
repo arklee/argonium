@@ -19,6 +19,7 @@ import * as z from "zod";
 const revision = z.int().nonnegative();
 const overrides = z.strictObject({
 	preamble: z.string().max(PROMPT_LIMITS.preamble).optional(),
+	addendum: z.string().max(PROMPT_LIMITS.addendum).optional(),
 	rules: z
 		.array(z.string().max(PROMPT_LIMITS.rules))
 		.max(PROMPT_LIMITS.rules)
@@ -29,6 +30,7 @@ export const promptChange = z.strictObject({ revision, overrides });
 const storedPrompt = overrides.extend({ revision: revision.default(0) });
 
 const defaults = {
+	addendum: "",
 	preamble: `You are Argonium, a coding agent working in a directory on the user's machine through tools.
 The user reads your answers in a chat client, often on another device, and may be away while you work.`,
 	rules: [
@@ -59,7 +61,7 @@ export function readPrompt(value: unknown) {
 	return promptSettings();
 }
 
-/** Durable passes the same input to each section, but may await other sections between these two. */
+/** Durable passes the same input to each section, but may await other sections between them. */
 export function promptRenderer(read: () => PromptSettings) {
 	const requests = new WeakMap<object, ReturnType<typeof promptSections>>();
 	return (input: object) => {
@@ -116,6 +118,11 @@ export function createPromptExtension(
 		name: "argonium-prompt",
 		sections: [
 			section("role", (input) => render(input).role, { tag: false }),
+			section("model", ({ agent }) => {
+				// Provider IDs can be private account labels. Only identify the active model, not the account.
+				const id = agent.model?.modelId;
+				if (id && /^[\w./:+@-]{1,200}$/.test(id)) return `You are powered by the model ${id}.`;
+			}),
 			section("environment", (input) => {
 				const cwd = input.env?.cwd;
 				return [

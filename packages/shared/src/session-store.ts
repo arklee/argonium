@@ -9,6 +9,7 @@ import { applySessionEvent } from "./reducer.ts";
 
 interface Tracked {
 	state: SessionState;
+	earlier?: Promise<boolean>;
 	seq: number;
 	resyncing: boolean;
 	unloaded?: boolean;
@@ -34,7 +35,10 @@ export class SessionMirror {
 	private instanceId?: string;
 	private readonly disposers: Array<() => void> = [];
 
-	constructor(private readonly client: AgentClient) {
+	constructor(
+		private readonly client: AgentClient,
+		private readonly options: { paged?: boolean } = {},
+	) {
 		this.disposers.push(client.onSessionEvent((envelope) => this.handleEnvelope(envelope)));
 		this.disposers.push(
 			client.onGlobalEvent((event) => {
@@ -98,6 +102,53 @@ export class SessionMirror {
 		return this.tracked.get(sessionId)?.state;
 	}
 
+	private paging() {
+		return this.options.paged && this.client.hasCapability("sessions.history") ? { paged: true } : {};
+	}
+
+	/** Merge against the latest live tail, never the one captured when the request started. */
+	async loadEarlier(sessionId: string): Promise<boolean> {
+		const tracked = this.tracked.get(sessionId);
+		const cursor = tracked?.state.history;
+		if (!tracked || !cursor || tracked.unloaded || this.isSyncing(sessionId)) return false;
+		if (tracked.earlier) return tracked.earlier;
+		const connection = this.client.connection;
+		if (connection.status !== "connected") return false;
+		const pending = this.client.request("sessions.history", { sessionId, cursor }).then((page) => {
+			const state = tracked.state;
+			if (
+				this.client.connection !== connection ||
+				this.tracked.get(sessionId) !== tracked ||
+				tracked.unloaded ||
+				state.history !== cursor ||
+				state.items[0]?.id !== cursor.before
+			)
+				return false;
+			const older = page.history?.remaining ?? 0;
+			if (
+				!page.items.length ||
+				older < 0 ||
+				(page.history && (page.history.before !== page.items[0]?.id || older >= cursor.remaining)) ||
+				older + page.items.filter((item) => item.kind === "user").length !== cursor.remaining
+			)
+				throw new Error("Inconsistent history page");
+			tracked.state = {
+				...state,
+				history: page.history,
+				items: [...page.items, ...state.items],
+				tools: { ...page.tools, ...state.tools },
+			};
+			this.emit(sessionId);
+			return true;
+		});
+		tracked.earlier = pending;
+		try {
+			return await pending;
+		} finally {
+			if (tracked.earlier === pending) tracked.earlier = undefined;
+		}
+	}
+
 	/**
 	 * True while the session is being brought up to date after a reconnect (replay, snapshot or reopen).
 	 * Clients should hold back writes (prompts, interaction answers) until it is false: the state shown
@@ -129,7 +180,7 @@ export class SessionMirror {
 		if (!sessionPath) return Promise.reject(new Error("Session has no path"));
 		tracked.unloadedWhileReopening = false;
 		tracked.reopening = this.client
-			.request("sessions.open", { sessionPath })
+			.request("sessions.open", { sessionPath, ...this.paging() })
 			.then((snapshot) => {
 				if (this.tracked.get(sessionId) !== tracked) throw staleRequest();
 				if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
@@ -167,11 +218,11 @@ export class SessionMirror {
 
 	/** `{ folderless: true }` needs the backend's "sessions.folderless" capability (decisions D53). */
 	async create(target: { cwd: string } | { folderless: true }): Promise<SessionState> {
-		return this.load({}, () => this.client.request("sessions.create", target));
+		return this.load({}, () => this.client.request("sessions.create", { ...target, ...this.paging() }));
 	}
 
 	open(sessionPath: string): Promise<SessionState> {
-		return this.load({ sessionPath }, () => this.client.request("sessions.open", { sessionPath }));
+		return this.load({ sessionPath }, () => this.client.request("sessions.open", { sessionPath, ...this.paging() }));
 	}
 
 	async attach(sessionId: string, sessionPath?: string): Promise<SessionState> {
@@ -180,14 +231,14 @@ export class SessionMirror {
 		const target = { sessionId, sessionPath };
 		return this.load(target, async () => {
 			try {
-				const result = await this.client.request("sessions.attach", { sessionId });
+				const result = await this.client.request("sessions.attach", { sessionId, ...this.paging() });
 				if (!("snapshot" in result)) throw new Error("Expected snapshot from attach without sinceSeq");
 				return result.snapshot;
 			} catch (error) {
 				// A list entry can still say loaded after the backend unloaded the session.
 				if (!sessionPath || !(error instanceof AgentClientError && error.code === "not_found")) throw error;
 				if (!this.opening.has(target)) throw staleRequest();
-				return this.client.request("sessions.open", { sessionPath });
+				return this.client.request("sessions.open", { sessionPath, ...this.paging() });
 			}
 		});
 	}
@@ -284,16 +335,34 @@ export class SessionMirror {
 			void this.resync(envelope.sessionId);
 			return;
 		}
-		this.apply(tracked, envelope);
+		if (!this.apply(tracked, envelope)) {
+			// Replay is uncompressed. Never accept a patch against a different output.
+			void this.resync(envelope.sessionId);
+			return;
+		}
 		this.emit(envelope.sessionId);
 	}
 
-	private apply(tracked: Tracked, envelope: SessionEventEnvelope): void {
-		tracked.state = applySessionEvent(tracked.state, envelope.event);
+	private apply(tracked: Tracked, envelope: SessionEventEnvelope): boolean {
+		let { event } = envelope;
+		if (envelope.reuse) {
+			if (event.type !== "exec_process" && event.type !== "tool_updated" && event.type !== "tool_ended") return false;
+			const tool = tracked.state.tools[event.toolCallId];
+			if (event.type === "exec_process" && event.process.id !== tool?.process?.id) return false;
+			const prior = event.type === "exec_process" ? tool?.process?.output : tool?.output;
+			const { length, head, tail } = envelope.reuse;
+			if (prior === undefined || prior.length !== length || head < 0 || tail < 0 || head + tail > length) return false;
+			const middle = event.type === "exec_process" ? event.process.output : event.output;
+			const output = prior.slice(0, head) + middle + prior.slice(length - tail);
+			event =
+				event.type === "exec_process" ? { ...event, process: { ...event.process, output } } : { ...event, output };
+		}
+		tracked.state = applySessionEvent(tracked.state, event);
 		tracked.seq = envelope.seq;
 		if (envelope.event.type === "notification") {
 			for (const listener of this.notificationListeners) listener(envelope.sessionId, envelope.event);
 		}
+		return true;
 	}
 
 	private async reopenAfterRestart(sessionId: string): Promise<void> {
@@ -307,7 +376,10 @@ export class SessionMirror {
 		this.tracked.set(sessionId, replacement);
 		this.emit(sessionId);
 		try {
-			const snapshot = await this.client.request("sessions.open", { sessionPath: tracked.state.sessionPath });
+			const snapshot = await this.client.request("sessions.open", {
+				sessionPath: tracked.state.sessionPath,
+				...this.paging(),
+			});
 			if (this.tracked.get(sessionId) !== replacement) return;
 			if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
 			this.adopt(snapshot, true);
@@ -324,7 +396,11 @@ export class SessionMirror {
 		this.emit(sessionId);
 		const startSeq = tracked.seq;
 		try {
-			const result = await this.client.request("sessions.attach", { sessionId, sinceSeq: tracked.seq });
+			const result = await this.client.request("sessions.attach", {
+				sessionId,
+				sinceSeq: tracked.seq,
+				...this.paging(),
+			});
 			const current = this.tracked.get(sessionId);
 			if (current !== tracked || tracked.unloaded) return;
 			if ("snapshot" in result) {
@@ -344,7 +420,7 @@ export class SessionMirror {
 			this.emit(sessionId);
 			// Still a gap before some buffered events: keep them and replay again, as long as this
 			// round made progress (otherwise the next live event retries).
-			const ahead = buffered.filter((envelope) => envelope.seq > tracked.seq + 1);
+			const ahead = buffered.filter((envelope) => envelope.seq > tracked.seq);
 			if (ahead.length > 0 && tracked.seq > startSeq) {
 				tracked.buffered.push(...ahead);
 				void this.resync(sessionId);

@@ -16,6 +16,7 @@ import { isKnownThinkingLevel } from "@argonium/shared";
 import { accessTo, isAdmin, roleOf } from "./access.ts";
 import { agentInfo, agentsDirOf, DEFAULT_MAX_TURNS, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
+import { browserHandlers, type createBrowser } from "./browser.ts";
 import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
@@ -38,8 +39,9 @@ export type Handlers = {
 	[M in MethodName]?: (params: MethodParams<M>, client: ClientConnection) => Promise<MethodResult<M>> | MethodResult<M>;
 };
 
-/** Signaling for the owning Desktop only. Native operations never go here. */
-export const DESKTOP_METHODS: MethodName[] = skydivePlatform ? ["skydive.offer"] : [];
+/** Advertised and callable only on the Desktop's direct connection to its own gateway. */
+export const DESKTOP_METHODS: MethodName[] = ["browser.status", "browser.launch", "browser.stop"];
+if (skydivePlatform) DESKTOP_METHODS.push("skydive.offer");
 
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
@@ -72,6 +74,7 @@ export const CAPABILITIES: string[] = [
 	"planMode",
 	"ui.extensions",
 	"sessions.tree",
+	"sessions.history",
 	"sessions.contextBreakdown",
 	"sessions.predictPrompt",
 	"sessions.skills",
@@ -107,6 +110,7 @@ export function createHandler(options: {
 	registry: SessionRegistry;
 	devices: DeviceStore;
 	auth: AuthFlows;
+	browser?: ReturnType<typeof createBrowser>;
 	/** Files, git, uploads and terminals (workspace/). */
 	workspace: Handlers;
 	connections: () => ClientConnection[];
@@ -190,7 +194,13 @@ export function createHandler(options: {
 			return result as MethodResult<M>;
 		};
 
-	const attach = (client: ClientConnection, sessionId: string) => void client.attached.add(sessionId);
+	const attach = (client: ClientConnection, sessionId: string, paged?: boolean) => {
+		client.attached.add(sessionId);
+		if (paged === true) {
+			client.paged ??= new Set();
+			client.paged.add(sessionId);
+		} else client.paged?.delete(sessionId);
+	};
 	const predicting = new WeakMap<
 		ClientConnection,
 		{ sessionId: string; replyId: string; controller: AbortController }
@@ -214,6 +224,7 @@ export function createHandler(options: {
 		...sharing,
 		...audioHandlers(engine.services),
 		...liveHandlers(engine.services),
+		...(config.desktopPipe && options.browser ? browserHandlers(options.browser) : {}),
 		...(config.desktopPipe && skydivePlatform ? skydiveHandlers(engine.services) : {}),
 		...magpieHandlers(engine.models.magpie, auth, broadcast),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
@@ -249,23 +260,30 @@ export function createHandler(options: {
 				checkProjectPath(cwd, engine.sessions());
 				session = await registry.create(cwd, client.userId);
 			}
-			attach(client, session.id);
+			attach(client, session.id, params.paged);
 			return session.snapshot();
 		},
-		"sessions.open": async ({ sessionPath }, client) => {
-			const session = await registry.open(sessionIdOfPath(sessionPath));
-			attach(client, session.id);
-			return session.snapshot();
+		"sessions.open": async ({ sessionPath, paged }, client) => {
+			const id = sessionIdOfPath(sessionPath);
+			const session = paged === true ? await registry.open(id, true) : await registry.complete(id);
+			attach(client, session.id, paged);
+			return session.snapshot(paged === true);
 		},
-		"sessions.attach": async ({ sessionId, sinceSeq }, client) => {
-			const session = await registry.get(sessionId);
-			attach(client, session.id);
+		"sessions.attach": async ({ sessionId, sinceSeq, paged }, client) => {
+			const session = paged === true ? await registry.open(sessionId, true) : await registry.complete(sessionId);
+			attach(client, session.id, paged);
 			const events = sinceSeq === undefined ? undefined : session.replay(sinceSeq);
-			return events ? { events } : { snapshot: session.snapshot() };
+			return events ? { events } : { snapshot: session.snapshot(paged === true) };
+		},
+		"sessions.history": async ({ sessionId, cursor }, client) => {
+			if (!client.paged?.has(sessionId) || !client.attached.has(sessionId))
+				throw new RequestError("bad_request", "Attach to paged history first.");
+			return (await registry.get(sessionId)).earlier(cursor);
 		},
 		"sessions.detach": ({ sessionId }, client) => {
 			cancelPrediction(client, sessionId);
 			client.attached.delete(sessionId);
+			client.paged?.delete(sessionId);
 			return empty;
 		},
 		"sessions.predictPrompt": async ({ sessionId, replyId }, client) => {
@@ -367,7 +385,7 @@ export function createHandler(options: {
 			return empty;
 		},
 		"sessions.undoEdits": async ({ sessionId, editIds }) => {
-			const result = (await registry.open(sessionId)).undoEdits(editIds);
+			const result = (await registry.complete(sessionId)).undoEdits(editIds);
 			if (result.restored.length)
 				broadcast({ type: "fs_changed", directories: [...new Set(result.restored.map((path) => dirname(path)))] });
 			return result;

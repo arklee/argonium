@@ -1,7 +1,9 @@
-import { ArrowUpRight, ChevronRight, type LucideIcon, ShieldAlert, SquareTerminal, X } from "lucide-react";
+import { TerminalLg } from "@openai/apps-sdk-ui/components/Icon";
+import { ArrowUpRight, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
+import type { Glyph } from "@/components/IconSwap";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -22,7 +24,7 @@ export function CommandDock({
 			<TaskDisclosure
 				label={warning ?? label}
 				warning={!!warning}
-				icon={warning ? ShieldAlert : SquareTerminal}
+				icon={warning ? ShieldAlert : TerminalLg}
 				panelTitle={t("jobs.title")}
 				onOpenTasks={onOpenTasks}
 				listClassName="max-h-[min(9rem,22dvh)]"
@@ -45,7 +47,7 @@ export function TaskDisclosure({
 }: {
 	label: string;
 	warning?: boolean;
-	icon: LucideIcon;
+	icon: Glyph;
 	panelTitle: string;
 	onOpenTasks?: () => void;
 	listClassName: string;
@@ -66,7 +68,7 @@ export function TaskDisclosure({
 					onClick={() => setOpen(!open)}
 					className="flex h-7 min-w-0 flex-1 items-center gap-2 px-2.5 text-left hover:bg-muted/60"
 				>
-					<Icon className="size-3.5 shrink-0" />
+					<Icon aria-hidden="true" className="size-3.5 shrink-0" />
 					<span role={warning ? "status" : undefined} className="truncate tabular-nums" title={label}>
 						{label}
 					</span>

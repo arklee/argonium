@@ -1,8 +1,9 @@
 import type { FileDiff } from "@argonium/shared";
-import { FileCode2, FileSearch } from "lucide-react";
+import { FileSearch } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { FileIcon } from "@/components/FileIcon";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -145,7 +146,7 @@ export function MarkdownFileLink({ target, cwd, children }: { target: string; cw
 							onClick={open}
 							className="wrap-anywhere -mx-0.5 appearance-none rounded px-1 text-start font-normal text-file-link transition-colors hover:bg-muted dark:hover:bg-white/10"
 						>
-							<FileCode2 aria-hidden="true" className="mr-1 inline-block size-3.5 shrink-0 align-[-0.14em]" />
+							<FileIcon name={iconName} className="mr-1 inline-block size-3.5 shrink-0 align-[-0.18em]" />
 							{children}
 						</button>
 					</ContextMenuTrigger>

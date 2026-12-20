@@ -1,5 +1,5 @@
 import type { PredictionReason, SessionState, UsageInfo } from "@argonium/shared";
-import { ArrowDownLeft, ArrowUpRight, ChartPie, CircleDollarSign, Database, Layers, Loader2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChartPie, CircleDollarSign, Database, Layers } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -282,11 +282,7 @@ export function ContextMeter({
 					aria-label={t("context.usage")}
 					title={`${t("context.usage")}: ${percent === null ? "—" : formatPercent(percent, 1)}`}
 				>
-					{session.compacting ? (
-						<Loader2 className="size-3.5 animate-spin" />
-					) : (
-						<Ring percent={percent ?? 0} className={usageTextTone(percent)} />
-					)}
+					<Ring percent={percent ?? 0} className={usageTextTone(percent)} />
 					{/* Quiet until it matters: the percentage shows once the window is filling up. */}
 					{session.compacting
 						? t("context.compacting")

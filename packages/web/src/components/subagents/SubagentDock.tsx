@@ -1,4 +1,5 @@
-import { Bot, Hand, Inbox } from "lucide-react";
+import { Agent } from "@openai/apps-sdk-ui/components/Icon";
+import { Hand, Inbox } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DismissTask, TaskDisclosure, useDockTasks } from "@/components/TaskDock";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,7 @@ export function SubagentDock({ records, open, busy, deliver }: SubagentList) {
 				<TaskDisclosure
 					label={summary.join(" · ")}
 					warning={waiting > 0}
-					icon={waiting ? Hand : Bot}
+					icon={waiting ? Hand : Agent}
 					panelTitle={t("tools.subagent.showList")}
 					onOpenTasks={() => open()}
 					listClassName="@container/dock max-h-[min(7rem,16dvh)]"

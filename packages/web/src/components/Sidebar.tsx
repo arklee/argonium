@@ -243,7 +243,7 @@ const SessionRow = memo(function SessionRow({
 	const { t } = useTranslation();
 	const [editing, setEditing] = useState(false);
 	const active = useApp((s) => s.activeSessionId === session.sessionId);
-	const calling = useApp((s) => s.voiceSessionId === session.sessionId);
+	const calling = useApp((s) => (s.voiceSessionId === session.sessionId ? s.voiceCapability : undefined));
 	const unseenOutcome = useApp((s) => s.unseenSessions[session.sessionId]);
 	// A tracked session's mirror is fresher than the list; other sessions fall back to the summary.
 	const awaitingInput = useApp((s) => {
@@ -289,17 +289,17 @@ const SessionRow = memo(function SessionRow({
 							}}
 							title={[title, showProject && session.cwd, relativeTime(session.modifiedAt)].filter(Boolean).join("\n")}
 							className={cn(
-								"flex w-full min-w-0 items-center gap-2 rounded-lg py-2 pr-9 text-left text-sm leading-5 text-sidebar-foreground/80 transition-colors hover:bg-sidebar-foreground/5 hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent/60",
+								"flex w-full min-w-0 items-center gap-2 rounded-lg py-1.5 pr-9 text-left text-sm leading-5 text-sidebar-foreground/75 transition-[background-color,color,box-shadow] duration-150 hover:bg-foreground/[0.045] hover:text-sidebar-foreground data-[state=open]:bg-foreground/[0.05] dark:hover:bg-white/[0.05]",
 								// Rows under a project line up with its name, past the folder icon.
 								showProject ? "pl-2" : "pl-7.5",
 								active &&
-									"bg-sidebar-accent font-medium text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+									"bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] ring-1 ring-foreground/[0.05] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.05)] dark:ring-white/[0.07]",
 							)}
 						>
 							<span className="min-w-0 flex-1 truncate">{title}</span>
 							{calling && (
 								<AudioLines
-									aria-label={t("liveVoice.start")}
+									aria-label={t(calling === "audio.transcribe" ? "liveVoice.returnToDictation" : "liveVoice.start")}
 									className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
 								/>
 							)}

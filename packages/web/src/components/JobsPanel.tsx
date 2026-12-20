@@ -1,28 +1,18 @@
 import type { SessionJob, SessionState } from "@argonium/shared";
-import {
-	ArrowDownToLine,
-	ArrowUpRight,
-	Bot,
-	CheckCircle2,
-	ChevronRight,
-	CircleAlert,
-	CircleStop,
-	ListTodo,
-	Loader2,
-	Square,
-	SquareTerminal,
-} from "lucide-react";
+import { Agent, Tasks, TerminalLg } from "@openai/apps-sdk-ui/components/Icon";
+import { ArrowDownToLine, ArrowUpRight, ChevronRight, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { lazyFeature } from "@/components/lazyFeature";
+import { RunIcon } from "@/components/RunIcon";
 import { CommandDock } from "@/components/TaskDock";
 import { formatDuration } from "@/lib/format";
 import { openLog } from "@/lib/job-log";
 import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import { cn } from "@/lib/utils";
-import { getClient, useApp } from "@/stores/app";
+import { getClient, loadHistory, useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
 import { useTreeView } from "@/stores/tree-view";
 
@@ -129,7 +119,7 @@ function CommandRow({ session, job, elevated }: { session: SessionState; job: Se
 				title={job.command}
 				onClick={() => openLog(session.sessionId, job)}
 			>
-				<JobIcon job={job} />
+				<RunIcon status={job.status} />
 				<span className="min-w-0 flex-1 truncate" dir="auto">
 					{title}
 				</span>
@@ -143,20 +133,6 @@ function CommandRow({ session, job, elevated }: { session: SessionState; job: Se
 			</button>
 			<Controls sessionId={session.sessionId} job={job} compact />
 		</div>
-	);
-}
-
-function JobIcon({ job }: { job: SessionJob }) {
-	const Icon = { running: Loader2, exited: CheckCircle2, failed: CircleAlert, stopped: CircleStop }[job.status];
-	return (
-		<Icon
-			className={cn(
-				"size-3.5 shrink-0 text-muted-foreground",
-				job.status === "running" && "motion-safe:animate-spin text-primary",
-				job.status === "failed" && "text-destructive",
-				job.status === "exited" && "text-emerald-600 dark:text-emerald-400",
-			)}
-		/>
 	);
 }
 
@@ -192,23 +168,43 @@ function JobStatus({ job, compact, detail }: { job: SessionJob; compact?: boolea
 
 function JobDetail({ session, job }: { session: SessionState; job: SessionJob }) {
 	const { t } = useTranslation();
-	const original =
+	const locate = (state: SessionState) =>
 		job.toolCallId &&
-		session.items.find(
+		state.items.find(
 			(item) =>
 				item.kind === "assistant" &&
 				item.blocks.some(
 					(b) =>
 						b.type === "toolCall" &&
-						b.toolCallId === (session.tools[job.toolCallId!]?.parentToolCallId ?? job.toolCallId),
+						b.toolCallId === (state.tools[job.toolCallId!]?.parentToolCallId ?? job.toolCallId),
 				),
 		);
+	const original = locate(session);
+	const [locating, setLocating] = useState(false);
+	const jump = async () => {
+		const id = session.sessionId;
+		setLocating(true);
+		try {
+			let target = original;
+			while (!target && useApp.getState().activeSessionId === id && (await loadHistory(id))) {
+				const current = useApp.getState().sessionStates[id];
+				if (!current) return;
+				target = locate(current);
+			}
+			if (target) useTreeView.getState().requestScrollChat(id, [target.id]);
+			else if (useApp.getState().activeSessionId === id) toast(t("review.turnUnavailable"));
+		} catch {
+			toast(t("review.turnUnavailable"));
+		} finally {
+			setLocating(false);
+		}
+	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
 			<div className="space-y-2 border-b px-3 py-2.5">
 				<div className="flex items-center gap-1">
 					<button type="button" className={action} onClick={() => useSidePanel.getState().show("jobs")}>
-						<ListTodo className="size-3.5" />
+						<Tasks aria-hidden="true" className="size-3.5" />
 						{t("jobs.title")}
 					</button>
 					<span className="font-mono text-xs text-muted-foreground">#{job.id}</span>
@@ -223,12 +219,8 @@ function JobDetail({ session, job }: { session: SessionState; job: SessionJob })
 				</p>
 				<div className="flex flex-wrap items-center justify-between gap-1">
 					<JobStatus job={job} detail />
-					{original && (
-						<button
-							type="button"
-							className={action}
-							onClick={() => useTreeView.getState().requestScrollChat(session.sessionId, [original.id])}
-						>
+					{(original || (job.toolCallId && session.history)) && (
+						<button type="button" className={action} disabled={locating} onClick={() => void jump()}>
 							{t("jobs.locate")}
 							<ArrowUpRight className="size-3.5" />
 						</button>
@@ -269,7 +261,7 @@ export function JobsPanel() {
 						className={cn(header, "w-full rounded-lg hover:bg-muted")}
 						onClick={() => useSidePanel.getState().show("subagents")}
 					>
-						<Bot className="size-4" />
+						<Agent aria-hidden="true" className="size-4" />
 						{t("sidePanel.subagents")} · {agents.length}
 						<ChevronRight className="ml-auto size-3.5" />
 					</button>
@@ -293,7 +285,7 @@ export function JobsPanel() {
 					group.length > 0 && (
 						<section key={index === 0 ? "live" : "recent"}>
 							<h3 className={header}>
-								<SquareTerminal className="size-4" />
+								<TerminalLg aria-hidden="true" className="size-4" />
 								{t(index === 0 ? "jobs.live" : "jobs.recent")} · {group.length}
 							</h3>
 							{group.map((job) => {
@@ -304,7 +296,7 @@ export function JobsPanel() {
 											className="flex min-w-0 flex-1 items-start gap-2 px-2 py-2.5 text-left"
 											onClick={() => openLog(session.sessionId, job)}
 										>
-											<JobIcon job={job} />
+											<RunIcon status={job.status} />
 											<span className="min-w-0 space-y-1">
 												<code title={job.command} className="block truncate fs-code">
 													{job.command}
@@ -321,7 +313,7 @@ export function JobsPanel() {
 			)}
 			{!jobs.length && (
 				<div className="flex flex-col items-center gap-2 p-6 text-center text-sm text-muted-foreground">
-					<SquareTerminal className="size-6 opacity-60" />
+					<TerminalLg aria-hidden="true" className="size-6 opacity-60" />
 					{t("jobs.empty")}
 				</div>
 			)}

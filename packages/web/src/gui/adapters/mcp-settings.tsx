@@ -2,13 +2,15 @@ import type { GlobalScope } from "@argonium/gui-sdk";
 import type { McpConfigTarget, MethodParams, MethodResult } from "@argonium/shared";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { McpSection } from "@/components/settings/McpSection";
+import { lazyFeature } from "@/components/lazyFeature";
 import { Loading } from "@/components/settings/parts";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 import { GuiError } from "../runtime/lifecycle";
 import type { Bindings } from "./bindings";
+
+const McpSection = lazyFeature(() => import("@/components/settings/McpSection").then((m) => m.McpSection));
 
 type Props = { bindings: Bindings; scope: GlobalScope };
 type Config = MethodResult<"mcp.config.get">;
@@ -93,6 +95,8 @@ function ConfigPage({ bindings, scope, cwd }: Props & { cwd?: string }) {
 	const settingsError = useSettings((s) => s.settingsError);
 	const refreshSettings = useSettings((s) => s.refreshSettings);
 	useEffect(() => {
+		// Load the form in parallel with its configuration request.
+		void McpSection.preload();
 		const controller = new AbortController();
 		const signal = AbortSignal.any([scope.signal, controller.signal]);
 		const api = bindMcpConfig({ bindings, scope }, cwd, signal);

@@ -787,6 +787,8 @@ function scriptedModel(tokensPerSecond: number) {
 		tokensPerSecond,
 	});
 	const step = (context: { messages: readonly { role: string; content: unknown }[] }) => {
+		// Refill on consumption: a fast local benchmark can drain the queue between timer ticks.
+		if (faux.getPendingResponseCount() < 50) refill();
 		// The system prompt can change after the user wrote (a mode was switched); that is not what to answer.
 		const last = context.messages.findLast((message) => message.role !== "system");
 		// A subagent that inherited a conversation gets its task at the end of a longer brief.
@@ -830,9 +832,6 @@ function scriptedModel(tokensPerSecond: number) {
 	// The faux provider consumes one scripted step per request; keep it supplied.
 	const refill = () => faux.appendResponses(Array.from({ length: 200 }, () => step as never));
 	refill();
-	setInterval(() => {
-		if (faux.getPendingResponseCount() < 50) refill();
-	}, 1000).unref();
 	return faux;
 }
 

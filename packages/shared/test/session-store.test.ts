@@ -102,6 +102,77 @@ function rename(seq: number, name: string): SessionEventEnvelope {
 	return { sessionId, seq, event: { type: "name_changed", name } };
 }
 
+describe("paged mirrors", () => {
+	const user = (id: string) => ({ kind: "user" as const, id, text: id, timestamp: 1, imageCount: 0 });
+	const page = { items: [user("u1")], tools: {} };
+	async function paged() {
+		const client = new FakeAgentClient();
+		client.hasCapability = () => true;
+		const mirror = new SessionMirror(client, { paged: true });
+		const initial = snapshot(2);
+		initial.state.items = [user("u2")];
+		initial.state.history = { before: "u2", remaining: 1 };
+		client.respond("sessions.attach", { snapshot: initial });
+		await mirror.attach(sessionId);
+		expect(client.calls[0]?.params).toEqual({ sessionId, paged: true });
+		return { client, mirror };
+	}
+
+	it("uses full snapshots when the server does not advertise paging", async () => {
+		const client = new FakeAgentClient();
+		const mirror = new SessionMirror(client, { paged: true });
+		client.respond("sessions.attach", { snapshot: snapshot(2) });
+		await mirror.attach(sessionId);
+		expect(client.calls[0]?.params).toEqual({ sessionId });
+		expect(await mirror.loadEarlier(sessionId)).toBe(false);
+	});
+
+	it("coalesces page reads without losing live events or consuming a seq", async () => {
+		const { client, mirror } = await paged();
+		client.respond("sessions.history", page);
+		const reads = [mirror.loadEarlier(sessionId), mirror.loadEarlier(sessionId)];
+		client.emit({ sessionId, seq: 3, event: { type: "item_added", item: user("u3") } });
+		expect(await Promise.all(reads)).toEqual([true, true]);
+		expect(client.calls).toHaveLength(2);
+		client.emit(rename(4, "after"));
+		expect(mirror.get(sessionId)).toMatchObject({ items: [user("u1"), user("u2"), user("u3")], name: "after" });
+		expect(await mirror.loadEarlier(sessionId)).toBe(false);
+	});
+
+	it("ignores a late page after a branch reset even when the cursor values match", async () => {
+		const { client, mirror } = await paged();
+		client.respond("sessions.history", page);
+		const pending = mirror.loadEarlier(sessionId);
+		const state = structuredClone(mirror.get(sessionId)!);
+		client.emit({ sessionId, seq: 3, event: { type: "reset", state } });
+		expect(await pending).toBe(false);
+		expect(mirror.get(sessionId)?.items).toEqual([user("u2")]);
+	});
+
+	it("rejects a non-progressing page and ignores results after disconnect", async () => {
+		const { client, mirror } = await paged();
+		client.respond("sessions.history", { items: [], tools: {} });
+		await expect(mirror.loadEarlier(sessionId)).rejects.toThrow("Inconsistent");
+		client.respond("sessions.history", page);
+		const pending = mirror.loadEarlier(sessionId);
+		client.close();
+		expect(await pending).toBe(false);
+	});
+
+	it("reconstructs reused UTF-16 output on the exact previous seq", async () => {
+		const { client, mirror } = await paged();
+		client.emit({ sessionId, seq: 3, event: { type: "tool_started", toolCallId: "t", name: "bash", args: {} } });
+		client.emit({ sessionId, seq: 4, event: { type: "tool_updated", toolCallId: "t", output: "😀old尾" } });
+		client.emit({
+			sessionId,
+			seq: 5,
+			reuse: { length: 6, head: 2, tail: 1 },
+			event: { type: "tool_ended", toolCallId: "t", output: "new", imageCount: 0, isError: false },
+		});
+		expect(mirror.get(sessionId)?.tools.t).toMatchObject({ status: "done", output: "😀new尾" });
+	});
+});
+
 async function attach(initialSeq = 3) {
 	const client = new FakeAgentClient();
 	const mirror = new SessionMirror(client);

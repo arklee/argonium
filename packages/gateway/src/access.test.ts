@@ -65,6 +65,9 @@ test("only the creator manages identities, gateway policy, and provider credenti
 		"accounts.remove",
 		"aiServices.save",
 		"skydive.offer",
+		"browser.status",
+		"browser.launch",
+		"browser.stop",
 	] as const) {
 		expect(accessTo(creator, method, {}, lookup).allow).toBe(true);
 		for (const person of [admin, member]) expect(accessTo(person, method, {}, lookup).allow).toBe(false);

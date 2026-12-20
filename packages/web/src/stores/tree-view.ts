@@ -534,10 +534,11 @@ export const useTreeView = create<TreeViewState>((set, get) => {
 			const snapshot = await get().loadTree(sessionId);
 			let node = findTreeNodeForEntry(snapshot, entryId);
 			if (!node && snapshot) {
-				const items = useApp.getState().sessionStates[sessionId]?.items ?? [];
+				const state = useApp.getState().sessionStates[sessionId];
+				const items = state?.items ?? [];
 				const idx = items.findIndex((item) => item.id === entryId || item.entryId === entryId);
 				if (idx >= 0) {
-					let userCount = 0;
+					let userCount = state?.history?.remaining ?? 0;
 					for (let i = 0; i <= idx; i += 1) {
 						if (items[i]?.kind === "user") userCount += 1;
 					}

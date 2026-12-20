@@ -66,6 +66,8 @@ export interface GroupSummary {
 
 /** Thoughts and calls between two boundaries (a reply, a pinned call, or the turn's ends). */
 export interface Group {
+	/** Live work and errors remain reachable even inside a finished answer. */
+	attention?: boolean;
 	/** Task in focus when this stretch of activity began; not a claim of file ownership. */
 	taskTitle?: string;
 	/** The key of the assistant block its first step came from: stable while the group grows. */
@@ -131,6 +133,16 @@ export type LiveStatus =
 	| { type: "working"; message?: string };
 
 export type Row =
+	| {
+			kind: "summary";
+			key: string;
+			turn: Turn;
+			work: boolean;
+			tasks: boolean;
+			workOpen: boolean;
+			tasksOpen: boolean;
+			hiddenKeys: string[];
+	  }
 	| { kind: "todo"; key: string; turn: Turn }
 	| { kind: "user"; key: string; item: UserItem }
 	| { kind: "notice"; key: string; item: NoticeItem }
@@ -140,7 +152,7 @@ export type Row =
 	/** A notice inside a turn (decisions D55): one process-style line. */
 	| { kind: "turnNotice"; key: string; turn: Turn; item: NoticeItem }
 	/** After a turn that is not running: failure / stopped notice, actions, time and changes. */
-	| { kind: "footer"; key: string; turn: Turn; last: boolean }
+	| { kind: "footer"; key: string; turn: Turn; last: boolean; summarized?: boolean }
 	/** While the session works: timer and what it waits on. Always the last row. */
 	| { kind: "status"; key: "status"; status: LiveStatus; startedAt?: number };
 

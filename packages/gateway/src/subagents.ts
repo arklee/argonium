@@ -779,8 +779,6 @@ export function describe(record: StoredSubagent): string {
 
 export const agentToolDescription = () =>
 	[
-		"Use Agent for broad investigations, substantial independent subtasks or explicit delegation requests. Handle known-path reads, targeted searches and small fixes directly.",
-		"Launch independent agents together. Set run_in_background: false only if blocked on the result.",
 		"Delegate one task to a subagent. Assume a fresh context. Specify the goal, relevant paths and constraints, whether to edit or only investigate, and what to verify and report.",
 		"Parallel edits need explicit, disjoint file assignments or separate worktrees. Worktrees start at HEAD without local changes. Review and merge returned branches; unchanged worktrees are removed.",
 		"Background reports arrive automatically. Continue other work; if blocked use get_subagent_result with wait: true. Never poll, sleep or guess results.",

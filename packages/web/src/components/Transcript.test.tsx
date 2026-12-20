@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { transcriptActions } from "@/lib/transcript/actions";
 import { clearTranscriptCache, transcriptCache } from "@/lib/transcript/cache";
+import { setItemOpen } from "@/lib/transcript/disclosure";
 import { useApp } from "@/stores/app";
 import { useTreeView } from "@/stores/tree-view";
 import { ReadonlyTranscript, Transcript } from "./Transcript";
@@ -81,6 +82,51 @@ afterEach(() => {
 });
 
 const nativeActions = ["chat.fork", "chat.editAndResend", "chat.regenerate", "chat.continue"];
+it("folds work and steps independently after the answer, without hiding the answer or reviving old tasks", () => {
+	const tools = {
+		task: {
+			name: "update_plan",
+			toolCallId: "task",
+			args: {},
+			status: "done" as const,
+			todo: { items: [{ step: "optional check", status: "skipped" as const }] },
+		},
+		read: { name: "read", toolCallId: "read", args: {}, status: "done" as const },
+	};
+	const items: TranscriptItem[] = [
+		user,
+		{
+			...assistant,
+			stopReason: "toolUse",
+			blocks: [
+				{ type: "text", text: "intermediate update" },
+				{ type: "toolCall", name: "update_plan", toolCallId: "task", args: {} },
+				{ type: "toolCall", name: "read", toolCallId: "read", args: {} },
+			],
+		},
+		{ ...assistant, id: "b", stopReason: "stop", completedAt: 25001, blocks: [{ type: "text", text: "final answer" }] },
+	];
+	const render = (status: "running" | "idle" = "idle") =>
+		renderToStaticMarkup(<Transcript session={{ ...parent, tools, items, status }} />);
+	const live = render("running");
+	expect(live).toContain("optional check");
+	expect(live).not.toContain('data-kind="summary"');
+	for (const work of [false, true]) {
+		for (const tasks of [false, true]) {
+			setItemOpen("parent", "work:a", work);
+			setItemOpen("parent", "tasks:a", tasks);
+			const html = render();
+			expect(html).toContain("todo.worked");
+			expect(html).toContain("todo.skipCount");
+			expect(html).not.toContain("todo.steps");
+			expect(html).toContain("final answer");
+			expect(html.includes("intermediate update")).toBe(work);
+			expect(html.includes('data-kind="group"')).toBe(work);
+			expect(html.includes("optional check")).toBe(tasks);
+			if (work && tasks) expect(html.indexOf("optional check")).toBeLessThan(html.indexOf("intermediate update"));
+		}
+	}
+});
 it("marks each question once, with the latest current, only in multi-turn main views", () => {
 	const items = [user, assistant, { ...user, id: "u2", text: "@src/file.ts\n\nFollow up" }];
 	const session = { ...parent, items };

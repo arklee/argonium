@@ -1,5 +1,5 @@
 import type { ContextBreakdownCategory, SessionState } from "@argonium/shared";
-import { ChevronRight, Layers, Loader2 } from "lucide-react";
+import { ChevronRight, Layers } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -202,7 +202,7 @@ function SessionContext({ session }: { session: SessionState }) {
 								onClick={() => void compact()}
 								title={session.status === "running" ? t("context.stopFirst") : t("context.compactDescription")}
 							>
-								{session.compacting ? <Loader2 className="animate-spin" /> : <Layers />}
+								<Layers />
 								{session.compacting ? t("context.compacting") : t("context.compactNow")}
 							</Button>
 						)}

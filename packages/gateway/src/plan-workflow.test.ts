@@ -9,7 +9,7 @@ import {
 	fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { loadConfig } from "./config.ts";
 import { context, openEngine } from "./engine.ts";
 import { SessionRegistry } from "./sessions.ts";
@@ -20,8 +20,8 @@ const workflow = ["update_plan", "edit_tasks", "get_goal", "update_goal"];
 const use = (...calls: ReturnType<typeof call>[]) => answer(calls, { stopReason: "toolUse" });
 const todo = () => call("update_plan", { plan: [{ step: "verify", status: "in_progress" }] });
 
-async function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "argonium-plan-workflow-"));
+async function fixture(root = mkdtempSync(join(tmpdir(), "argonium-plan-workflow-")), existing?: string) {
+	if (!existing) onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const engine = await openEngine(
 		loadConfig({
 			ARGONIUM_HOME: join(root, "gateway"),
@@ -39,7 +39,7 @@ async function fixture() {
 		() => {},
 		() => {},
 	);
-	const chat = await registry.create(root);
+	const chat = existing ? await registry.open(existing) : await registry.create(root);
 	const id = chat.id;
 	await registry.update(id, (record) => {
 		record.name = "plan";
@@ -56,6 +56,7 @@ async function fixture() {
 	};
 	return {
 		engine,
+		fake,
 		registry,
 		id,
 		root,
@@ -80,10 +81,87 @@ async function fixture() {
 		async close() {
 			await chat.close();
 			await engine.close();
-			rmSync(root, { recursive: true, force: true });
 		},
 	};
 }
+
+it("keeps inherited research read-only when resumed after approval and a gateway restart", async () => {
+	const first = await fixture();
+	const { id, root, path } = first;
+	let worker: string;
+	try {
+		await first.engine.setPlanMode(id, true);
+		const done = first.send(
+			use(call("write", { path, content: "approved" })),
+			use(call("Agent", { prompt: "inspect", inherit_context: true, run_in_background: false })),
+			answer("initial research"),
+			use(call("exit_plan_mode", {})),
+			answer("approved"),
+		);
+		await vi.waitFor(() => expect(first.engine.approvals(id)[0]?.plan?.plan).toBe("approved"), { timeout: 5000 });
+		await first.engine.answerQuestion(first.engine.approvals(id)[0]!.taskId, { plan: "implement" });
+		await done;
+		worker = first.engine.subagents.list(id)[0]!.id;
+	} finally {
+		await first.close();
+	}
+	const { engine, fake, close, registry } = await fixture(root, id);
+	try {
+		expect(engine.planMode(id).active).toBe(false);
+		await registry.setPermissionMode(id, "full-access");
+		let tools: string[] = [];
+		fake.appendResponses([
+			({ messages }) => {
+				tools = getCurrentTools(messages).map((tool) => tool.name);
+				return use(call("write", { path: "late", content: "bad" }), call("write", { path, content: "bad" }));
+			},
+			answer("second report"),
+		]);
+		expect(await engine.subagents.steer(id, worker, "check again", "restart")).toBe("resumed");
+		await engine.subagents.settled(id, worker, "output");
+		expect(engine.subagents.find(id, worker)).toMatchObject({
+			round: 2,
+			readOnly: true,
+			inheritContext: true,
+			status: "completed",
+			result: "second report",
+		});
+		expect(tools).toContain("read");
+		expect(tools).not.toContain("write");
+		expect(readFileSync(path, "utf8")).toBe("approved");
+		expect(existsSync(join(root, "late"))).toBe(false);
+	} finally {
+		await close();
+	}
+}, 15000);
+
+it("keeps legacy status updates on one list and replaces only finished work without a revision", async () => {
+	const { send, close, registry, id, chat } = await fixture();
+	const state = () => chat.state.extensionStates?.[TODO] as TodoState;
+	const update = (step: string, status: string) => use(call("update_plan", { plan: [{ step, status }] }));
+	try {
+		await send(update("verify", "failed"), answer("failed"));
+		const failed = state();
+		await expect(
+			registry.extensionCall(id, TODO, "clear", { expectedRevision: failed.actionRevision }, "owner"),
+		).rejects.toThrow(/completed/);
+		await send(update("another", "pending"), answer("blocked"));
+		expect(state()).toEqual(failed);
+		const finished = await send(update("verify", "skipped"), answer("skipped"));
+		expect(finished.system).not.toContain("<task_updates>");
+		expect(state().listId).toBe(failed.listId);
+		expect(state().items[0]).toMatchObject({ id: failed.items[0]!.id, status: "skipped" });
+		const skipped = state();
+		await send(use(call("edit_tasks", { resume: true })), answer("nothing left"));
+		expect(state()).toEqual(skipped);
+		await send(update("another", "skipped"), answer("replaced"));
+		expect(state().listId).not.toBe(failed.listId);
+		await registry.extensionCall(id, TODO, "clear", { expectedRevision: state().actionRevision }, "owner");
+		await vi.waitFor(() => expect(state()).toBeUndefined());
+	} finally {
+		await close();
+	}
+}, 15000);
 
 it("rejects stale workflow calls, preserving user edits and replaying mode changes at their original position", async () => {
 	const { engine, id, send, close, registry, chat, requests } = await fixture();
@@ -145,7 +223,9 @@ it("rejects approval of changed bytes and restores workflow tools only after app
 		expect(requests[0]!.system).toContain("write(args:");
 		expect(requests[0]!.system).not.toContain("Use update_plan");
 		expect(after.tools).not.toContain("exit_plan_mode");
-		expect(after.tools).toEqual(expect.arrayContaining(workflow));
+		expect(after.tools).toEqual(expect.arrayContaining(["update_plan", "edit_tasks"]));
+		expect(after.tools).not.toContain("get_goal");
+		expect(after.tools).not.toContain("update_goal");
 		expect(after.system).toContain("Use update_plan");
 	} finally {
 		await close();

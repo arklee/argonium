@@ -45,12 +45,15 @@ function report(goal?: Goal) {
 const getGoal = defineTool({
 	name: "get_goal",
 	callers: ["model"],
-	description: "Read the session goal, status, turns and non-cached token usage, or null.",
+	description: "Read the current goal, status, turns and non-cached token usage.",
 	parameters: obj({}),
 	async execute(_args, api, ctx) {
 		return api.commit(async (tx) => {
 			const state = await tx.doc(WorkflowDoc, api.conversationId);
-			if (state.run) charge(state, await tx.doc(UsageDoc, api.conversationId), api.now());
+			const live = await tx.doc(LiveDoc, api.conversationId);
+			if (state.goal?.status !== "active" || !state.run || !live.run?.inputs.includes(state.run.submission))
+				throw new Error("No active goal for this run.");
+			charge(state, await tx.doc(UsageDoc, api.conversationId), api.now());
 			return report(state.goal);
 		}, ctx);
 	},
@@ -266,10 +269,13 @@ export function goalExtension(
 		name: "argonium-goal",
 		tasks: [boundary],
 		sections: [
+			section("goal_report", async ({ conversationId, read }, ctx) => {
+				if (main(conversationId) && (await read.snapshot(WorkflowDoc, conversationId, ctx))?.run?.reporting)
+					return "Goal work has ended. Give the user a final report now, without more tools.";
+			}),
 			section("goal", async ({ conversationId, read }, ctx) => {
 				if (!main(conversationId)) return;
 				const state = await read.snapshot(WorkflowDoc, conversationId, ctx);
-				if (state?.run?.reporting) return "Goal work has ended. Give the user a final report now, without more tools.";
 				if (!state?.run || state.goal?.status !== "active") return;
 				const { goal, run } = state;
 				// The objective is user content, never interpolate it into system instructions.

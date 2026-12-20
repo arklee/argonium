@@ -11,7 +11,7 @@ import { commentLines, linesText } from "@/lib/editor-comments";
 import { diffLineRange, formatReviewComments, pathForAgent } from "@/lib/review-format";
 import { commentLocation } from "@/lib/review-history";
 import { cn } from "@/lib/utils";
-import { useApp } from "@/stores/app";
+import { loadHistory, useApp } from "@/stores/app";
 import { getDraft, getEditorState } from "@/stores/editor-drafts";
 import {
 	clearComments,
@@ -271,7 +271,17 @@ export function ReviewCommentsTray({ cwd }: { cwd: string }) {
 									type="button"
 									disabled={!files || (comment.source === "diff" && !comment.turn)}
 									className="min-w-0 flex-1 px-2 py-1.5 text-left disabled:cursor-default"
-									onClick={() => {
+									onClick={async () => {
+										const { activeSessionId: id, sessionStates } = useApp.getState();
+										if (
+											comment.source === "diff" &&
+											id &&
+											sessionStates[id]?.history &&
+											!commentLocation(cwd, comment)
+										) {
+											await loadHistory(id, true).catch(() => false);
+											if (useApp.getState().activeSessionId !== id) return;
+										}
 										const target =
 											comment.source === "file"
 												? { path: comment.path, commentId: comment.id }

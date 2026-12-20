@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Argonium · 从指向到点击</title>
+<style>
+* { box-sizing: border-box }
+body {
+  margin: 0; color: #192822; background: #f2f5f3;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+main { width: min(720px, 92%); margin: clamp(24px, 7vh, 84px) auto }
+header, .bar, .track, .controls { display: flex; align-items: center; gap: 12px }
+header, .bar { justify-content: space-between }
+header { font-size: 13px; color: #52665d }
+header strong { font-size: 17px; color: #142c22 }
+h1 { margin: 26px 0 6px; font-size: clamp(23px, 4vw, 32px); letter-spacing: -.04em }
+p { margin: 0; color: #506159 }
+button {
+  font: inherit; font-size: 14px; font-weight: 550; color: inherit; background: white;
+  border: 1px solid #d9e2dd; border-radius: 10px; padding: 9px 14px; cursor: pointer;
+}
+button:where(:hover:not(:disabled)) { background: #eef4f1 }
+button:focus-visible { outline: 3px solid #608ae2; outline-offset: 3px }
+button:disabled { opacity: .47; cursor: default }
+#run, #grant { background: #12654f; color: white; border-color: transparent }
+#grant { background: #3554b2 }
+#run:hover { background: #0b4d3b }
+#grant:hover { background: #263f93 }
+.window { margin-top: 22px; background: white; border: 1px solid #d9e2dd; border-radius: 18px; overflow: hidden;
+  box-shadow: 0 10px 32px #1a392510 }
+.bar { padding: 12px 18px; color: #41554d; font-size: 13px; border-bottom: 1px solid #e7ece9 }
+.bar span { display: flex; align-items: center; gap: 8px }
+.bar span::before { content: ""; width: 8px; height: 8px; background: #149f7e; border-radius: 50% }
+.bar button { padding: 5px 11px }
+#page { position: relative; padding: 24px clamp(16px, 6vw, 52px); background: #fcfafa; overflow: hidden }
+h2 { font: 600 21px/1.4 Georgia, serif; margin: 0 0 8px; color: #392d36 }
+.track { padding: 18px 0 }
+.track + .track { border-top: 1px solid #ebe6e6 }
+.track strong { flex: 1; color: #382e37; font-size: 16px }
+small { display: block; font: 12px/1.8 system-ui; color: #756770 }
+.cover { flex: 0 0 clamp(46px, 10vw, 62px); aspect-ratio: 1; border-radius: 10px;
+  background: radial-gradient(circle at 62% 28%, #fff2bd 0 9%, transparent 10%),
+    linear-gradient(145deg, transparent 58%, #344139 59%), linear-gradient(35deg, #657b6e 43%, #ebaa88 44%, #f4dfce) }
+.sea { background: radial-gradient(ellipse 70% 40% at 20% 100%, #203b5b 98%, transparent),
+  radial-gradient(ellipse 90% 35% at 90% 75%, #557ba0 98%, transparent), linear-gradient(#abcdda, #fff2ce) }
+.track button { min-width: 84px; padding: 8px; border-radius: 24px }
+.track button[aria-pressed=true] { color: #9a3459; background: #fdeaf1; border-color: #efd1dc }
+#pointer, #ring { position: absolute; pointer-events: none; z-index: 1 }
+#pointer { top: 0; left: 0; color: #12654f; transition: transform .65s cubic-bezier(.22,.7,.2,1);
+  filter: drop-shadow(0 2px 3px #081a1340) }
+#pointer svg { display: block; width: 25px; height: 29px }
+#pointer b { position: absolute; top: 24px; right: 1px; background: currentColor; padding: 3px 10px; border-radius: 10px 0 10px 10px }
+#pointer span { color: white; font-size: 12px; white-space: nowrap }
+#pointer.active { color: #3554b2 }
+#ring { outline: 2px dashed #15856b; outline-offset: 5px; border-radius: 40px }
+#ring.active { outline: 2px solid #5574d6 }
+#ring.pulse { animation: press .46s ease-out }
+@keyframes press { 35% { outline-offset: 0 } 100% { outline-offset: 12px; opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { #pointer { transition: none } #ring.pulse { animation: none } }
+#status { border-top: 1px solid #e7ece9; padding: 15px 18px; min-height: 77px; color: #273c33 }
+#status strong { display: block; font-size: 13px; color: #12654f; margin-bottom: 3px }
+#message { font-size: 14px }
+.controls { flex-wrap: wrap; margin: 20px 0 14px; gap: 8px }
+footer { font-size: 13px; color: #55675f; line-height: 1.8 }
+@media (max-width: 430px) { .track { gap: 8px } .track strong { font-size: 14px } .bar { padding: 10px } }
+</style>
+</head>
+<body>
+<main>
+  <header><strong>Argonium / Browser</strong>离线交互原型</header>
+  <h1>“这里怎么收藏《山间电台》？”</h1>
+  <p>先让助手指出位置，再决定是让 Browser 点一次，还是自己接管。</p>
+  <section class="window" aria-label="演示浏览器">
+    <div class="bar">
+      <span>示例页 · 本地歌单</span>
+      <button type="button" id="take">我来接管 · Esc</button>
+    </div>
+    <div id="page">
+      <h2>Listening Room</h2>
+      <div id="list">
+        <div class="track">
+          <div class="cover"></div>
+          <strong>山间电台<small>暮色 · 04:16</small></strong>
+          <button type="button" id="mountain" aria-label="收藏山间电台" aria-pressed="false">♡ 收藏</button>
+        </div>
+        <div class="track">
+          <div class="cover sea"></div>
+          <strong>潮汐手记<small>深蓝 · 03:28</small></strong>
+          <button type="button" id="sea" aria-label="收藏潮汐手记" aria-pressed="false">♡ 收藏</button>
+        </div>
+      </div>
+      <div id="ring" aria-hidden="true" hidden></div>
+      <div id="pointer" aria-hidden="true" hidden>
+        <svg viewBox="0 0 25 29" aria-hidden="true"><path d="M2 2L23 16L14 17L10 27Z" fill="currentColor" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>
+        <b><span id="label">Skydive</span></b>
+      </div>
+    </div>
+    <div id="status" role="status" aria-live="polite" aria-atomic="true">
+      <strong id="stage">等待指令</strong>
+      <div id="message">选择「指给我看」，或跳过指导，直接让 Browser 试一次。</div>
+    </div>
+  </section>
+  <div class="controls">
+    <button type="button" id="run">指给我看</button>
+    <button type="button" id="grant" disabled>允许点一次</button>
+    <button type="button" id="direct">Browser 直接试</button>
+    <button type="button" id="swap">调换两行</button>
+    <button type="button" id="reset">重置</button>
+  </div>
+  <footer>
+    试试看：指针停好后调换两行，或在执行前按 Esc。旧操作应取消，不会点到另一首歌。<br>
+    指令由本地脚本模拟，只会操作上面两个按钮。无模型、无录屏、无联网，不移动系统鼠标。
+  </footer>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const page = byId("page"), pointer = byId("pointer"), ring = byId("ring"), list = byId("list");
+const target = byId("mountain"), other = byId("sea");
+let ticket = null, timer, hideTimer;
+
+function tell(stage, message) {
+  byId("stage").textContent = stage;
+  byId("message").textContent = message;
+}
+function clear() {
+  clearTimeout(timer);
+  clearTimeout(hideTimer);
+  ticket = null;
+  pointer.hidden = ring.hidden = true;
+  byId("grant").disabled = true;
+  byId("run").disabled = byId("direct").disabled = false;
+}
+function rect() {
+  const pageBox = page.getBoundingClientRect(), box = target.getBoundingClientRect();
+  return { x: box.left - pageBox.left, y: box.top - pageBox.top, w: box.width, h: box.height };
+}
+function valid(t) {
+  if (ticket !== t || !target.isConnected || target.disabled || target.getAttribute("aria-pressed") !== "false") return false;
+  const now = rect();
+  if (!Object.keys(now).every(k => now[k] === t[k])) return false;
+  const box = target.getBoundingClientRect();
+  return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === target;
+}
+function expired() {
+  clear();
+  tell("已取消 · 没有点击", "页面位置或目标已改变。请重新定位，不沿用旧坐标。");
+}
+function begin(guide) {
+  clear();
+  if (target.getAttribute("aria-pressed") === "true") {
+    tell("已收藏", "目标已经达成，不再点击。重置可重新演示。");
+    return;
+  }
+  byId("run").disabled = byId("direct").disabled = true;
+  const t = rect();
+  ticket = t;
+  pointer.className = guide ? "" : "active";
+  byId("label").textContent = guide ? "Skydive" : "Browser";
+  pointer.style.transform = "translate(40px, 36px)";
+  pointer.hidden = false;
+  pointer.getBoundingClientRect(); // Render the starting position before the transition.
+  pointer.style.transform = `translate(${t.x + t.w / 2 - 2}px, ${t.y + t.h / 2 - 2}px)`;
+  tell(guide ? "Skydive · 仅指导" : "Browser · 定位", "寻找《山间电台》这一行的收藏按钮…");
+  timer = setTimeout(() => {
+    if (ticket !== t) return;
+    if (!valid(t)) return expired();
+    Object.assign(ring.style, { left: `${t.x}px`, top: `${t.y}px`, width: `${t.w}px`, height: `${t.h}px` });
+    ring.className = "";
+    ring.hidden = false;
+    t.ready = true;
+    if (!guide) return authorize(t);
+    byId("grant").disabled = false;
+    tell("Skydive · 仅指导", "这里是《山间电台》的收藏按钮。指向它不会点击，操作权仍在你手中。");
+  }, 700);
+}
+function authorize(t) {
+  if (!t?.ready || ticket !== t) return;
+  if (!valid(t)) return expired();
+  t.ready = false;
+  byId("grant").disabled = true;
+  pointer.className = ring.className = "active";
+  byId("label").textContent = "Browser";
+  tell("Browser · 等待执行", "即将收藏《山间电台》。演示特意留出两秒，按 Esc 可接管。");
+  timer = setTimeout(() => {
+    if (ticket !== t) return;
+    if (!valid(t)) return expired();
+    ticket = null; // Consume the one-shot grant before dispatch.
+    target.click();
+    ring.className = "active pulse";
+    tell("Browser · 已点击", target.getAttribute("aria-pressed") === "true"
+      ? "已核对：《山间电台》现在是已收藏状态。此次授权已用完。"
+      : "未能核实结果，不自动重试。");
+    hideTimer = setTimeout(clear, 460);
+  }, 2000);
+}
+function setSaved(button, saved) {
+  button.setAttribute("aria-pressed", String(saved));
+  button.textContent = saved ? "♥ 已收藏" : "♡ 收藏";
+}
+function take() {
+  clear();
+  tell("你已接管", "不会继续执行旧指令。你可以自行点击歌单中的按钮。");
+}
+for (const button of [target, other]) {
+  button.onclick = event => {
+    if (event.isTrusted) take();
+    setSaved(button, button.getAttribute("aria-pressed") !== "true");
+  };
+}
+byId("take").onclick = take;
+page.addEventListener("pointerdown", () => { if (ticket) take(); }, true);
+byId("run").onclick = () => begin(true);
+byId("direct").onclick = () => begin(false);
+byId("grant").onclick = () => authorize(ticket);
+byId("swap").onclick = () => {
+  list.append(list.firstElementChild);
+  if (ticket) expired();
+  else {
+    clear();
+    tell("顺序已改变", "两行的收藏按钮外观相同，定位时还需要核对所属歌曲。");
+  }
+};
+byId("reset").onclick = () => {
+  clear();
+  list.prepend(target.parentElement);
+  setSaved(target, false);
+  setSaved(other, false);
+  tell("已重置", "选择「指给我看」，或跳过指导，直接让 Browser 试一次。");
+};
+window.addEventListener("keydown", event => { if (event.key === "Escape") take(); });
+window.addEventListener("resize", () => { if (ticket) expired(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && ticket) take(); });
+</script>
+</body>
+</html>

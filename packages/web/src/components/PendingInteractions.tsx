@@ -5,13 +5,13 @@ import {
 	ChevronRight,
 	ChevronUp,
 	Compass,
-	LoaderCircle,
 	MessageCircleQuestion,
 	ShieldQuestion,
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { InteractionCard } from "@/components/InteractionCard";
+import { LoadingRing } from "@/components/LoadingRing";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useReply } from "@/stores/interaction-drafts";
@@ -102,7 +102,7 @@ function Request({
 										: ""}
 						</span>
 					)}
-					{sending && <LoaderCircle className="size-3.5 animate-spin" aria-label={t("common.loading")} />}
+					{sending && <LoadingRing className="size-3.5" label={t("common.loading")} />}
 					{collapsed ? (
 						<ChevronDown className="ml-auto size-3.5 text-muted-foreground" />
 					) : (

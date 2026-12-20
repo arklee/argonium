@@ -82,7 +82,7 @@ export function collaboration(
 	});
 	const handlers: Handlers = {
 		"sessions.sharePreview": async ({ sessionId }, client) => {
-			const session = await registry.open(sessionId);
+			const session = await registry.complete(sessionId);
 			const branch = session.viewBranch;
 			if (!branch || branch !== String(engine.sessions()[sessionId]?.conversationId))
 				throw new RequestError("conflict", "The conversation is changing. Preview it again.");
@@ -120,7 +120,7 @@ export function collaboration(
 		"collaboration.read": async ({ sessionId }, client) => {
 			const { userId } = client;
 			requireAccess(userId, sessionId);
-			const session = await registry.open(sessionId);
+			const session = await registry.complete(sessionId);
 			const info = requireAccess(userId, sessionId);
 			if (session.viewBranch !== String(engine.sessions()[sessionId]?.conversationId)) throw denied();
 			return {
@@ -138,7 +138,7 @@ export function collaboration(
 			if (typeof question !== "string" || !question.trim() || question.length > 4000)
 				throw new RequestError("bad_request", "Invalid question");
 			requireAccess(userId, sessionId, true);
-			const session = await registry.open(sessionId);
+			const session = await registry.complete(sessionId);
 			requireAccess(userId, sessionId, true);
 			if (session.viewBranch !== String(engine.sessions()[sessionId]?.conversationId)) throw denied();
 			const k = key(userId, sessionId);

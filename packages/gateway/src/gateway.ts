@@ -5,6 +5,7 @@ import { homedir, hostname, platform } from "node:os";
 import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
 import { version as gatewayVersion } from "../package.json";
 import { AuthFlows } from "./auth.ts";
+import { createBrowser } from "./browser.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
@@ -87,8 +88,8 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 	const sessionListeners = new Set<Parameters<Gateway["registry"]["onEvent"]>[0]>();
 	const registry = new SessionRegistry(
 		engine,
-		(envelope) => {
-			server?.broadcastSessionEvent(envelope);
+		(envelope, previous) => {
+			server?.broadcastSessionEvent(envelope, previous);
 			for (const listener of sessionListeners) listener(envelope);
 			switch (envelope.event.type) {
 				case "run_started":
@@ -134,6 +135,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		},
 	});
 
+	const browser = config.desktopPipe ? createBrowser(config.home) : undefined;
 	server = createGatewayServer({
 		config,
 		devices,
@@ -146,6 +148,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 			registry,
 			devices,
 			auth,
+			browser,
 			workspace: workspace.handlers,
 			connections: () => server?.connections() ?? [],
 			broadcast: (event) => server?.broadcastGlobalEvent(event),
@@ -177,7 +180,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 			if (listTimer) clearTimeout(listTimer);
 			relay?.close();
 			auth.dispose();
-			await running.close();
+			await Promise.all([running.close(), browser?.dispose()]);
 			await workspace.dispose();
 			await registry.flush();
 			await engine.close();

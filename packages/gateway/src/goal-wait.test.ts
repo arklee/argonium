@@ -9,7 +9,11 @@ import {
 	fauxProvider,
 	fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
+import {
+	getCurrentSystemMessage,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+} from "@earendil-works/pi-ai/utils/transcript";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadConfig } from "./config.ts";
 import { context, openEngine } from "./engine.ts";
@@ -65,6 +69,60 @@ async function fixture() {
 	engine.start();
 	return { root, engine, fake, chat, id, registry, goal, events };
 }
+
+it.each([false, "only"] as const)(
+	"limits goal tools to active work and restores ordinary tools after reporting (codemode: %s)",
+	async (codemode) => {
+		const { engine, fake, registry, chat, id, goal } = await fixture();
+		engine.settings.update({ argon: { codemode } });
+		const requests: {
+			tools: string[];
+			system: string;
+			sections?: Record<string, string | null>;
+			bash?: unknown;
+			history: string[];
+		}[] = [];
+		const respond: FauxResponseFactory = ({ messages }) => {
+			const tools = getCurrentTools(messages);
+			requests.push({
+				tools: tools.map((t) => t.name),
+				system: getCurrentSystemPrompt(messages),
+				sections: getCurrentSystemMessage(messages)?.sections,
+				bash: tools.find((t) => t.name === "bash")?.parameters,
+				history: messages.map((m) => JSON.stringify(m)),
+			});
+			if (requests.length === 2)
+				return answer(fauxToolCall("update_goal", { status: "complete" }), { stopReason: "toolUse" });
+			if (requests.length === 4) return answer(fauxToolCall("get_goal", {}), { stopReason: "toolUse" });
+			return answer("ok");
+		};
+		fake.appendResponses(Array.from({ length: 5 }, () => respond));
+		for (const text of ["ordinary", "/goal finish", "different request"]) {
+			await registry.prompt(id, crypto.randomUUID(), text, false);
+			await chat.conversation.waitForIdle(context);
+			await vi.waitFor(() => expect(chat.running).toBe(false));
+		}
+		expect(goal()?.status).toBe("complete");
+		expect(requests).toHaveLength(5);
+		const [ordinary, active, report, again] = requests;
+		for (const name of ["get_goal", "update_goal"]) {
+			expect(ordinary!.tools).not.toContain(name);
+			expect(active!.tools).toContain(name);
+			expect(again!.tools).not.toContain(name);
+		}
+		expect(JSON.stringify(ordinary)).not.toContain("goal_wait");
+		expect(codemode ? active!.system : JSON.stringify(active!.bash)).toContain("goal_wait");
+		expect(report!.tools).toEqual([]);
+		expect(report!.system).not.toMatch(/<codemode>|Use update_plan/);
+		expect(again!.tools.toSorted()).toEqual(ordinary!.tools.toSorted());
+		// Restored sections can move to the end; compare their contents, not insertion order.
+		expect(again!.sections).toEqual(ordinary!.sections);
+		expect(Object.values(chat.state.tools).at(-1)).toMatchObject({ name: "get_goal", status: "error" });
+		for (const request of requests.slice(0, -1))
+			expect(requests.at(-1)!.history.slice(0, request.history.length)).toEqual(request.history);
+	},
+	15000,
+);
 
 it.each([
 	{ pause: false, scenario: "continues the same goal once with the passive report" },

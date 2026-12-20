@@ -1,8 +1,10 @@
 import type { AssistantBlock } from "@argonium/shared";
-import { Check, Copy, Pencil, RotateCcw } from "lucide-react";
-import { useRef, useState } from "react";
+import { Check, Copy } from "@openai/apps-sdk-ui/components/Icon";
+import { Pencil, RotateCcw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
+import { IconSwap } from "@/components/IconSwap";
 import { Button } from "@/components/ui/button";
 import { copyClipboardText } from "@/lib/clipboard";
 import { foldForEditing, rememberSentFold } from "@/lib/pastes";
@@ -14,23 +16,24 @@ export function assistantText(blocks: AssistantBlock[]): string {
 
 export function CopyButton({ text, className }: { text: string; className?: string }) {
 	const { t } = useTranslation();
-	const [copied, setCopied] = useState(false);
+	const [copies, setCopies] = useState(0);
+	useEffect(() => {
+		if (!copies) return;
+		const timeout = setTimeout(() => setCopies(0), 1500);
+		return () => clearTimeout(timeout);
+	}, [copies]);
+	const label = t(copies ? "markdown.copied" : "common.copy");
 	return (
 		<Button
 			variant="ghost"
 			size="icon-sm"
 			className={cn("text-muted-foreground", className)}
-			title={t("common.copy")}
-			aria-label={t("common.copy")}
+			title={label}
+			aria-label={label}
 			disabled={!text}
-			onClick={() => {
-				void copyClipboardText(text, () => {
-					setCopied(true);
-					setTimeout(() => setCopied(false), 1500);
-				});
-			}}
+			onClick={() => void copyClipboardText(text, () => setCopies((count) => count + 1))}
 		>
-			{copied ? <Check /> : <Copy />}
+			<IconSwap icon={copies ? Check : Copy} state={copies ? "copied" : "copy"} className="size-4" />
 		</Button>
 	);
 }

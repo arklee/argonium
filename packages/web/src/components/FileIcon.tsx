@@ -352,7 +352,7 @@ export function resolveFileIconId(name: string): FileIconId | null {
  */
 export function FileIcon({ name, className }: { name: string; className?: string }) {
 	const id = resolveFileIconId(name);
-	if (!id) return <File className={cn("text-muted-foreground", className)} />;
+	if (!id) return <File aria-hidden="true" className={cn("text-muted-foreground", className)} />;
 	const Icon = ICONS[id];
 	return <Icon className={className} aria-hidden="true" />;
 }

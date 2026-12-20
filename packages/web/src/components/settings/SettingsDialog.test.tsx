@@ -91,9 +91,9 @@ it("offers prompt editing before permissions only with the owner capability", ()
 it("shows the gateway defaults, fixed instructions and the rules slot without resurrecting cleared rules", () => {
 	const saved = {
 		revision: 1,
-		defaults: { preamble: "Default role", rules: ["Default rule"] },
+		defaults: { preamble: "Default role", rules: ["Default rule"], addendum: "" },
 		fixed: "Always included",
-		overrides: { rules: [] },
+		overrides: { rules: [], addendum: "Example:\n\n    sample" },
 	};
 	const html = renderToStaticMarkup(<PromptEditor saved={saved} onSaved={vi.fn()} />);
 	expect(html).toContain("Default role");
@@ -101,6 +101,7 @@ it("shows the gateway defaults, fixed instructions and the rules slot without re
 	expect(html).toContain("&lt;rules&gt;");
 	expect(html).not.toContain("Default rule");
 	expect(html).not.toContain("&lt;/rules&gt;");
+	expect(html).toContain("&lt;addendum&gt;\nExample:\n\n    sample\n&lt;/addendum&gt;");
 });
 
 it("opens the catalog first without installed plugins and offers a way back from empty accounts", () => {

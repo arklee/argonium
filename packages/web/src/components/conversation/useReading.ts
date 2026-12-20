@@ -4,6 +4,7 @@ import type { VirtualizerHandle } from "virtua";
 import { useScrollAnchor } from "@/lib/scroll-anchor";
 import { reducedMotion } from "@/lib/smooth-text";
 import { readingPosition, rememberPosition, transcriptCache } from "@/lib/transcript/cache";
+import { setItemOpen } from "@/lib/transcript/disclosure";
 import { isPrepend } from "@/lib/transcript/page";
 import { capturePosition, type ReadingPosition, resolvePosition } from "@/lib/transcript/reading-position";
 import { type TurnMark, turnAtRow } from "@/lib/transcript/rows";
@@ -34,7 +35,7 @@ export function useReading(
 	sessionId: string | undefined,
 	compact: boolean | undefined,
 	sending: boolean,
-	reveal: ((all: boolean) => void) | undefined,
+	reveal: ((all: boolean) => undefined | Promise<boolean>) | undefined,
 	omitted: number,
 ) {
 	const rowsRef = useRef(rows);
@@ -103,14 +104,37 @@ export function useReading(
 	const syncScrollToBottom = useCallback((distance: number) => {
 		setShowScrollToBottom(!pinned.current && distance > SCROLL_TO_BOTTOM_THRESHOLD);
 	}, []);
+	const home = useRef(false);
+	const prepend = useRef<ReadingPosition | undefined>(undefined);
+	const restoring = useRef(!compact && sessionId ? readingPosition(sessionId) : undefined);
+	const [pageStatus, setPageStatus] = useState<"loading" | "failed">();
+	const pending = useRef(false);
+	const requestPage = useCallback(
+		(all: boolean, retry = false) => {
+			if (!reveal || pending.current || (!retry && pageStatus === "failed")) return;
+			const task = reveal(all);
+			if (!task) return;
+			pending.current = true;
+			setPageStatus("loading");
+			void task
+				.catch(() => false)
+				.then((ok) => {
+					pending.current = false;
+					setPageStatus(ok ? undefined : "failed");
+				});
+		},
+		[reveal, pageStatus],
+	);
 	// The page loader closes over the latest items; don't invalidate the memoized rail on every token.
-	const pageLoader = useRef(reveal);
+	const pageLoader = useRef(requestPage);
 	useLayoutEffect(() => {
-		pageLoader.current = reveal;
-	}, [reveal]);
-	const loadEarlier = useCallback(() => pageLoader.current?.(false), []);
+		pageLoader.current = requestPage;
+	}, [requestPage]);
+	const loadEarlier = useCallback(() => pageLoader.current(false, true), []);
 	const cancelLocate = useCallback(() => {
 		locatingUntilRef.current = 0;
+		home.current = false;
+		restoring.current = undefined;
 	}, []);
 	const unpin = () => {
 		pinned.current = false;
@@ -126,6 +150,7 @@ export function useReading(
 		const saved = id && readingPosition(id);
 		const target = saved && resolvePosition(rowsRef.current, saved);
 		if (target) {
+			restoring.current = undefined;
 			// Set this before follow runs, including the first virtualizer measurements.
 			pinned.current = false;
 			handle.scrollToIndex(target.index, { align: "start", offset: target.offset });
@@ -166,19 +191,26 @@ export function useReading(
 	const onResize = () => {
 		const handle = list.current;
 		// After a history truncation the remaining page may not even have a scrollbar.
-		if (reveal && handle?.viewportSize && handle.scrollSize <= handle.viewportSize) reveal(false);
+		if (reveal && handle?.viewportSize && handle.scrollSize <= handle.viewportSize) requestPage(false);
 		follow();
 		syncTurn();
 	};
 	useLayoutEffect(syncTurn, [syncTurn]);
 
-	const home = useRef(false);
-	const prepend = useRef<ReadingPosition | undefined>(undefined);
 	useLayoutEffect(() => {
-		if (home.current && !reveal) {
+		if (home.current) {
+			if (reveal) return requestPage(true);
 			home.current = false;
 			prepend.current = undefined;
 			list.current?.scrollToIndex(0, { align: "start" });
+		} else if (restoring.current) {
+			const target = resolvePosition(rows, restoring.current);
+			if (!target && reveal) return requestPage(false);
+			restoring.current = undefined;
+			if (target) {
+				pinned.current = false;
+				list.current?.scrollToIndex(target.index, { align: "start", offset: target.offset });
+			}
 		} else if (prepend.current && firstKey !== previous[0]?.key) {
 			// A streaming append batched with a prepend makes virtua's length-based shift inaccurate.
 			const target = !shift && resolvePosition(rows, prepend.current);
@@ -186,7 +218,7 @@ export function useReading(
 				list.current?.scrollToIndex(target.index, { align: "start", offset: target.offset });
 			prepend.current = undefined;
 		}
-	}, [firstKey, previous, reveal, rows, shift]);
+	}, [firstKey, previous, reveal, requestPage, rows, shift]);
 
 	const scrollToBottom = useCallback(() => {
 		cancelLocate();
@@ -239,14 +271,20 @@ export function useReading(
 	useEffect(() => {
 		const handle = list.current;
 		if (!handle || !scrollChatRequest || scrollChatRequest.sessionId !== sessionId || count === 0) return;
-		if (reveal) {
-			reveal(true);
+		const idSet = new Set(scrollChatRequest.entryIds);
+		for (const row of rows) {
+			if (row.kind === "summary" && row.hiddenKeys.some((key) => idSet.has(key))) {
+				setItemOpen(sessionId, `work:${row.turn.id}`, true);
+				return;
+			}
+		}
+		let targetIndex = rows.findIndex((row) => rowHasEntry(row, idSet));
+		if (targetIndex < 0 && reveal) {
+			requestPage(true);
 			return;
 		}
-		const idSet = new Set(scrollChatRequest.entryIds);
-		let targetIndex = rows.findIndex((row) => rowHasEntry(row, idSet));
 		if (targetIndex < 0 && scrollChatRequest.userOrdinal !== undefined) {
-			let seen = 0;
+			let seen = omitted;
 			targetIndex = rows.findIndex((row) => {
 				if (row.kind !== "user" || row.item.id === "sending") return false;
 				return seen++ === scrollChatRequest.userOrdinal;
@@ -257,7 +295,7 @@ export function useReading(
 		if (useTreeView.getState().scrollChatRequest?.nonce !== scrollChatRequest.nonce) return;
 		useTreeView.setState({ scrollChatRequest: undefined });
 		locate(targetIndex);
-	}, [scrollChatRequest, sessionId, count, locate, rows, reveal]);
+	}, [scrollChatRequest, sessionId, count, locate, rows, reveal, requestPage, omitted]);
 
 	// Keep the correction and highlight alive after the one-shot store request is consumed.
 	useEffect(() => {
@@ -306,9 +344,16 @@ export function useReading(
 			if (offset < lastOffset.current && distance > 1) unpin();
 			else if (offset > lastOffset.current && distance <= 3 && !selected()) pinned.current = true;
 		}
-		if (reveal && !pinned.current && offset < lastOffset.current && offset < 1000 && !prepend.current) {
+		if (
+			reveal &&
+			!home.current &&
+			!pinned.current &&
+			offset < lastOffset.current &&
+			offset < 1000 &&
+			!prepend.current
+		) {
 			prepend.current = capturePosition(rows, handle);
-			reveal(false);
+			requestPage(false);
 		}
 		lastOffset.current = offset;
 		syncScrollToBottom(distance);
@@ -319,7 +364,9 @@ export function useReading(
 			// Opening a task list is a reading gesture. Do not follow its growing bottom edge.
 			const target = event.target;
 			if (!(target instanceof Element)) return;
-			const row = target.closest<HTMLElement>("button[aria-expanded]")?.closest<HTMLElement>('[data-kind="todo"]');
+			const row = target
+				.closest<HTMLElement>("button[aria-expanded]")
+				?.closest<HTMLElement>('[data-kind="todo"],[data-kind="summary"]');
 			if (!row?.dataset.rowKey) return;
 			cancelLocate();
 			unpin();
@@ -338,7 +385,7 @@ export function useReading(
 			clearSmoothScroll();
 			if (event.key === "Home" && reveal) {
 				home.current = true;
-				reveal(true);
+				requestPage(true, true);
 				return;
 			}
 			if (event.key === "End") {
@@ -370,6 +417,8 @@ export function useReading(
 		readingTurn: readingTurn < omitted || readingTurn > lastTurn ? lastTurn : readingTurn,
 		locate,
 		loadEarlier,
+		pageStatus,
+		retryPage: () => requestPage(home.current, true),
 		scroller,
 		events,
 		virtualizer: { ref: list, onResize, onScroll, cache, shift },

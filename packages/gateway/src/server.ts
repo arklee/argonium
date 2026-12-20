@@ -20,18 +20,21 @@ import {
 	protocolMismatch,
 	type ServerFrame,
 	type SessionEventEnvelope,
+	type SessionState,
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
 import { serveWeb } from "../../server/web-assets.ts";
 import { accessVersion, isAdmin, roleOf } from "./access.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { AttemptLimiter, type DeviceStore, OWNER_ID } from "./devices.ts";
+import { pagedEnvelope } from "./history.ts";
 
 export interface ClientConnection {
 	readonly id: string;
 	readonly name: string;
 	/** Sessions whose events this client receives. */
 	readonly attached: Set<string>;
+	paged?: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
 	readonly deviceId?: string;
 	/** The person behind this connection; the gateway's own token is the owner. */
@@ -73,7 +76,7 @@ export interface GatewayServer {
 	/** Run a protocol session over a transport. */
 	accept(transport: Transport): void;
 	connections(): ClientConnection[];
-	broadcastSessionEvent(envelope: SessionEventEnvelope): void;
+	broadcastSessionEvent(envelope: SessionEventEnvelope, previous: SessionState): void;
 	broadcastGlobalEvent(event: GlobalEvent): void;
 	listen(): Promise<void>;
 	close(): Promise<void>;
@@ -349,10 +352,18 @@ export function createGatewayServer(options: {
 		http,
 		accept,
 		connections: () => [...clients.values()],
-		broadcastSessionEvent(envelope) {
+		broadcastSessionEvent(envelope, previous) {
+			let full: string | undefined;
+			let paged: string | undefined;
 			for (const [transport, client] of clients) {
-				if (client.attached.has(envelope.sessionId) && isAdmin(devices.users.get(client.userId)))
-					sendFrame(transport, { kind: "session_event", envelope });
+				if (!client.attached.has(envelope.sessionId) || !isAdmin(devices.users.get(client.userId))) continue;
+				if (client.paged?.has(envelope.sessionId)) {
+					paged ??= JSON.stringify({ kind: "session_event", envelope: pagedEnvelope(envelope, previous) });
+					transport.send(paged);
+				} else {
+					full ??= JSON.stringify({ kind: "session_event", envelope });
+					transport.send(full);
+				}
 			}
 		},
 		broadcastGlobalEvent(event) {

@@ -1,9 +1,10 @@
 import type { BrowserStatus, SessionState } from "@argonium/shared";
-import { BookOpen, CircleCheck, Globe, Loader2, Paperclip, Plus, Slash } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, CircleCheck, Globe, Paperclip, Plus, Slash } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { SessionContent } from "@/components/conversation/SessionContent";
+import { LoadingRing } from "@/components/LoadingRing";
+import { browserAvailable, browserConnected, useBrowserControls } from "@/components/ManagedBrowser";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -20,7 +21,7 @@ import {
 import { ComposerMenuContext, type ComposerMenuHost, MenuRowText } from "@/gui/adapters/composer-menu";
 import { shortcutLabels } from "@/lib/shortcuts";
 import { useSlot } from "@/slots/hooks";
-import { getClient, useApp } from "@/stores/app";
+import { useApp } from "@/stores/app";
 
 export interface ComposerAddMenuProps {
 	session: SessionState;
@@ -40,8 +41,7 @@ export function BrowserMenuRow({
 	onLaunch: () => void;
 }) {
 	const { t } = useTranslation();
-	if (status?.mode !== "chrome" || (!status.connected && !status.canLaunch)) return null;
-	if (status.connected) {
+	if (browserConnected(status)) {
 		return (
 			<DropdownMenuItem disabled>
 				<Globe />
@@ -50,9 +50,10 @@ export function BrowserMenuRow({
 			</DropdownMenuItem>
 		);
 	}
+	if (!browserAvailable(status)) return null;
 	return (
 		<DropdownMenuItem disabled={launching} onSelect={onLaunch}>
-			{launching ? <Loader2 className="animate-spin" /> : <Globe />}
+			{launching ? <LoadingRing /> : <Globe />}
 			<MenuRowText label={t("composer.menu.openBrowser")} />
 		</DropdownMenuItem>
 	);
@@ -67,61 +68,19 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 	const hasSkills = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("sessions.skills"),
 	);
-	const hasBrowserModes = useApp(
-		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("browser.modes"),
-	);
-	const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
-	const [launching, setLaunching] = useState(false);
-	const statusReqId = useRef(0);
+	const browser = useBrowserControls();
 	const pluginRows = useSlot("composer.menu", "session", session.sessionId);
 	const host = useMemo<ComposerMenuHost>(() => ({ insertCommand: onInsertCommand }), [onInsertCommand]);
 
-	const refreshBrowserStatus = useCallback(async () => {
-		if (!hasBrowserModes) return;
-		const id = ++statusReqId.current;
-		try {
-			const next = await getClient().request("browser.status", {});
-			if (id === statusReqId.current) setBrowserStatus(next);
-		} catch {
-			// Ignore transient probe errors in the quick-action menu.
-		}
-	}, [hasBrowserModes]);
-
-	useEffect(() => {
-		if (!hasBrowserModes) {
-			statusReqId.current++;
-			setBrowserStatus(null);
-			return;
-		}
-		void refreshBrowserStatus();
-	}, [hasBrowserModes, refreshBrowserStatus]);
-
-	const launchBrowser = async () => {
-		setLaunching(true);
-		// The menu closes on select, so the row's spinner is never seen: show progress as a toast.
-		const toastId = toast.loading(t("composer.menu.openingBrowser"));
-		try {
-			const next = await getClient().request("browser.launch", {});
-			statusReqId.current++;
-			setBrowserStatus(next);
-			toast.success(t("composer.menu.browserOpened"), { id: toastId });
-		} catch (err) {
-			toast.error(err instanceof Error ? err.message : String(err), { id: toastId });
-		} finally {
-			setLaunching(false);
-		}
-	};
-
 	const enabledSkills = (session.skills ?? []).filter((skill) => skill.enabled);
 	const showSkills = hasSkills && enabledSkills.length > 0;
-	const showBrowser =
-		hasBrowserModes && browserStatus?.mode === "chrome" && (browserStatus.connected || browserStatus.canLaunch);
+	const showBrowser = browserConnected(browser.status) || browserAvailable(browser.status);
 
 	return (
 		<DropdownMenu
 			modal={false}
 			onOpenChange={(open) => {
-				if (open) void refreshBrowserStatus();
+				if (open) void browser.refresh?.();
 			}}
 		>
 			<DropdownMenuTrigger asChild>
@@ -196,12 +155,13 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 						<>
 							<DropdownMenuSeparator />
 							<DropdownMenuGroup>
-								<BrowserMenuRow status={browserStatus} launching={launching} onLaunch={() => void launchBrowser()} />
+								<BrowserMenuRow status={browser.status} launching={!!browser.action} onLaunch={browser.launch} />
 							</DropdownMenuGroup>
 						</>
 					)}
 				</ComposerMenuContext.Provider>
 			</DropdownMenuContent>
+			{browser.dialog}
 		</DropdownMenu>
 	);
 }

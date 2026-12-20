@@ -90,6 +90,8 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   The client records and the gateway streams or uploads audio to the selected transcription service.
  * - "browser.modes": `BrowserSettings.mode` / `autoLaunch` and the `browser.status` / `browser.launch` methods
  *   (decisions D61). Without it the client shows the legacy `provider` / `headless` settings.
+ * - "browser.launch": local Desktop only, manually managed Chrome with a fixed profile and endpoint.
+ *   Does not imply support for the legacy mode settings or agent access.
  */
 export type Capability =
 	| "collaboration.roles"
@@ -142,6 +144,7 @@ export type Capability =
 	| "sessions.undoEdits"
 	| "sessions.sendPending"
 	| "sessions.tree"
+	| "sessions.history"
 	| "sessions.treeSummary"
 	| "sessions.contextBreakdown"
 	| "sessions.predictPrompt"
@@ -154,6 +157,9 @@ export type Capability =
 	| "audio.transcribe"
 	| "onboarding"
 	| "browser.modes"
+	| "browser.status"
+	| "browser.launch"
+	| "browser.stop"
 	/** Folderless sessions: `sessions.create { folderless }`, `sessions.folderlessInfo` (decisions D53). */
 	| "sessions.folderless";
 
@@ -1130,8 +1136,12 @@ export interface DetectedBrowser {
 	path: string;
 }
 
-/** Result of `browser.status` / `browser.launch` (capability "browser.modes"). Paths belong to the backend machine. */
+/** Result of `browser.status` / `browser.launch` / `browser.stop`. Paths belong to the backend machine. */
 export interface BrowserStatus {
+	/** Local Desktop lifecycle. An unrelated listener is busy, never connected. */
+	managedState?: "ready" | "missing" | "busy" | "starting" | "running" | "stopping" | "failed";
+	/** Only a process started by this gateway may be stopped. */
+	canStop?: boolean;
 	/** Effective mode after migrating legacy settings. */
 	mode: BrowserMode;
 	/**
@@ -1211,6 +1221,7 @@ export interface PlanModeState {
 export interface PromptOverrides {
 	preamble?: string;
 	rules?: string[];
+	addendum?: string;
 }
 
 export interface PromptSettings {
@@ -1293,6 +1304,8 @@ export interface SessionJob {
 /** Full, self-contained state of one loaded session. Clients rebuild from it after (re)connect. */
 export interface SessionState {
 	sessionId: string;
+	/** Present only for opt-in partial transcripts. userBranches still uses absolute user ordinals. */
+	history?: HistoryCursor;
 	sessionPath?: string;
 	cwd: string;
 	/** `cwd` is the session's own backend-made directory, not a project (decisions D53). */
@@ -1362,6 +1375,18 @@ export interface SessionState {
 	jobs?: SessionJob[];
 	/** Absent when Plan Mode is not available in this session (feature off at creation, subagent, older backend). */
 	planMode?: PlanModeState;
+}
+
+export interface HistoryCursor {
+	/** First included user item. Immutable across live appends, not across resets. */
+	before: string;
+	remaining: number;
+}
+
+export type HistoryPage = Pick<SessionState, "items" | "tools" | "history">;
+
+export function sessionUserCount(state: Pick<SessionState, "items" | "history">) {
+	return state.items.reduce((n, item) => n + Number(item.kind === "user"), state.history?.remaining ?? 0);
 }
 
 export interface SessionSnapshot {
@@ -1516,6 +1541,8 @@ export interface SessionEventEnvelope {
 	sessionId: string;
 	seq: number;
 	event: SessionEvent;
+	/** Paged live subscription only. Output holds the middle; reuse UTF-16 units from the preceding seq. */
+	reuse?: { length: number; head: number; tail: number };
 }
 
 export interface NotificationContent {
@@ -1911,14 +1938,19 @@ export interface Methods {
 	 * `folderless` (capability "sessions.folderless"): the backend makes the session's own directory under the
 	 * folderless root and uses it as cwd (decisions D53).
 	 */
-	"sessions.create": { params: { cwd: string } | { folderless: true }; result: SessionSnapshot };
-	"sessions.open": { params: { sessionPath: string }; result: SessionSnapshot };
+	"sessions.create": {
+		params: ({ cwd: string } | { folderless: true }) & { paged?: boolean };
+		result: SessionSnapshot;
+	};
+	"sessions.open": { params: { sessionPath: string; paged?: boolean }; result: SessionSnapshot };
+	/** Earlier complete turns, excluding cursor.before. No changes to the live event sequence. */
+	"sessions.history": { params: { sessionId: string; cursor: HistoryCursor }; result: HistoryPage };
 	/**
 	 * Start receiving events for a loaded session. With `sinceSeq` the backend replays missed events
 	 * when it still has them, otherwise it returns a fresh snapshot.
 	 */
 	"sessions.attach": {
-		params: { sessionId: string; sinceSeq?: number };
+		params: { sessionId: string; sinceSeq?: number; paged?: boolean };
 		result: { snapshot: SessionSnapshot } | { events: SessionEventEnvelope[] };
 	};
 	"sessions.detach": { params: { sessionId: string }; result: Record<string, never> };
@@ -2420,13 +2452,12 @@ export interface Methods {
 		params: { action: "install" | "remove"; spec: string; confirmed: boolean };
 		result: { message: string };
 	};
-	/** Capability "browser.modes". Probe the configured browser without launching it. */
+	/** Probe without launching the browser. */
 	"browser.status": { params: Record<string, never>; result: BrowserStatus };
-	/**
-	 * Capability "browser.modes". "chrome" mode: launch Chrome (detached) when the endpoint is unreachable and wait
-	 * until it answers; a no-op when already connected. Fails when `canLaunch` is false or in other modes.
-	 */
+	/** Launch the dedicated Chrome and wait for CDP. Never adopt an unknown process. */
 	"browser.launch": { params: Record<string, never>; result: BrowserStatus };
+	/** Local Desktop only. Leave the dedicated profile on disk. */
+	"browser.stop": { params: Record<string, never>; result: BrowserStatus };
 	"settings.get": {
 		params: { cwd?: string };
 		result: {

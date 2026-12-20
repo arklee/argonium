@@ -108,6 +108,9 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await checkPanel();
 		expect(sent[0]?.sections).toContain("Use apply_patch");
 		const directRules = (sections: string) => sections.match(/<tool-rules>([\s\S]*?)<\/tool-rules>/)?.[1] ?? "";
+		const directOnly = ["Use update_plan", "Use ask only", "Use Agent for"];
+		for (const rule of [...directOnly, "Run bash commands"]) expect(directRules(sent[0]!.sections)).toContain(rule);
+		expect(sent[0]?.sections).toContain("You are powered by the model gpt-5-test.");
 		expect(last(), JSON.stringify(last())).toMatchObject({
 			status: "done",
 			diffs: [{ path: "file.txt" }, { path: "second" }],
@@ -129,6 +132,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(hybrid.prefix.slice(0, sent[0]!.prefix.length)).toEqual(sent[0]!.prefix);
 		expect(hybrid.names).toEqual(expect.arrayContaining(["codemode", "apply_patch", "bash"]));
 		expect(hybrid.sections.match(/Use apply_patch/g)).toHaveLength(1);
+		expect(hybrid.sections.match(/Run bash commands/g)).toHaveLength(1);
 		expect(hybrid.sections.match(/appear in turn review/g)).toHaveLength(1);
 		engine.settings.update({ argon: { codemode: "only" } });
 		await send(
@@ -143,9 +147,10 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await checkPanel();
 		expect(only.names).toEqual(expect.arrayContaining(["codemode", "ask", "Agent"]));
 		for (const name of ["read", "bash", "apply_patch", "edit", "write"]) expect(only.names).not.toContain(name);
-		expect(directRules(only.sections)).toContain("Use update_plan");
+		for (const rule of directOnly) expect(directRules(only.sections)).toContain(rule);
 		expect(directRules(only.sections)).not.toContain("Run bash commands");
 		expect(directRules(only.sections)).not.toContain("Use apply_patch");
+		expect(only.sections.match(/Run bash commands/g)).toHaveLength(1);
 		expect(only.sections.match(/appear in turn review/g)).toHaveLength(1);
 		expect(only.sections).toContain("<codemode>");
 		expect(only.sections).toContain("apply_patch(args:");
@@ -199,6 +204,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await finish();
 		expect(sent.at(-1)?.sections).not.toContain("apply_patch(args:");
 		expect(sent.at(-1)?.sections).not.toContain("job_input(args:");
+		expect(sent.at(-1)?.sections).not.toContain("Run bash commands");
 		expect(last()?.output).toContain("read");
 		expect(last()?.output).not.toMatch(/apply_patch|job_input|\bwrite\b/);
 		engine.settings.update({ argon: { codemode: true } });
@@ -217,6 +223,8 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(sent.at(-1)?.names).not.toContain("apply_patch");
 		expect(sent.at(-1)?.sections).toContain("Prefer edit");
 		await checkPanel();
+		expect(sent.at(-1)?.sections).toContain("You are powered by the model other.");
+		expect(sent.at(-1)?.sections).not.toContain("gpt-5-test");
 		await send(
 			script('await tools.apply_patch({input:"*** Begin Patch\\n*** Delete File: file.txt\\n*** End Patch"})'),
 		);

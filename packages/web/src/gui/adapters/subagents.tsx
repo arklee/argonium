@@ -1,9 +1,9 @@
 import type { Scope, SessionScope, SlotProps, SubagentSource, Subagents } from "@argonium/gui-sdk";
-import { Bot, Loader2 } from "lucide-react";
+import { Bot } from "lucide-react";
 import { createContext, useContext, useEffect, useMemo } from "react";
 import { toast } from "sonner";
+import { lazyFeature } from "@/components/lazyFeature";
 import { SubagentsPanel } from "@/components/SubagentsPanel";
-import { SubagentsSection } from "@/components/settings/SubagentsSection";
 import { SubagentDock } from "@/components/subagents/SubagentDock";
 import type { SubagentList } from "@/components/subagents/SubagentRow";
 import { t } from "@/i18n";
@@ -35,6 +35,10 @@ import {
 	type ViewItem,
 } from "./subagent-source";
 import { SubagentTranscript } from "./subagent-transcript";
+
+const SubagentsSection = lazyFeature(() =>
+	import("@/components/settings/SubagentsSection").then((m) => m.SubagentsSection),
+);
 
 type Location = "dock" | "panel" | Pick<MainPaneProps, "back" | "restore">;
 const Placement = createContext<Location>("panel");
@@ -69,7 +73,7 @@ function Badge() {
 	const active = items.filter((item) => isActiveSubagent(item.status)).length;
 	return (
 		<span className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-background/80 px-1.5 py-0.25 text-2xs tabular-nums text-muted-foreground">
-			{active > 0 && <Loader2 className="size-2.5 animate-spin text-primary" />}
+			{active > 0 && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />}
 			{active > 0 ? `${active}/${items.length}` : items.length}
 		</span>
 	);

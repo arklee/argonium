@@ -1,19 +1,9 @@
 import type { SubagentItem } from "@argonium/gui-sdk";
-import type { SubagentRecord, SubagentRunItem, SubagentStatus } from "@argonium/shared";
-import {
-	AlertCircle,
-	ArrowDownRight,
-	CheckCircle2,
-	ChevronRight,
-	Clock,
-	Hand,
-	Loader2,
-	PauseCircle,
-	Square,
-	XCircle,
-} from "lucide-react";
+import type { SubagentRecord, SubagentRunItem } from "@argonium/shared";
+import { ArrowDownRight, ChevronRight, Square } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { RunIcon } from "@/components/RunIcon";
 import type { SteerDraft } from "@/components/SubagentSteer";
 import { Button } from "@/components/ui/button";
 import { agentColor, agentColorText } from "@/lib/agent-color";
@@ -55,32 +45,7 @@ export interface SubagentList {
 	busy: boolean;
 }
 
-export function SubagentStatusIcon({
-	status,
-	waitingApproval,
-	className,
-}: {
-	status: SubagentStatus;
-	waitingApproval?: boolean;
-	className?: string;
-}) {
-	const base = cn("size-3.5 shrink-0", className);
-	if (waitingApproval && status === "running") return <Hand className={cn(base, "text-amber-500")} />;
-	switch (status) {
-		case "running":
-			return <Loader2 className={cn(base, "animate-spin text-primary")} />;
-		case "queued":
-			return <Clock className={cn(base, "text-muted-foreground")} />;
-		case "completed":
-			return <CheckCircle2 className={cn(base, "text-emerald-500")} />;
-		case "failed":
-			return <XCircle className={cn(base, "text-destructive")} />;
-		case "stopped":
-			return <AlertCircle className={cn(base, "text-amber-500")} />;
-		case "interrupted":
-			return <PauseCircle className={cn(base, "text-muted-foreground")} />;
-	}
-}
+export { RunIcon as SubagentStatusIcon };
 
 /**
  * Type badge (colored when the definition sets `color`) and the handle, unless it repeats the type or the
@@ -242,7 +207,7 @@ export function SubagentRow({
 					)}
 				>
 					<span className="mt-0.5">
-						<SubagentStatusIcon status={record.status} waitingApproval={record.waitingApproval} />
+						<RunIcon status={record.status} waitingApproval={record.waitingApproval} />
 					</span>
 					<div className="min-w-0 flex-1 space-y-0.5">
 						<div className="flex items-center gap-1.5">
@@ -292,7 +257,7 @@ export function SubagentRow({
 					clickable ? "cursor-pointer" : "cursor-default",
 				)}
 			>
-				<SubagentStatusIcon status={record.status} waitingApproval={record.waitingApproval} />
+				<RunIcon status={record.status} waitingApproval={record.waitingApproval} />
 				<SubagentLabel record={record} className="max-w-[40%]" />
 				<span className="min-w-0 flex-1 truncate font-medium text-foreground">{record.description}</span>
 				<span

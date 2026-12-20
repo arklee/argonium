@@ -64,17 +64,22 @@ function scan(
 		if (!item) break;
 		if (item.kind !== "assistant") {
 			if (item.kind === "user") user = item;
+			else if (user?.todoCarry && items[start - 1]?.kind === "assistant") user = { ...user, todoCarry: undefined };
 			const remaining = item.kind === "notice" ? jobs.notices.get(item) : undefined;
 			segments.push({ type: "item", item: remaining ?? item, ...(remaining === null && { hidden: true }) });
 			index++;
 			bounds?.push({ start, end: index, user, roots: [] });
 			continue;
 		}
+		// A retry keeps the question for review, not its earlier steer handoff.
+		if (item.todoResume && user?.todoCarry) user = { ...user, todoCarry: undefined };
 		const parts: TurnPart[] = [];
 		let lastAssistant: AssistantItem | undefined;
 		for (let next = items[index]; next; next = items[index]) {
-			if (next.kind === "assistant") lastAssistant = next;
-			else {
+			if (next.kind === "assistant") {
+				if (next.todoResume && lastAssistant) break;
+				lastAssistant = next;
+			} else {
 				if (next.kind !== "notice" || !lastAssistant || brokeOff(lastAssistant)) break;
 				// A passive receipt in another tool loop isn't a new stretch. After a final reply it
 				// still forms a boundary, even if its evidence is rendered on a much earlier command.
@@ -282,11 +287,13 @@ function buildTurn(
 	const items = parts.filter((part): part is AssistantItem => part.kind === "assistant");
 	const last = items.at(-1)!;
 	const status = running ? "running" : statusOf(last);
-	const startedAt = user?.timestamp ?? items[0]!.timestamp;
+	const startedAt = items[0]!.todoResume ? items[0]!.timestamp : (user?.timestamp ?? items[0]!.timestamp);
 	const stretches = stretchesOf(parts, startedAt, running);
 	const entries: TurnEntry[] = [];
-	let todo: Turn["todo"];
-	let task: TodoSnapshot["items"][number] | undefined;
+	let todo: Turn["todo"] = items[0]!.todoResume ?? user?.todoCarry;
+	let task: TodoSnapshot["items"][number] | undefined = todo?.snapshot.items.find(
+		(item) => item.status === "in_progress",
+	);
 	let labelNextGroup = false;
 	let steps: Step[] = [];
 	/**
@@ -311,6 +318,15 @@ function buildTurn(
 			live: false,
 			summary: summarizeGroup(steps, tools, false),
 		};
+		if (
+			group.summary.failed ||
+			steps.some((step) => {
+				if (step.type === "thought") return false;
+				const tool = tools[step.call.toolCallId];
+				return tool?.status !== "done" || tool.process?.status === "running" || !!tool.waitingNamespaces?.length;
+			})
+		)
+			group.attention = true;
 		entries.push({ type: "group", group });
 		if (label) labelNextGroup = false;
 		if (groupKey.split("#")[0] === blockKey) blockGroups++;
@@ -699,8 +715,10 @@ export function turnChanges(turn: Turn, tools: Tools, net?: TurnDiff, cwd?: stri
 }
 
 /** Reuse the transcript's turn boundaries, including completed tool calls before a stop or failure. */
-export function reviewHistory(session: Pick<SessionState, "items" | "tools" | "turnDiffs" | "cwd" | "status">) {
-	let number = 0;
+export function reviewHistory(
+	session: Pick<SessionState, "items" | "tools" | "turnDiffs" | "cwd" | "status" | "history">,
+) {
+	let number = session.history?.remaining ?? 0;
 	const { items, tools, turnDiffs, cwd, status } = session;
 	return buildSegments(items, tools, { running: status === "running", isPinned: () => false })
 		.flatMap((segment) => {

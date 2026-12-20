@@ -135,7 +135,7 @@ export function createGui(
 						? id
 						: `${instance.id}:${id}`
 					: "general";
-			window.argonDesktop?.overlays?.showMain();
+			desktopOverlays()?.showMain();
 			openSettings(section);
 		},
 		...(desktopOverlays() ? { desktopWindows: Object.freeze({ maxOpen: DESKTOP_MAX_OPEN }) } : {}),

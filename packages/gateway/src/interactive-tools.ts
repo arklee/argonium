@@ -11,6 +11,7 @@ import type { AskAnswer, AskPrompt, InteractionResponse } from "@argonium/shared
 import { defineTool } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { RequestError } from "./server.ts";
+import { withGuidelines } from "./tool-prompt.ts";
 
 export const ASK = "ask";
 export const EXIT_PLAN_MODE = "exit_plan_mode";
@@ -46,18 +47,19 @@ const askSchema = obj({
 
 const placeholder = { output: [{ type: "text" as const, text: "(waiting for the user)" }] };
 
-export const askTool = defineTool({
+const question = defineTool({
 	name: ASK,
 	// Asked by the model in its own words, not from inside a script.
 	callers: ["model"],
-	description: [
-		"Ask the user and wait. Cancellation is not approval; never repeat a cancelled question.",
-		"Only ask when blocked by genuine product or architecture ambiguity, approaches with meaningful tradeoffs, or missing external information (credentials, environment details, a preference) that files and read-only checks cannot reveal.",
-		"Never ask what you can find out yourself, trivial 'should I proceed?' confirmations, or as a substitute for tool approval. If a safe default exists, proceed with it and mention it.",
-	].join("\n"),
+	description: "Ask the user and wait. Cancellation is not approval; never repeat a cancelled question.",
 	parameters: askSchema,
 	execute: async () => placeholder,
 });
+
+export const askTool = withGuidelines(
+	question,
+	"Use ask only for consequential choices or missing information you cannot resolve by inspection. Prefer safe defaults and state them. Never use ask for routine confirmation or tool approval.",
+);
 
 export const exitPlanModeTool = defineTool({
 	name: EXIT_PLAN_MODE,

@@ -202,9 +202,43 @@ const RUN_FAILURES: Record<string, string> = {
 
 // Durable publishes immutable committed entries. A new entry object (even with the same id),
 // different collision suffix or branch never inherits an unrelated row. Never cache pi.live,
-// approvals, job state, or results that depend on live previews.
+// approvals or job state.
 type MessageRow = Extract<TranscriptItem, { kind: "assistant" | "user" }>;
+type Resume = NonNullable<Extract<TranscriptItem, { kind: "assistant" }>["todoResume"]>;
 const committedRows = new WeakMap<DurableEntry, { message: DurableMessage; row: MessageRow }>();
+
+// Keep one committed projection per root, not one per growing prefix. The entries array
+// itself can be reused, truncated or rebuilt; compare every immutable entry in order.
+interface History {
+	resume?: Resume;
+	entries: readonly DurableEntry[];
+	messages: (DurableMessage | undefined)[];
+	items: TranscriptItem[];
+	tools: Record<string, ToolCallState>;
+	seen: Set<string>;
+	users: number;
+	contextTokens: number | null;
+	lastUsage?: UsageInfo;
+	previews: Map<string, FileDiff[] | undefined>;
+	edits: { id: string; index?: number; value?: FileDiff }[];
+}
+const histories = new WeakMap<DurableEntry, History>();
+
+function historyOf(entries: readonly DurableEntry[], meta: SessionMeta) {
+	const history = entries[0] && histories.get(entries[0]);
+	if (!history || history.entries.length !== entries.length) return;
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i]!;
+		if (entry !== history.entries[i] || entry.model?.at(-1) !== history.messages[i]) return;
+	}
+	// These lookups can change independently of Durable, including absent -> available.
+	for (const [id, value] of history.previews) {
+		const current = meta.previewOf(id);
+		if (value?.length !== current?.length || value?.some((diff, i) => diff !== current?.[i])) return;
+	}
+	for (const { id, index, value } of history.edits) if (meta.editOf?.(id, index) !== value) return;
+	return history;
+}
 
 export function projectSession(
 	view: DurableView,
@@ -219,18 +253,38 @@ export function projectSession(
 		| { model?: { provider: string; modelId: string }; thinkingLevel?: string }
 		| undefined;
 
-	const items: TranscriptItem[] = [];
-	let contextTokens: number | null = null;
-	const tools: Record<string, ToolCallState> = {};
-	const seen = new Set<string>();
-	const unique = (id: string) => {
+	const history = historyOf(view.entries, meta);
+	const items: TranscriptItem[] = history ? history.items.slice() : [];
+	let contextTokens = history?.contextTokens ?? null;
+	if (history?.lastUsage) state.lastUsage = history.lastUsage;
+	let users = history?.users ?? 0;
+	const tools: Record<string, ToolCallState> = history ? { ...history.tools } : {};
+	const seen = history?.seen ?? new Set<string>();
+	const previews = history?.previews ?? new Map<string, FileDiff[] | undefined>();
+	const edits: History["edits"] = history?.edits ?? [];
+	const previewOf = (id: string) => {
+		// Nested patches review each slot separately. Replacing a slot in the
+		// same preview array must also invalidate that derived list.
+		const value = meta.previewOf(id)?.slice();
+		previews.set(id, value);
+		return value;
+	};
+	const editOf = (id: string, index?: number) => {
+		const value = meta.editOf?.(id, index);
+		edits.push({ id, index, value });
+		return value;
+	};
+	const unique = (id: string, streaming = false) => {
 		let candidate = id;
 		for (let n = 2; seen.has(candidate); n++) candidate = `${id}.${n}`;
-		seen.add(candidate);
+		// Only one live row follows the committed prefix. Never reserve its id in the cache.
+		if (!streaming) seen.add(candidate);
 		return candidate;
 	};
+	let resume = history?.resume;
+	let carriedAt = -1;
 	const addAssistant = (message: DurableMessage, streaming: boolean, entryId?: string, entry?: DurableEntry) => {
-		const id = unique(`a${message.timestamp ?? entryId ?? items.length}`);
+		const id = unique(`a${message.timestamp ?? entryId ?? items.length}`, streaming);
 		const saved = entry && committedRows.get(entry);
 		const cached =
 			saved?.message === message &&
@@ -250,12 +304,13 @@ export function projectSession(
 			const tokens = usage.totalTokens || usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
 			if (tokens > 0 && message.stopReason !== "aborted" && message.stopReason !== "error") contextTokens = tokens;
 		}
-		if (cached) {
+		if (cached && !resume && !cached.todoResume) {
 			items.push(cached);
 			return;
 		}
 		const row: MessageRow = {
 			kind: "assistant",
+			...(resume && { todoResume: resume }),
 			// A streamed answer and its committed entry carry the same message timestamp, so the item keeps its id
 			// when the entry replaces the live message.
 			id,
@@ -272,15 +327,45 @@ export function projectSession(
 				? {}
 				: { completedAt: message.timestamp + message.durationMs }),
 		};
+		if (resume) carriedAt = items.length;
+		resume = undefined;
 		items.push(row);
 		if (entry) committedRows.set(entry, { message, row });
 	};
 
-	for (const entry of view.entries) {
+	for (const entry of history ? [] : view.entries) {
+		if (entry.kind === "argonium.task-stop") {
+			const last = items.at(-1);
+			if (last?.kind === "assistant" && last.stopReason === "toolUse")
+				items[items.length - 1] = { ...last, stopReason: "aborted" };
+			resume = undefined;
+			continue;
+		}
+		if (entry.kind === "argonium.task-resume") {
+			resume = entry.data as Resume;
+			continue;
+		}
+		if (entry.kind === "argonium.task-carry") {
+			const { user, callId, snapshot } = entry.data as {
+				user: string;
+				callId: string;
+				snapshot: NonNullable<ToolCallState["todo"]>;
+			};
+			carriedAt = items.findLastIndex((item) => item.kind === "user" && item.entryId === user);
+			const item = items[carriedAt];
+			if (item?.kind === "user") items[carriedAt] = { ...item, todoCarry: { callId, snapshot } };
+			continue;
+		}
 		if (entry.kind === "argonium.task-edit") {
 			const { callId, todo } = entry.data as { callId?: string; todo: ToolCallState["todo"] };
 			const tool = callId ? tools[callId] : undefined;
 			if (tool?.todo) tool.todo = todo;
+			const item = items[carriedAt];
+			if (todo && callId && item?.kind === "user" && item.todoCarry?.callId === callId)
+				items[carriedAt] = { ...item, todoCarry: { callId, snapshot: todo } };
+			if (todo && callId && item?.kind === "assistant" && item.todoResume?.callId === callId)
+				items[carriedAt] = { ...item, todoResume: { callId, snapshot: todo } };
+			if (todo && callId && resume?.callId === callId) resume = { callId, snapshot: todo };
 			continue;
 		}
 		if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") contextTokens = null;
@@ -294,6 +379,8 @@ export function projectSession(
 		if (!message) continue;
 		const entryId = String(entry.id);
 		if (isUserEntry(entry)) {
+			resume = undefined;
+			users++;
 			const author = authorOf(entry);
 			const id = unique(`u${entryId}`);
 			const saved = committedRows.get(entry);
@@ -345,15 +432,15 @@ export function projectSession(
 					...(details.feedback && { feedback: details.feedback }),
 				};
 			// `edit` reports the change it made; for `write` the preview taken before it ran is the change.
-			const reviewed = (id: string, diffs?: FileDiff[]) => diffs?.map((diff, i) => meta.editOf?.(id, i) ?? diff);
-			const edit = previous?.name === "edit" ? meta.editOf?.(message.toolCallId) : undefined;
+			const reviewed = (id: string, diffs?: FileDiff[]) => diffs?.map((diff, i) => editOf(id, i) ?? diff);
+			const edit = previous?.name === "edit" ? editOf(message.toolCallId) : undefined;
 			const diffs = edit
 				? [edit]
 				: message.details?.diff && typeof path === "string"
 					? [{ path, diff: message.details.diff }]
 					: name === PATCH
 						? reviewed(message.toolCallId, details?.diffs)
-						: meta.previewOf(message.toolCallId);
+						: previewOf(message.toolCallId);
 			tools[message.toolCallId] = {
 				toolCallId: message.toolCallId,
 				name,
@@ -379,13 +466,13 @@ export function projectSession(
 					// Cut for display: no longer JSON.
 				}
 				const display = args === undefined ? undefined : toolDisplay(call.name, args);
-				const nestedEdit = call.status === "ok" && call.name === "edit" ? meta.editOf?.(id) : undefined;
+				const nestedEdit = call.status === "ok" && call.name === "edit" ? editOf(id) : undefined;
 				const nestedDiffs = nestedEdit
 					? [nestedEdit]
 					: call.status === "ok" && changesFiles(call.name)
 						? call.name === PATCH
-							? reviewed(id, meta.previewOf(id))
-							: meta.previewOf(id)
+							? reviewed(id, previewOf(id))
+							: previewOf(id)
 						: undefined;
 				tools[id] = {
 					toolCallId: id,
@@ -458,6 +545,21 @@ export function projectSession(
 		}
 	}
 
+	if (!history && view.entries[0]) {
+		histories.set(view.entries[0], {
+			resume,
+			entries: view.entries.slice(),
+			messages: view.entries.map((entry) => entry.model?.at(-1)),
+			items: items.slice(),
+			tools: { ...tools },
+			seen,
+			users,
+			contextTokens,
+			lastUsage: state.lastUsage,
+			previews,
+			edits,
+		});
+	}
 	const partial = live.generation?.message;
 	if (partial) addAssistant(partial, true);
 
@@ -553,8 +655,10 @@ export function projectSession(
 	if (subagents?.length) state.subagents = subagents;
 
 	state.items = items;
-	for (const tool of Object.values(tools)) {
-		if (["web_search", "url_context", "codex_imagegen"].includes(tool.name)) tool.source = "builtin";
+	for (const id in tools) {
+		const tool = tools[id]!;
+		if (!tool.source && ["web_search", "url_context", "codex_imagegen"].includes(tool.name))
+			tools[id] = { ...tool, source: "builtin" };
 	}
 	state.tools = tools;
 	state.status = live.run === undefined ? "idle" : "running";
@@ -582,7 +686,7 @@ export function projectSession(
 	}
 	state.permissionMode = meta.permissionMode;
 	state.planMode = meta.planMode;
-	const userBranches = meta.branchPoints(items.filter((item) => item.kind === "user").length);
+	const userBranches = meta.branchPoints(users);
 	if (userBranches) state.userBranches = userBranches;
 	if (agent?.model) {
 		state.model = { provider: agent.model.provider, id: agent.model.modelId };

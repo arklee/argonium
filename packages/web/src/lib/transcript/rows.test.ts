@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildSegments } from "./build";
 import { capturePosition, resolvePosition } from "./reading-position";
 import { isAppendedRow, liveStatus, projectRows, turnAtRow } from "./rows";
 import type { Group, Row, Segment, Turn } from "./types";
@@ -142,6 +143,62 @@ describe("reading position", () => {
 			"reply",
 			"footer",
 		]);
+	});
+});
+
+describe("answer summaries", () => {
+	const snapshot = { listId: "list", runId: "first", items: [{ step: "test", status: "in_progress" as const }] };
+	const todoCarry = { callId: "plan", snapshot };
+	const plan = { type: "toolCall", name: "update_plan", toolCallId: "plan", args: {} } as const;
+	const tools = { plan: { ...plan, status: "done" as const, todo: snapshot } };
+	const ask = { kind: "user", id: "u", text: "do this", timestamp: 1, imageCount: 0 } as const;
+	const start = {
+		kind: "assistant",
+		id: "a",
+		streaming: false,
+		timestamp: 2,
+		blocks: [plan],
+		stopReason: "toolUse",
+	} as const;
+	const reply = (id: string) => ({
+		kind: "assistant" as const,
+		id,
+		streaming: false,
+		timestamp: 10,
+		blocks: [{ type: "text" as const, text: id }],
+	});
+	const options = { running: true, isPinned: () => false };
+	it("moves a single card through repeated steers, even on a page without the original tool result", () => {
+		const tail = [{ ...ask, id: "u3", todoCarry }, reply("c")];
+		const items = [ask, { ...start, blocks: [plan] }, { ...ask, id: "u2", todoCarry }, reply("b"), ...tail];
+		for (const page of [items, tail]) {
+			const segments = buildSegments(page, tools, options);
+			const { rows } = projectRows(segments, undefined, undefined, undefined, new Set());
+			expect(rows.filter((r) => r.kind === "todo" || (r.kind === "summary" && r.tasks)).map((r) => r.key)).toEqual([
+				"todo-c",
+			]);
+		}
+	});
+	it("keeps a stopped run and its explicit continuation separate, never adopting the list for a later question", () => {
+		const todoResume = { callId: "resume:2", snapshot: { ...snapshot, runId: "second" } };
+		const items = [
+			ask,
+			{ ...start, blocks: [plan], stopReason: "aborted" },
+			{ ...reply("b"), todoResume },
+			{ ...ask, id: "u2" },
+			reply("unrelated"),
+		];
+		const segments = buildSegments(items, tools, options);
+		const { rows } = projectRows(segments, undefined, undefined, undefined, new Set(["tasks:a", "tasks:b"]));
+		expect(rows.flatMap((r) => (r.kind === "todo" ? [r.turn.todo?.snapshot.runId] : []))).toEqual(["first", "second"]);
+		expect(rows.filter((r) => r.kind === "summary")).toHaveLength(2);
+	});
+	it("leaves active work, failures, pinned output and final replies visible when collapsed", () => {
+		const t = turn();
+		t.entries.unshift({ type: "group", group: { ...group, key: "important", attention: true } });
+		const { rows } = projectRows([{ type: "turn", turn: t }], undefined, undefined, undefined, new Set());
+		expect(rows.map((r) => r.kind)).toEqual(["summary", "group", "pinned", "reply", "footer"]);
+		expect(rows[0]).toMatchObject({ hiddenKeys: ["group-g", "reply-comment"] });
 	});
 });
 

@@ -55,6 +55,47 @@ async function fixture() {
 
 const expired = () => Date.now() + 6 * 60_000;
 
+it("pages a restarted branch, preserves live updates and supports a concurrent full reader and early edit", async () => {
+	const { registry, cwd, restart } = await fixture();
+	const session = await registry.create(cwd);
+	const { id } = session;
+	for (let n = 0; n < 165; n++) {
+		await registry.prompt(id, `turn-${n}`, `question ${n}`, false);
+		await session.conversation.waitForIdle(context);
+	}
+	await vi.waitFor(() => expect(session.userMessages().count).toBe(165));
+	const { registry: cold } = await restart();
+	const loaded = await cold.open(id, true);
+	const { state, seq } = loaded.snapshot(true);
+	expect(state.history?.remaining).toBe(85);
+	expect(loaded.view.entries.length).toBeLessThanOrEqual(160);
+	expect(loaded.userMessages()).toEqual({ count: 165, first: "question 0" });
+	await expect(loaded.earlier({ before: state.history!.before, remaining: 5 })).rejects.toThrow();
+	const mid = await loaded.earlier(state.history!);
+	expect(mid.history?.remaining).toBe(5);
+	expect(loaded.seq).toBe(seq);
+	await cold.prompt(id, "later", "another", false);
+	await loaded.conversation.waitForIdle(context);
+	await vi.waitFor(() => expect(loaded.userMessages().count).toBe(166));
+	const oldest = await loaded.earlier(mid.history!);
+	expect(oldest.history).toBeUndefined();
+	expect([...oldest.items, ...mid.items, ...state.items]).toEqual(session.state.items);
+	const liveSeq = loaded.seq;
+	const full = (await cold.complete(id)).snapshot();
+	expect(full.state.history).toBeUndefined();
+	expect(full.seq).toBe(liveSeq);
+	expect(full.state.items.filter((i) => i.kind === "user")).toHaveLength(166);
+	const early = oldest.items.filter((item) => item.kind === "user")[1]!;
+	await cold.editMessage(id, early.id, "replacement", "edit");
+	await loaded.conversation.waitForIdle(context);
+	await vi.waitFor(() => expect(loaded.userMessages().count).toBe(2));
+	await expect(loaded.earlier(mid.history!)).rejects.toThrow();
+	const last = loaded.state.items.findLast((item) => item.kind === "user")!;
+	await cold.switchBranch(id, last.id, -1);
+	expect(loaded.userMessages().count).toBe(166);
+	expect(loaded.snapshot(true).state.history?.remaining).toBe(86);
+}, 30_000);
+
 it("keeps summaries cold across restart, including existing indexes without result metadata", async () => {
 	const { engine, registry, restart, complete } = await fixture();
 	const a = await complete();
