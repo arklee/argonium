@@ -39,6 +39,9 @@ export interface DurableView {
 export const USER_ENTRY = "argonium.user";
 /** Word from outside the conversation (a background job ended): the model reads it as input, people see a notice. */
 export const JOB_ENTRY = "argonium.job";
+export function isShellNotice(entry?: { kind: string; data?: unknown }) {
+	return entry?.kind === JOB_ENTRY && (entry.data as { shell?: unknown } | undefined)?.shell === true;
+}
 export function isUserEntry(entry: { kind: string; model?: readonly DurableMessage[] }) {
 	if (entry.kind !== "pi.user") return entry.kind === USER_ENTRY;
 	const content = entry.model?.[0]?.content;
@@ -381,7 +384,11 @@ export function projectSession(
 				};
 			}
 		} else if (entry.kind === JOB_ENTRY) {
-			const [title = "", ...rest] = textOf(message.content).split("\n");
+			// Separate by trusted block boundaries, never by a header that a command could print.
+			const shell =
+				isShellNotice(entry) && Array.isArray(message.content)
+					? message.content.map((block) => noticeText(textOf([block]).trimStart()))
+					: undefined;
 			const about = entry.data as { subagent?: unknown; held?: unknown; event?: unknown } | undefined;
 			items.push({
 				kind: "notice",
@@ -397,8 +404,8 @@ export function projectSession(
 							},
 						}
 					: { variant: "info" as const }),
-				title,
-				...(rest.length ? { text: rest.join("\n") } : {}),
+				...(shell?.[0] ?? noticeText(textOf(message.content))),
+				...(shell ? { shell: { additional: shell.slice(1) } } : {}),
 				timestamp: message.timestamp ?? 0,
 			});
 		} else if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
@@ -706,6 +713,11 @@ export function usageOf(message: DurableMessage): UsageInfo | undefined {
 		totalTokens: usage.totalTokens,
 		costTotal: usage.cost?.total ?? 0,
 	};
+}
+
+function noticeText(content: string) {
+	const [title = "", ...rest] = content.split("\n");
+	return { title, ...(rest.length ? { text: rest.join("\n") } : {}) };
 }
 
 export function textOf(content: unknown): string {

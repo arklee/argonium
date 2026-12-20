@@ -106,6 +106,8 @@ export const zhCN = {
 		dismiss: "从输入框上方移除",
 		notice: {
 			completed: "后台命令已完成",
+			batch: "{{count}} 条后台命令均已完成",
+			batchFailed: "{{count}} 条后台命令中有 {{failed}} 条失败",
 			failed: "后台命令执行失败",
 			stopped: "后台命令已停止",
 			interrupted: "后台命令意外中断",

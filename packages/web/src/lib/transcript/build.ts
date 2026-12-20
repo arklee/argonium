@@ -19,12 +19,13 @@ import type {
 } from "./types";
 
 /**
- * A notice that continues the turn before it instead of ending it (decisions D55): results of subagents the
- * model is told about and resumes for. Held results, `@` runs and every other notice still end the turn.
+ * Shell and subagent results that resume the model continue its turn (D55).
+ * Passive notices, held results and `@` runs still end it.
  */
 export function continuesTurn(item: TranscriptItem): item is NoticeItem {
 	return (
-		item.kind === "notice" && item.variant === "subagent" && item.subagent?.event === "results" && !item.subagent.held
+		item.kind === "notice" &&
+		(!!item.shell || (item.variant === "subagent" && item.subagent?.event === "results" && !item.subagent.held))
 	);
 }
 

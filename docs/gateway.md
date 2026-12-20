@@ -138,9 +138,19 @@ description: Review the current git diff for missing tests and risky behavior.
 | 停止       | 模型可 `job_kill`，用户可 `sessions.stopProcess`。前台等待中中止回复通常会停止命令，已转后台的继续。                                           | `subagents.stop` 可单独停止。前台等待被取消有停止逻辑，后台工作可继续。                                                                                | 收起、切会话或关闭标签只断开订阅。用户确认终止后才发 `terminal.close`，详见[工作区](web.md#同一目录的两个会话会共享什么)。                                |
 | 网关重启   | 核对 `jobs/running.json` 中的进程身份后尝试清理遗留进程组，向会话写中断提示，不接管旧进程。                                                    | 内置子代理继续跟踪未完成对话和报告。外部任务标为中断，不自动重跑。                                                                                     | `terminals/` 的历史恢复为 `exited`，无法继续输入到旧进程。                                                                                                |
 
-**等待和唤醒。** `bash` 默认等 120 秒，`timeout` 最多 600 秒，超过后转后台。`run_in_background` 先等约 1 秒看是否立即退出。每会话最多 16 个运行中的作业。输出有内存尾部缓冲、`jobs/<id>.log`、工具返回裁剪等多层处理。对话中的 `process.output` 只保留工具执行期间的输出。实时查看使用[任务面板](web.md#任务面板)。
+**等待和唤醒。** 进程是否继续运行（`background`）与是否需要模型再回答（`completion`）分开。`bash` 和 Code Mode 的 `tools.bash` 共用这套行为，不猜测命令是检查还是服务。
 
-后台命令结果通过 [tellSession](../packages/gateway/src/engine.ts) 回到启动命令时的会话分支。用户已切到别的分支时，只在原分支写入通知，不自动唤醒模型。任务面板仍可查看整个会话的任务。子代理报告仍交给父会话当前分支。正常结束可提交 `input` 唤醒模型，静默时只 `write` 一条提示。用户停止回复设置 `jobsQuiet`。下次普通输入会解除静默，用户也可以显式交付暂留的子代理报告。用户手动停止的后台命令只记提示，模型自己停止的命令不会额外通知。
+| 调用结束时                                                            | 返回                                      | 进程退出时                                                                         |
+| --------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| 已拿到结果                                                            | `background: false`                       | 本次调用直接返回，不再通知。                                                       |
+| 前台等待到期（默认 120 秒，最多 600 秒）                              | `background: true, completion: "collect"` | 更新原命令和任务面板。即使失败，也不投递消息、不唤醒模型；用 `job_output` 取结果。 |
+| 主对话明确 `run_in_background: true`（先观察约 1 秒）或用户手动转后台 | `background: true, completion: "notify"`  | 未被领取的结果可唤醒模型。子代理自己启动的命令只供它领取，不单独叫醒父会话。       |
+
+**结果归谁。** `notify` 任务退出时，正在 `job_output` 等待的调用优先。否则，[投递逻辑](../packages/gateway/src/job-delivery.ts)将同一分支尚未送达的结果合成一条 `steer`，不合并用户消息。模型在工具调用里主动收取时，按任务 ID 在同一事务里撤回对应片段，保留其他任务。已进入历史的通知不撤回。最多内联 2 KiB 未读输出；更长的只报状态和读取方式，不移动输出游标。空闲时，显式订阅的任务仍能各自触发回复，不用定时器猜哪些任务属于同一批。
+
+用户已切到别的分支时，`notify` 只在原分支写入通知，不自动唤醒模型。任务面板仍可查看整个会话的任务。子代理报告仍交给父会话当前分支。静默时只 `write` 一条提示。用户停止回复设置 `jobsQuiet`。下次普通输入会解除静默，用户也可以显式交付暂留的子代理报告。用户手动停止的通知型任务只记提示，模型自己停止的命令不会额外通知。
+
+**设计依据。** 参照 Codex 将[进程结束事件](https://github.com/openai/codex/blob/da12e6345b41db623b20b8b1256df4de1f6aa61c/codex-rs/core/src/unified_exec/async_watcher.rs#L308-L357)与[供后续请求使用的状态摘要](https://github.com/openai/codex/blob/da12e6345b41db623b20b8b1256df4de1f6aa61c/codex-rs/core/src/context/world_state/command_sessions.rs#L73-L139)分开，保留 Argonium 自己的等待时间和工具名。DeepSeek Harness 会[把等待超时转成作业](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/shell/tool-bash/src/index.ts#L403-L471)，[默认允许空闲唤醒](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/jobs/tool-jobs/src/index.ts#L352-L427)。这里仅对显式通知采用它的[先取走就撤回](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/jobs/tool-jobs/src/index.ts#L522-L531)做法。行为测试见[进程](../packages/gateway/src/exec/jobs.test.ts)和[对话](../packages/gateway/src/job-branch.test.ts)。
 
 **CodeMode。** 网关用 Pi Durable 的 codemode 扩展和 QuickJS。`argon.codemode` 保留原布尔设置：`false`（默认）关闭，`true` 保留直接调用并增加脚本入口。`"only"` 将支持脚本调用的工具移到脚本里，内置工具的声明和规则放在 `<codemode>` 段，MCP 接口按需用 `api()` 查询。`ask`、`exit_plan_mode`、`Agent` 等仅模型可用的工具仍直接调用。脚本的每次调用仍进 `beforeTool`。
 
@@ -150,7 +160,8 @@ description: Review the current git diff for missing tests and risky behavior.
 
 [模型工具](../packages/gateway/src/exec/tools.ts)共用一个 [JobManager](../packages/gateway/src/exec/jobs.ts)。`bash` 默认通过管道启动一次性命令，`tty: true` 改用 100 列、30 行的 PTY。两种方式都能用 `run_in_background: true`，也可由用户在等待期间手动转后台。原进程和作业 ID 保持不变。仅前台等待提前结束，其他结果等待者不受影响。
 
-- `job_list()` 列出本会话中运行和最近结束的后台作业。`job_output({job_id, wait_seconds})` 读取新增输出，可等到结束或期限届满。显式等待拿到终态后不重复通知，取消等待会保留通知。空闲会话收到新用户输入时，若活跃作业清单有变化且非空，模型会收到一次简报。
+- `job_list()` 列出当前对话运行和最近结束的后台作业。`job_output({job_id, wait_seconds})` 读取新增输出，可等到结束或期限届满。读运行中的输出或取消等待不会取消通知。空闲会话收到新输入时，若运行中及已退出未收取的作业清单有变化且非空，模型会收到一次简报（最多 16 项，追加到历史，不改系统提示词）。
+- 每会话最多运行 16 个作业，保留 32 个已结束的作业，优先保留其中最多 16 个未收取的结果。输出有内存尾部缓冲、`jobs/<id>.log`、工具返回裁剪等多层处理。对话中的 `process.output` 只保留工具执行期间的输出。实时查看使用[任务面板](web.md#任务面板)。
 - `job_input({job_id, chars})` 向当前对话自己启动的后台 PTY 写入原始字符，提交一行须包括换行。输入可能被终端回显，避免发送凭据。只读、规划模式和只读子代理禁用输入。工作区写入模式每次询问，完全访问模式直接发送。启动时选定的沙箱持续生效。
 - `job_kill({job_id})` 终止运行中的任务。PTY 依赖本机原生模块，不可用时明确失败。网关重启时尝试清理遗留进程，历史任务列表仅在本次网关运行期间有效。
 

@@ -83,21 +83,74 @@ test("a session's jobs go with it; other sessions' stay", async () => {
 	expect(jobs.get(theirs.id)?.end).toBeUndefined();
 });
 
-test("only a background job's end is told, with its output", async () => {
+test("only a requested notification consumes short output, and only once", async () => {
 	const { jobs, start } = open();
 	const ended: string[] = [];
 	jobs.onEnd((job) => {
-		if (job.background) ended.push(endNotice(job, jobs.read(job.id)));
+		jobs.notify(job.id, 2048, async (read) => {
+			ended.push(endNotice(job, read));
+			return true;
+		});
 	});
 	const quick = start("echo quick");
+	const yielded = start("echo yielded");
+	jobs.markBackground(yielded.id, "collect");
 	const slow = start("sleep 0.3; echo built");
-	jobs.markBackground(slow.id);
+	jobs.markBackground(slow.id, "notify");
 	await jobs.wait(quick.id, 5000);
+	await jobs.wait(yielded.id, 5000);
 	await jobs.wait(slow.id, 5000);
 	expect(ended).toHaveLength(1);
 	expect(ended[0]).toMatch(
 		/^\[background job \w+ ended after \d+s\] \[exit code: 0\]\n\$ sleep 0\.3; echo built\nbuilt$/,
 	);
+	expect((await jobs.collect(slow.id, async () => false))?.text).toBe("");
+	expect(jobs.read(yielded.id)?.text).toBe("yielded\n");
+});
+
+test("a large result remains collectable even after the notification has been delivered", async () => {
+	const { jobs, start } = open();
+	const job = start("echo more-than-eight; exit 2");
+	jobs.markBackground(job.id, "notify");
+	await jobs.wait(job.id, 5000);
+	let notice = "";
+	jobs.notify(job.id, 8, async (read) => {
+		notice = endNotice(jobs.get(job.id)!, read);
+		return true;
+	});
+	expect(notice).toContain("[exit code: 2]");
+	expect(notice).toContain("job_output");
+	expect(jobs.get(job.id)?.uncollected).toBe(true);
+	expect((await jobs.collect(job.id, async () => false))?.text).toBe("more-than-eight\n");
+	expect(jobs.get(job.id)?.uncollected).toBe(false);
+	expect(jobs.read(job.id)?.text).toBe("");
+});
+
+test("when delivery fails, simultaneous readers can still collect the reserved output once", async () => {
+	const { jobs, start } = open();
+	const job = start("echo recovered");
+	jobs.markBackground(job.id, "notify");
+	await jobs.wait(job.id, 5000);
+	jobs.notify(job.id, 2048, async () => false);
+	const collect = () => jobs.collect(job.id, async () => false);
+	const results = await Promise.all([collect(), collect()]);
+	expect(results.map((read) => read?.text).sort()).toEqual(["", "recovered\n"]);
+	expect(jobs.get(job.id)?.uncollected).toBe(false);
+});
+
+test("uncollected silent exits survive short calls within the same bounded history", async () => {
+	const { jobs, start } = open();
+	const silent = start("exit 4");
+	jobs.markBackground(silent.id, "collect");
+	await jobs.wait(silent.id, 5000);
+	expect(jobs.observe(silent.id, "s1")?.ended).toBe(true);
+	for (let i = 0; i < 33; i++) await jobs.wait(start("exit 0").id, 5000);
+	expect(jobs.list("s1")).toHaveLength(32);
+	expect(jobs.get(silent.id)).toMatchObject({ uncollected: true, end: { exitCode: 4 } });
+	expect(jobs.read(silent.id)?.text).toBe("");
+	expect(jobs.get(silent.id)?.uncollected).toBe(false);
+	await jobs.wait(start("exit 0").id, 5000);
+	expect(jobs.get(silent.id)).toBeUndefined();
 });
 
 test("a gateway that died leaves no process behind", async () => {
@@ -166,7 +219,7 @@ test("a user can detach the same process without releasing other waits or consum
 	expect(jobs.requestBackground(id)).toBe(true);
 	expect(jobs.requestBackground(id)).toBe(false);
 	await wait;
-	jobs.markBackground(id);
+	jobs.markBackground(id, "notify");
 	expect(jobs.get(id)?.background).toBe(true);
 	expect(jobs.get(id)?.end).toBeUndefined();
 	expect(jobs.hasOutputWaiter(id)).toBe(true);
@@ -204,7 +257,7 @@ test("real PTY accepts input, preserves terminal output for viewers and strips e
 		command: `test -t 0 && test -t 1 || exit 12; read line; printf '\\033[32manswer=%s\\033[0m\\n' "$line"`,
 	});
 	expect(() => jobs.input(id, "no")).toThrow();
-	jobs.markBackground(id);
+	jobs.markBackground(id, "notify");
 	jobs.input(id, "你好\n");
 	await jobs.wait(id, 3000);
 	expect(jobs.get(id)?.end).toEqual({ kind: "exited", exitCode: 0 });
@@ -223,7 +276,7 @@ test("a PTY can be stopped while blocked on input", async () => {
 		policy: policyFor({ mode: "workspace-write", home, cwd: home }),
 		command: "read line",
 	});
-	jobs.markBackground(id);
+	jobs.markBackground(id, "notify");
 	expect(jobs.kill(id, "user")).toBe(true);
 	await jobs.wait(id, 3000);
 	expect(jobs.get(id)?.end).toEqual({ kind: "killed", by: "user" });
@@ -239,7 +292,7 @@ test.skipIf(process.platform === "win32")("a UTF-8 character survives a foregrou
 	try {
 		await expect.poll(() => jobs.get(job.id)?.bytes).toBe(2);
 		detach();
-		jobs.markBackground(job.id);
+		jobs.markBackground(job.id, "collect");
 		writeFileSync(join(home, "resume"), "");
 		await jobs.wait(job.id, 5000);
 		expect(output + jobs.read(job.id)?.text).toBe("a你b");

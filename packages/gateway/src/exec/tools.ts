@@ -1,12 +1,14 @@
 /**
  * The shell as the model sees it: `bash` and the job tools. All five are thin views of the JobManager, so a command
- * that outlives its wait is not killed: it goes on as a background job, and its end is told to the session.
+ * that outlives its wait is not killed. Only an explicit background request asks for an automatic report.
  *
  * Results are plain text with fixed markers (`[exit code: N]`, `[still running ...]`), which say what to do next.
  */
 
-import { defineTool } from "@earendil-works/pi-durable";
-import { bool, int, num, obj, opt, type Static, str } from "@earendil-works/pi-schema";
+import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { bool, int, num, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-schema";
+import { withdrawJob } from "../job-delivery.ts";
+import { withGuidelines } from "../tool-prompt.ts";
 import type { JobEnd, JobInfo, JobManager, JobRead } from "./jobs.ts";
 import type { ExecPolicy } from "./policy.ts";
 import { sandboxVerdict } from "./sandbox.ts";
@@ -29,7 +31,10 @@ const BASH_RESULT = obj(
 		output: str({ description: "Combined stdout and stderr so far: its end, as the model sees it" }),
 		exitCode: opt(num({ description: "Absent while the command is still running, or when it was stopped" })),
 		jobId: str({ description: "For job_output and job_kill" }),
-		background: bool({ description: "The command is still running as a background job" }),
+		background: bool({ description: "The command is still running" }),
+		completion: opt(
+			oneOf(["collect", "notify"], { description: "If running: collect via job_output or expect a notice" }),
+		),
 	},
 	{ open: true },
 );
@@ -96,10 +101,12 @@ function report(job: JobInfo, read: JobRead | undefined, tail: string) {
 }
 
 export function createShellTools(host: ShellHost) {
+	const visible = (job: JobInfo, conversationId: unknown) =>
+		job.owner === undefined || job.owner === String(conversationId);
 	const owned = (conversationId: unknown, id: string) => {
 		const { sessionId } = host.session(conversationId);
 		const job = host.jobs.get(id);
-		return job?.sessionId === sessionId ? job : undefined;
+		return job?.sessionId === sessionId && visible(job, conversationId) ? job : undefined;
 	};
 	const unknownJob = (id: string) => ({
 		isError: true,
@@ -112,7 +119,7 @@ export function createShellTools(host: ShellHost) {
 			int({
 				minimum: 1,
 				maximum: MAX_WAIT_SECONDS,
-				description: `Seconds to wait before the command goes on in the background. Default ${DEFAULT_WAIT_SECONDS}.`,
+				description: `Foreground wait in seconds (default ${DEFAULT_WAIT_SECONDS}). On expiry the command keeps running; collect it with job_output. No automatic notification.`,
 			}),
 		),
 		tty: opt(
@@ -121,7 +128,9 @@ export function createShellTools(host: ShellHost) {
 					"Allocate a PTY for interactive programs. Defaults to false. Use with run_in_background to send input.",
 			}),
 		),
-		run_in_background: opt(bool({ description: "Start the command as a background job and return at once." })),
+		run_in_background: opt(
+			bool({ description: "Detach after a one-second startup check and request a completion notice. Default false." }),
+		),
 		...(host.sandboxed()
 			? {
 					unsandboxed: opt(
@@ -145,13 +154,12 @@ export function createShellTools(host: ShellHost) {
 		structuredOutputSchema: BASH_RESULT,
 		description: [
 			"Run a bash command in the working directory and return its combined stdout and stderr, then `[exit code: N]`.",
-			`A command still running after \`timeout\` seconds (default ${DEFAULT_WAIT_SECONDS}) is not stopped: it becomes a background job, and you are told when it ends. Set \`run_in_background\` for dev servers, watchers and other commands that do not end by themselves, or to keep working during a long build or test run; do not use \`&\` or \`nohup\` for that.`,
-			`Read a job's new output with ${JOB_OUTPUT}, stop it with ${JOB_KILL}. Prefer non-interactive flags. For a REPL use tty: true with run_in_background: true and send keystrokes with ${JOB_INPUT}.`,
+			`If still running, ${JOB_OUTPUT} waits for the result or reads new output; ${JOB_KILL} stops the job. For a REPL use tty: true with run_in_background: true and send keystrokes with ${JOB_INPUT}.`,
 			"Long output is cut to its end; the result says where the whole of it is.",
 			...(host.sandboxed() ? [SANDBOX_NOTE] : []),
 		].join("\n"),
 		parameters: bashParameters,
-		async execute(args, api, ctx) {
+		async execute(args, api, ctx): Promise<ToolExecutionResult> {
 			const session = host.session(api.conversationId);
 			const { sessionId, cwd } = session;
 			// Asked for and approved (the gate let the call through): this one command runs under no restriction.
@@ -211,19 +219,27 @@ export function createShellTools(host: ShellHost) {
 					};
 				}
 				const beforeNotice = api.retainedOutput().text;
-				host.jobs.markBackground(job.id);
+				// A subagent reports through its own result, never by waking its parent with a shell exit.
+				const requested = args.run_in_background || moved;
+				const completion = requested && session.branch === api.conversationId ? "notify" : "collect";
+				host.jobs.markBackground(job.id, completion);
 				say(
-					args.run_in_background || moved
+					requested
 						? `[running in the background as job ${job.id}]`
-						: `[still running after ${seconds(now)}s; moved to background job ${job.id}]`,
+						: `[still running after ${seconds(now)}s; job ${job.id}]`,
 				);
-				say(`You will be told when it ends. ${JOB_OUTPUT} reads its new output, ${JOB_KILL} stops it.`);
+				const collect = `${JOB_OUTPUT} with job_id: "${job.id}" and wait_seconds: ${DEFAULT_WAIT_SECONDS}`;
+				say(
+					completion === "notify"
+						? `Completion will be reported unless you collect it first. To wait, use ${collect}.`
+						: `No automatic notification. To collect the result, use ${collect}.`,
+				);
 				if (args.tty) say(`Interactive PTY: ${JOB_INPUT} sends literal characters. Include a newline to submit.`);
 				else if (/(?:\[[yn]\/[yn]\]|\(yes\/no\)|password:|press (?:any key|enter))\s*[:?]?\s*$/i.test(beforeNotice))
 					say("This command may be waiting for input. Stop it and retry with non-interactive flags or tty: true.");
 				return {
-					details: { jobId: job.id, background: true, exitCode: null },
-					structuredOutput: { output: api.retainedOutput().text, jobId: job.id, background: true },
+					details: { jobId: job.id, background: true, completion, exitCode: null },
+					structuredOutput: { output: api.retainedOutput().text, jobId: job.id, background: true, completion },
 				};
 			} finally {
 				stop();
@@ -234,7 +250,7 @@ export function createShellTools(host: ShellHost) {
 	const jobOutput = defineTool({
 		name: JOB_OUTPUT,
 		description:
-			"Read what a background job has printed since you last read it, and whether it is still running. With `wait_seconds`, wait up to that long for the job to end first; use it instead of calling again and again.",
+			"Collect new output and status from a running or recently finished command. Set `wait_seconds` to wait for exit instead of polling. Collecting a result cancels its queued notification.",
 		parameters: obj({
 			job_id: str({ minLength: 1 }),
 			wait_seconds: opt(int({ minimum: 1, maximum: MAX_WAIT_SECONDS })),
@@ -245,7 +261,10 @@ export function createShellTools(host: ShellHost) {
 			if (args.wait_seconds) await host.jobs.wait(job.id, args.wait_seconds * 1000, ctx.abortSignal, "output");
 			const now = host.jobs.get(job.id) ?? job;
 			const tail = now.end ? describeEnd(now.end) : `[still running, ${seconds(now)}s so far]`;
-			return { output: [{ type: "text", text: report(now, host.jobs.read(job.id), tail) || tail }] };
+			const read = await host.jobs.collect(job.id, () =>
+				api.commit((tx) => withdrawJob(tx, api.conversationId, job.id), ctx),
+			);
+			return { output: [{ type: "text", text: report(now, read, tail) || tail }] };
 		},
 	});
 
@@ -291,25 +310,37 @@ export function createShellTools(host: ShellHost) {
 
 	const jobList = defineTool({
 		name: JOB_LIST,
-		description: "List this session's background jobs: running ones and those that ended recently.",
+		description:
+			"List this conversation's running and recently finished background jobs, including uncollected results.",
 		parameters: obj({}),
 		async execute(_args, api) {
 			const { sessionId } = host.session(api.conversationId);
-			const jobs = host.jobs.list(sessionId).filter((job) => job.background);
-			const lines = jobs.map(
-				(job) =>
-					`${job.id}  ${job.tty ? "[tty] " : ""}${job.end ? describeEnd(job.end) : `[running, ${seconds(job)}s]`}  ${job.command.split("\n").at(-1)?.slice(0, 120)}`,
-			);
+			const jobs = host.jobs.list(sessionId).filter((job) => job.background && visible(job, api.conversationId));
+			const lines = jobs.map((job) => {
+				const status = job.end ? describeEnd(job.end) : `[running, ${seconds(job)}s; ${job.completion}]`;
+				const label = (job.displayCommand ?? job.command).split("\n").at(-1)?.slice(0, 120);
+				return `${job.id}  ${job.tty ? "[tty] " : ""}${status}${job.uncollected ? " [uncollected]" : ""}  ${label}`;
+			});
 			return { output: [{ type: "text", text: lines.join("\n") || "No background jobs." }] };
 		},
 	});
 
-	return [bash, jobOutput, jobInput, jobKill, jobList];
+	return [
+		withGuidelines(
+			bash,
+			"Run bash commands with non-interactive flags when possible. Do not detach with & or nohup. Use job_output to finish a pending check rather than rerunning it. Verify exit codes before reporting success.",
+		),
+		jobOutput,
+		jobInput,
+		jobKill,
+		jobList,
+	];
 }
 
 /** What a session is told when a job it left running ends. */
 export function endNotice(job: JobInfo, read: JobRead | undefined): string {
-	const output = clip(read?.text ?? "", read?.skippedBytes ?? 0, job.logPath).replace(/\n+$/, "");
-	const head = `[background job ${job.id} ended after ${seconds(job)}s] ${job.end ? describeEnd(job.end) : ""}\n$ ${job.command.split("\n").at(-1)}`;
+	const output = read ? read.text.replace(/\n+$/, "") : `Read the output with ${JOB_OUTPUT} (job_id: "${job.id}").`;
+	const label = (job.displayCommand ?? job.command).split("\n").at(-1)?.slice(0, 120);
+	const head = `[background job ${job.id} ended after ${seconds(job)}s] ${job.end ? describeEnd(job.end) : ""}\n$ ${label}`;
 	return output ? `${head}\n${output}` : head;
 }

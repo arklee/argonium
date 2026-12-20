@@ -40,6 +40,9 @@ export type JobEnd =
 	| { kind: "killed"; by: "model" | "user" | "abort" | "session" | "shutdown" }
 	| { kind: "failed"; message: string };
 
+/** Letting a foreground wait expire does not subscribe the conversation to a new turn. */
+export type Completion = "collect" | "notify";
+
 export interface JobInfo {
 	id: string;
 	sessionId: string;
@@ -50,8 +53,11 @@ export interface JobInfo {
 	end?: JobEnd;
 	/** Suppress short foreground commands in the task dock. Once visible, keep their final state. */
 	visible?: boolean;
-	/** The model was told this job went on without it: its end is worth telling too. */
+	/** Detached from the original call, regardless of who will collect the result. */
 	background: boolean;
+	completion?: Completion;
+	/** Terminal status still available for collection, even for a command with no output. */
+	uncollected?: boolean;
 	/** The file every byte of output goes to. */
 	logPath: string;
 	/** Bytes of output so far. */
@@ -68,10 +74,13 @@ export interface JobInfo {
 	displayCommand?: string;
 }
 
-interface Job extends JobInfo {
+interface Job extends Omit<JobInfo, "background" | "uncollected"> {
 	pty?: ReturnType<TerminalSpawn>;
 	detachRequested?: boolean;
 	outputWaiters?: number;
+	collected?: boolean;
+	/** Only short inline reads are held, and never longer than the job itself. */
+	notice?: { sent: Promise<boolean>; read?: JobRead };
 	identity?: string;
 	pid?: number;
 	reveal?: ReturnType<typeof setTimeout>;
@@ -174,7 +183,6 @@ export class JobManager {
 			displayCommand: options.displayCommand,
 			cwd: options.cwd,
 			startedAt: Date.now(),
-			background: false,
 			logPath: join(this.dir, `${id}.log`),
 			bytes: 0,
 			permissionMode: options.policy.mode,
@@ -259,7 +267,7 @@ export class JobManager {
 		this.persist();
 		if (!job.end)
 			job.reveal = setTimeout(() => {
-				if (job.end || job.background) return;
+				if (job.end || job.completion) return;
 				job.visible = true;
 				this.changed(job.sessionId);
 			}, 500);
@@ -352,6 +360,7 @@ export class JobManager {
 	read(id: string): JobRead | undefined {
 		const job = this.jobs.get(id);
 		if (!job) return undefined;
+		if (job.end) job.collected = true;
 		const from = Math.max(job.cursor, job.dropped);
 		const skippedBytes = from - job.cursor;
 		if (skippedBytes) {
@@ -364,10 +373,39 @@ export class JobManager {
 		return { text: modelOutput(job, text), skippedBytes };
 	}
 
+	/** Reserve a small final read for delivery. Larger results stay at the cursor for job_output. */
+	notify(id: string, inlineBytes: number, send: (read?: JobRead) => Promise<boolean>) {
+		const job = this.jobs.get(id);
+		if (!job?.end || job.completion !== "notify" || job.notice || job.collected || job.outputWaiters) return;
+		const read = job.bytes - job.cursor <= inlineBytes ? this.read(id) : undefined;
+		const sent = send(read).then((ok) => {
+			if (!ok) job.collected = false;
+			return ok;
+		});
+		job.notice = { sent, read };
+	}
+
+	/** A tool racing a notice waits only for admission, never for the model to answer it. */
+	async collect(id: string, withdraw: () => Promise<boolean>) {
+		const job = this.jobs.get(id);
+		const notice = job?.notice;
+		if (job && notice) {
+			const reclaimed = !(await notice.sent) || (await withdraw());
+			job.notice = undefined;
+			if (reclaimed && notice.read) {
+				const read = notice.read;
+				notice.read = undefined;
+				job.collected = true;
+				return read;
+			}
+		}
+		return this.read(id);
+	}
+
 	/** Release only the original bash wait. The tool decides whether it observed an exit or detached. */
 	requestBackground(id: string) {
 		const job = this.jobs.get(id);
-		if (!job || job.end || job.background || job.detachRequested) return false;
+		if (!job || job.end || job.completion || job.detachRequested) return false;
 		job.detachRequested = true;
 		this.wake(job);
 		return true;
@@ -381,7 +419,7 @@ export class JobManager {
 
 	input(id: string, chars: string) {
 		const job = this.jobs.get(id);
-		if (!job?.pty || !job.background || job.end || job.killedBy)
+		if (!job?.pty || !job.completion || job.end || job.killedBy)
 			throw new Error("Input needs a live background job started with tty: true.");
 		if (!chars || Buffer.byteLength(chars) > 65536) throw new Error("Send between 1 and 65536 bytes.");
 		job.pty.write(chars);
@@ -412,11 +450,11 @@ export class JobManager {
 	}
 
 	/** The model was told the job goes on without it. */
-	markBackground(id: string) {
+	markBackground(id: string, completion: Completion) {
 		const job = this.jobs.get(id);
-		if (!job || job.end || job.background) return;
+		if (!job || job.end || job.completion) return;
 		clearTimeout(job.reveal);
-		job.background = true;
+		job.completion = completion;
 		this.changed(job.sessionId);
 	}
 
@@ -456,7 +494,12 @@ export class JobManager {
 		const finished = [...this.jobs.values()]
 			.filter((job) => job.sessionId === sessionId && job.end)
 			.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
-		for (const job of finished.slice(0, Math.max(0, finished.length - MAX_FINISHED_PER_SESSION))) {
+		if (finished.length <= MAX_FINISHED_PER_SESSION) return;
+		// Short foreground calls must not immediately evict a result the model was told it could collect.
+		// Protect at most half the history so old unread results cannot crowd out every recent command.
+		const pending = new Set(finished.filter(uncollected).slice(-MAX_RUNNING_PER_SESSION));
+		const oldest = finished.filter((job) => !pending.has(job));
+		for (const job of oldest.slice(0, finished.length - MAX_FINISHED_PER_SESSION)) {
 			this.jobs.delete(job.id);
 			rmSync(job.logPath, { force: true });
 		}
@@ -523,6 +566,8 @@ function modelOutput(job: Job, text: string) {
 	return stripVTControlCharacters(complete.replace(title, "")).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
+const uncollected = (job: Job) => !!job.completion && !!job.end && job.end.kind !== "killed" && !job.collected;
+
 const infoOf = (job: Job): JobInfo => ({
 	id: job.id,
 	tty: job.tty,
@@ -536,7 +581,9 @@ const infoOf = (job: Job): JobInfo => ({
 	...(job.endedAt === undefined ? {} : { endedAt: job.endedAt }),
 	...(job.end ? { end: job.end } : {}),
 	visible: job.visible,
-	background: job.background,
+	background: job.completion !== undefined,
+	completion: job.completion,
+	uncollected: uncollected(job),
 	logPath: job.logPath,
 	bytes: job.bytes,
 	permissionMode: job.permissionMode,

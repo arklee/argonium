@@ -149,6 +149,24 @@ it("renders the three historical job headers as localized outcomes, not raw exit
 	}
 });
 
+it("collapses one batch of shell results without hiding a failed check", async () => {
+	await setLanguagePreference("zh-CN");
+	const title = "[background job bdddf2 ended after 8s] [exit code: 0]";
+	const { Collapse } = disclosure;
+	for (const code of [0, 3]) {
+		const additional = [{ title: `[background job a9af9b ended after 7s] [exit code: ${code}]` }];
+		const item = { kind: "notice", variant: "info", title, shell: { additional }, id: "n", timestamp: 9000 } as const;
+		const html = renderToStaticMarkup(<Notice item={item} />);
+		expect(html).toContain(code ? "2 条后台命令中有 1 条失败" : "2 条后台命令均已完成");
+		expect(html.match(/aria-expanded="false"/g)).toHaveLength(1);
+		vi.spyOn(disclosure, "Collapse").mockImplementationOnce((props) => <Collapse {...props} open />);
+		const expanded = renderToStaticMarkup(<Notice item={item} />);
+		expect(expanded).toContain("8 秒");
+		expect(expanded).toContain("7 秒");
+		expect(expanded.includes("后台命令执行失败")).toBe(code !== 0);
+	}
+});
+
 it("distinguishes stops and interruptions without claiming unknown notices are successes", () => {
 	const head = "[background job a9af9b ended after 7s]";
 	expect(jobResult(`${head} [stopped by the user]`)?.status).toBe("stopped");

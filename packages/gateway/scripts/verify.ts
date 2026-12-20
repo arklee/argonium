@@ -1822,7 +1822,7 @@ async function main() {
 	const jobNotices = () =>
 		h.state.items.flatMap((item) => (item.kind === "notice" && /background job/.test(item.title) ? [item] : []));
 
-	await h.prompt(call("bash", { command: "echo up; sleep 1; echo built", run_in_background: true }), "h-job-1");
+	await h.prompt(call("bash", { command: "echo up; sleep 2; echo built", run_in_background: true }), "h-job-1");
 	await h.until("background start", () => jobIdIn(/running in the background as job (\w+)/) !== undefined);
 	const firstJob = jobIdIn(/running in the background as job (\w+)/)!;
 	const listedWhileRunning = (h.state.processes ?? []).map((process) => process.command).join("|");
@@ -1835,31 +1835,37 @@ async function main() {
 		/exit code: 0/.test(ended.title) &&
 			(ended.text ?? "").includes("built") &&
 			afterNotice.some((item) => item.kind === "assistant") &&
-			listedWhileRunning === "echo up; sleep 1; echo built" &&
+			listedWhileRunning === "echo up; sleep 2; echo built" &&
 			listedAfterEnd === 0,
 		short(`${ended.title} | ${ended.text}`),
 	);
 
-	await h.prompt(call("bash", { command: "echo slow; sleep 3; echo late", timeout: 1 }), "h-job-2");
-	await h.until("promotion", () => jobIdIn(/moved to background job (\w+)/) !== undefined);
-	const promoted = jobIdIn(/moved to background job (\w+)/)!;
-	const promotedOutput = toolOutputs().findLast((output) => output.includes("moved to background job")) ?? "";
-	// The rest of its output comes with the word that it ended; reading it again afterwards finds only the exit code.
+	await h.prompt(call("bash", { command: "echo slow; sleep 3; echo late; exit 7", timeout: 1 }), "h-job-2");
+	const yielded = /still running after \d+s; job (\w+)/;
+	await h.until("yield", () => !!jobIdIn(yielded) && h.idle());
+	const promoted = jobIdIn(yielded)!;
+	const promotedOutput = toolOutputs().at(-1)!;
+	const answersAtYield = answersBefore();
 	await h.until(
-		"promoted job's end",
-		() => jobNotices().some((notice) => notice.title.includes(promoted)) && h.idle(),
+		"yielded command's exit",
+		() => !!h.state.jobs?.some((job) => job.id === promoted && job.exitCode === 7) && h.idle(),
 		20_000,
 	);
-	const promotedEnd = jobNotices().find((notice) => notice.title.includes(promoted))!;
+	const didNotWake = answersBefore() === answersAtYield;
 	await h.prompt(call("job_output", { job_id: promoted }), "h-job-3");
-	await h.until("job output", () => toolOutputs().at(-1) === "[exit code: 0]" && h.idle(), 20_000);
+	await h.until("job output", () => !!toolOutputs().at(-1)?.includes("late") && h.idle(), 20_000);
+	const collected = toolOutputs().at(-1)!;
+	await h.prompt(call("job_output", { job_id: promoted }), "h-job-3-again");
+	await h.until("already collected", () => toolOutputs().at(-1) === "[exit code: 7]" && h.idle(), 20_000);
 	check(
-		"超时的命令不被杀：转为后台任务，结束时送回剩余输出和退出码",
-		promotedOutput.includes("slow") &&
+		"前台等待到期：进程继续，失败也不唤醒；job_output 只领取一次剩余输出，退出码可复查",
+		didNotWake &&
+			!jobNotices().some((notice) => notice.title.includes(promoted)) &&
+			promotedOutput.includes("slow") &&
 			!promotedOutput.includes("late") &&
-			(promotedEnd.text ?? "").includes("late") &&
-			/exit code: 0/.test(promotedEnd.title),
-		short(`${promotedOutput} | ${promotedEnd.text}`),
+			!collected.includes("slow") &&
+			collected.includes("[exit code: 7]"),
+		short(`${promotedOutput} | ${collected}`),
 	);
 
 	await h.until("idle", () => h.idle(), 20_000);
@@ -1991,8 +1997,8 @@ async function main() {
 	await h.prompt(
 		call("codemode", {
 			code: [
-				'const job = await tools.bash({ command: "sleep 1; echo from-script-job", run_in_background: true });',
-				'return "cm3:" + job.background + ":" + job.jobId;',
+				'const job = await tools.bash({ command: "sleep 2; echo from-script-job", run_in_background: true });',
+				'return "cm3:" + job.background + ":" + job.jobId + ":" + job.completion;',
 			].join("\n"),
 		}),
 		"h-cm-3",
@@ -2006,7 +2012,9 @@ async function main() {
 	);
 	check(
 		"脚本启动的后台任务归会话所有：脚本结束后任务继续，结束时照常通知",
-		jobNotices().length === noticesBefore + 1 && (jobNotices().at(-1)!.text ?? "").includes("from-script-job"),
+		jobNotices().length === noticesBefore + 1 &&
+			!!scriptOutput(`cm3:true:${scriptJob}:notify`) &&
+			(jobNotices().at(-1)!.text ?? "").includes("from-script-job"),
 		short(`${jobNotices().at(-1)!.title}`),
 	);
 	await h.client.request("settings.update", { argon: { codemode: false } });

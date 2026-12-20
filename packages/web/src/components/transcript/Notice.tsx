@@ -1,4 +1,4 @@
-import { Bot, ChevronRight, Info, Layers, TerminalSquare } from "lucide-react";
+import { Bot, CheckCircle2, ChevronRight, CircleAlert, Info, Layers, TerminalSquare } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnsiBlock } from "@/components/AnsiBlock";
@@ -22,12 +22,47 @@ const NOTICE_ICON = {
 export function Notice({ item }: { item: NoticeItem }) {
 	if (item.variant === "subagent" && item.subagent)
 		return <SubagentNotice info={item.subagent} fallbackTitle={item.title} />;
+	if (item.shell?.additional.length) return <JobBatch item={item} />;
 	const result = item.variant === "info" && jobResult(item.title);
 	if (result) return <JobNotice item={item} result={result} />;
 	return item.variant === "custom" ? (
 		<MessagePresentation item={item} fallback={<PlainNotice item={item} />} />
 	) : (
 		<PlainNotice item={item} />
+	);
+}
+
+function JobBatch({ item }: { item: NoticeItem }) {
+	const { t } = useTranslation();
+	const [open, setOpen] = useState(false);
+	const jobs = [{ title: item.title, text: item.text }, ...item.shell!.additional];
+	const failed = jobs.filter((job) => jobResult(job.title)?.status !== "completed").length;
+	return (
+		<div className="rounded-xl border bg-muted/20 text-[13px]">
+			<button
+				type="button"
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+				className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 font-medium hover:bg-muted/50"
+			>
+				{failed ? (
+					<CircleAlert className="size-4 text-destructive" />
+				) : (
+					<CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+				)}
+				{failed
+					? t("jobs.notice.batchFailed", { count: jobs.length, failed: String(failed) })
+					: t("jobs.notice.batch", { count: jobs.length })}
+				<ChevronRight
+					className={cn("ml-auto size-3.5 text-muted-foreground transition-transform", open && "rotate-90")}
+				/>
+			</button>
+			<Collapse open={open} className="space-y-1 px-2 pb-2">
+				{jobs.map((job) => (
+					<Notice key={job.title} item={{ ...item, ...job, shell: undefined }} />
+				))}
+			</Collapse>
+		</div>
 	);
 }
 

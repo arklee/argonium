@@ -105,6 +105,8 @@ export const en = {
 		dismiss: "Dismiss from above the composer",
 		notice: {
 			completed: "Background command completed",
+			batch: "{{count}} background commands completed",
+			batchFailed: "{{failed}} of {{count}} background commands failed",
 			failed: "Background command failed",
 			stopped: "Background command stopped",
 			interrupted: "Background command interrupted",

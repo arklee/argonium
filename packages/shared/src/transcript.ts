@@ -327,6 +327,8 @@ export type TranscriptItem =
 			variant: "compaction" | "branchSummary" | "bash" | "custom" | "error" | "info" | "subagent";
 			/** subagent only. */
 			subagent?: SubagentNoticeInfo;
+			/** Shell results delivered to the model together. The first uses this notice's title and text. */
+			shell?: { additional: { title: string; text?: string }[] };
 			title: string;
 			text?: string;
 			/** Model usage reported for a compaction or branch summary. */

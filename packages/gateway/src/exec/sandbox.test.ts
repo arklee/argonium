@@ -106,7 +106,7 @@ describe.skipIf(!sandbox.enforces || process.platform === "win32")("commands are
 			cwd: project,
 			policy: policy("workspace-write"),
 		});
-		jobs.markBackground(job.id);
+		jobs.markBackground(job.id, "notify");
 		jobs.input(job.id, "sandboxed\n");
 		await jobs.wait(job.id, 4000);
 		expect(jobs.get(job.id)?.sandboxed).toBe(true);

@@ -75,6 +75,7 @@ import {
 	planResult,
 	validateAskResponse,
 } from "./interactive-tools.ts";
+import { admitJob } from "./job-delivery.ts";
 import { offersEditor, resolveHarness } from "./model-harness.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { PATCH, planPatch } from "./patch.ts";
@@ -596,8 +597,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const wanted = settings.argon.subagents?.maxConcurrent;
 			return typeof wanted === "number" && wanted >= 1 ? Math.floor(wanted) : MAX_RUNNING;
 		},
-		tell: (sessionId, text, wake, requestId, subagentId) =>
-			tellSession(sessionId, text, wake, { requestId, data: { subagent: subagentId, event: "results", held: !wake } }),
+		tell: async (sessionId, text, wake, requestId, subagentId) => {
+			await tellSession(sessionId, text, wake, {
+				requestId,
+				data: { subagent: subagentId, event: "results", held: !wake },
+			});
+		},
 		quiet: (sessionId) => index[sessionId]?.jobsQuiet === true,
 		dropApprovals: (sessionId, conversationId) => {
 			let dropped = false;
@@ -1489,10 +1494,15 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		sessionId: string,
 		text: string,
 		wake: boolean,
-		{ requestId, data, branch }: { requestId?: string; data?: JsonObject; branch?: string | number } = {},
-	) => {
+		{
+			requestId,
+			data,
+			branch,
+			jobId,
+		}: { requestId?: string; data?: JsonObject; branch?: string | number; jobId?: string } = {},
+	): Promise<boolean> => {
 		const record = index[sessionId];
-		if (!record || record.deleted) return;
+		if (!record || record.deleted) return false;
 		const release = engine.holdDelivery?.(sessionId);
 		try {
 			const target = branch ?? record.conversationId;
@@ -1500,42 +1510,42 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				target !== record.conversationId &&
 				!conversationsOf(record.branches ?? [], record.conversationId).includes(target)
 			)
-				return;
+				return false;
 			const conversation = await harness.conversation(target as never, context);
+			if (!conversation) return false;
 			const once = requestId ? { requestId } : {};
-			if (wake && !index[sessionId]?.jobsQuiet && index[sessionId]?.conversationId === target)
-				await conversation?.submit(
-					{ type: "input", content: text, entry: { kind: JOB_ENTRY, ...(data ? { data } : {}) }, ...once },
-					context,
-				);
-			else
-				await conversation?.submit(
-					{
+			const entry = { kind: JOB_ENTRY, ...(data ? { data } : {}) };
+			return await harness.commit(async (tx) => {
+				const current = index[sessionId];
+				if (!current || current.deleted) return false;
+				if (wake && !current.jobsQuiet && current.conversationId === target) {
+					if (jobId) await admitJob(tx, conversation, jobId, text);
+					else await conversation.admit(tx, { type: "input", content: text, entry, ...once });
+				} else {
+					await conversation.admit(tx, {
 						...once,
 						type: "write",
-						entry: {
-							kind: JOB_ENTRY,
-							...(data ? { data } : {}),
-							model: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
-						},
-					},
-					context,
-				);
+						entry: { ...entry, model: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }] },
+					});
+				}
+				return true;
+			}, context);
 		} catch (error) {
 			log(`could not tell session ${sessionId} about a job:`, error);
+			return false;
 		} finally {
 			release?.();
 		}
 	};
 	jobs.onEnd((job) => {
-		// The model is owed the end of a job it was told would go on; not one it stopped itself, or that went with its
-		// session. One the user stopped, or that ends after the user stopped the reply, does not set the model off.
-		if (!job.background || jobs.hasOutputWaiter(job.id)) return;
+		// A yielded command has no inbox side effects, including after the conversation has gone idle.
+		if (job.completion !== "notify") return;
 		const byUser = job.end?.kind === "killed" && job.end.by === "user";
 		if (job.end?.kind === "killed" && !byUser) return;
-		void tellSession(job.sessionId, endNotice(job, jobs.read(job.id)), !byUser && !index[job.sessionId]?.jobsQuiet, {
-			branch: job.branch,
-		});
+		const wake = !byUser && !index[job.sessionId]?.jobsQuiet;
+		jobs.notify(job.id, 2048, (read) =>
+			tellSession(job.sessionId, endNotice(job, read), wake, { branch: job.branch, jobId: job.id }),
+		);
 	});
 	const defaultFor = (user: string) => {
 		const ref = settings.piFor(user).defaultModel;

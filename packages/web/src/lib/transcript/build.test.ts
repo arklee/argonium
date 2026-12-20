@@ -649,6 +649,16 @@ describe("buildSegments", () => {
 			expect(turn?.entries.at(-1)).toMatchObject({ type: "group", group: { live: true } });
 		});
 
+		it("keeps shell completions and the answer in a single turn, but not passive notices", () => {
+			const notice = { kind: "notice", id: "n", variant: "info", title: "job", timestamp: 5 } as const;
+			const start = assistant("a", [call("1")], { stopReason: "toolUse" });
+			const end = ended("b", [text("done")], 6, 10);
+			const segments = segmentsOf([user, start, { ...notice, shell: { additional: [] } }, end]);
+			expect(segments.map((s) => s.type)).toEqual(["item", "turn"]);
+			expect(turnAt(segments, 1)?.entries.map((e) => e.type)).toEqual(["group", "notice", "reply"]);
+			expect(segmentsOf([user, start, notice, end])).toHaveLength(4);
+		});
+
 		it("keeps results steered in mid-loop inside the running stretch", () => {
 			const segments = segmentsOf(
 				[user, assistant("a", [call("1")], { stopReason: "toolUse" }), results("n1", 5), assistant("b", [call("2")])],
