@@ -1,10 +1,13 @@
 import type { SessionState } from "@argonium/shared";
-import { AudioLines, Captions, Check, Loader2, Mic, MicOff, PhoneOff, X } from "lucide-react";
+import { AudioLines, Captions, Check, Mic, MicOff, PhoneOff, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { DictationButton } from "@/components/DictationButton";
+import { useDictation } from "@/components/DictationButton";
+import { IconSwap } from "@/components/IconSwap";
+import { LoadingRing } from "@/components/LoadingRing";
+import { RunIcon } from "@/components/RunIcon";
 import { Button } from "@/components/ui/button";
 import { useVoiceMeter, VoiceMeter } from "@/components/VoiceMeter";
 import { useVoiceSetup } from "@/components/VoicePreferences";
@@ -71,6 +74,7 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("audio.live"),
 	);
 	const setup = useVoiceSetup(supported, false);
+	const dictation = useDictation();
 	const canConfigure = useApp((s) => canManageAiServices(s.connection));
 	const [call, setCall] = useState<Call>();
 	const [muted, setMuted] = useState(false);
@@ -195,34 +199,41 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 	};
 	const launch = (sessionId: string) => {
 		if (call || origin) return null;
-		if (!supported) return <DictationButton sessionId={sessionId} />;
+		if (!supported) return dictation.launch(sessionId);
 		const source = setup.source;
-		if (!canConfigure && (!source || setup.failed)) return <DictationButton sessionId={sessionId} />;
+		if (!canConfigure && (!source || setup.failed)) return dictation.launch(sessionId);
 		const label = source ? t("callHint", { name: source.name, mode: t(setup.prefs.mode) }) : t("configure");
-		return (
-			<DictationButton sessionId={sessionId}>
-				<Button
-					type="button"
-					size="icon-sm"
-					variant="ghost"
-					className="rounded-full text-foreground hover:bg-foreground/10"
-					title={label}
-					aria-label={source ? t("connect") : t("configure")}
-					disabled={!setup.sources && !setup.failed}
-					onClick={() => {
-						if (!source || setup.failed) {
-							configure();
-							return;
-						}
-						start(sessionId, source);
-					}}
-				>
-					<AudioLines />
-				</Button>
-			</DictationButton>
+		return dictation.launch(
+			sessionId,
+			<Button
+				type="button"
+				size="icon-sm"
+				variant="ghost"
+				className="rounded-full text-foreground hover:bg-foreground/10"
+				title={label}
+				aria-label={source ? t("connect") : t("configure")}
+				disabled={!setup.sources && !setup.failed}
+				onClick={() => {
+					if (!source || setup.failed) {
+						configure();
+						return;
+					}
+					start(sessionId, source);
+				}}
+			>
+				<AudioLines />
+			</Button>,
 		);
 	};
 	const workspace = <VoiceHost value={{ launch, setDock }}>{children}</VoiceHost>;
+	const withControls = (controls: ReactNode) => (
+		<>
+			{workspace}
+			{dock ? createPortal(controls, dock) : <div className="@container/voice shrink-0 px-2">{controls}</div>}
+		</>
+	);
+	if (dictation.active && session)
+		return withControls(dictation.controls(!dock && <ReturnToCall session={session} dictating />));
 	if (!call || !session) return workspace;
 	const model = session.model?.id ?? t("developer");
 	const { track } = call;
@@ -248,7 +259,7 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 				{muted ? (
 					<MicOff className="size-4 text-muted-foreground" />
 				) : !hasLevels ? (
-					<Loader2 className="size-4 animate-spin" />
+					<LoadingRing />
 				) : (
 					<VoiceMeter meter={meter} className="h-6 text-emerald-600 dark:text-emerald-400" />
 				)}
@@ -299,7 +310,7 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 								setMuted(!muted);
 							}}
 						>
-							{muted ? <MicOff /> : <Mic />}
+							<IconSwap icon={muted ? MicOff : Mic} state={muted ? "muted" : "live"} className="size-4" />
 						</Button>
 					</>
 				)}
@@ -333,7 +344,11 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 			)}
 			{dock && task && (
 				<div role="status" className="mt-1 flex items-center gap-2 border-t pt-2 text-xs">
-					<Loader2 className="size-3 shrink-0 animate-spin" />
+					<RunIcon
+						status={session.queue.steering.length && !session.pendingInteractions.length ? "queued" : "running"}
+						waitingApproval={!!session.pendingInteractions.length}
+						className="size-3"
+					/>
 					<span className="shrink-0 font-medium">
 						{session.pendingInteractions.length
 							? t("approval")
@@ -364,19 +379,22 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 			)}
 		</section>
 	);
-	return (
-		<>
-			{workspace}
-			{dock ? createPortal(controls, dock) : <div className="@container/voice shrink-0 px-2">{controls}</div>}
-		</>
-	);
+	return withControls(controls);
 }
 
-function ReturnToCall({ session, review }: { session: SessionState; review: boolean }) {
+function ReturnToCall({
+	session,
+	review,
+	dictating,
+}: {
+	session: SessionState;
+	review?: boolean;
+	dictating?: boolean;
+}) {
 	const { t } = useTranslation(undefined, { keyPrefix: "liveVoice" });
 	const projects = useApp((s) => s.projects);
 	const summary = useApp((s) => s.sessions.find((item) => item.sessionId === session.sessionId));
-	const first = session.items.find((item) => item.kind === "user");
+	const first = session.history ? undefined : session.items.find((item) => item.kind === "user");
 	const title = sessionTitle({
 		name: session.name ?? summary?.name,
 		firstMessage: first?.text ?? summary?.firstMessage ?? "",
@@ -401,7 +419,7 @@ function ReturnToCall({ session, review }: { session: SessionState; review: bool
 				<span>·</span>
 				<span className="truncate">{title}</span>
 			</span>
-			<span className="text-muted-foreground">{t("returnToCall")}</span>
+			<span className="text-muted-foreground">{t(dictating ? "returnToDictation" : "returnToCall")}</span>
 			{reminders.length > 0 && (
 				<span role="status" className="ml-2 text-amber-600 dark:text-amber-400">
 					{reminders.join(" · ")}

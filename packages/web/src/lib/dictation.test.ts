@@ -1,6 +1,6 @@
 import type { AgentClient } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dictationHint, startDictation } from "./dictation";
+import { dictationDeadline, dictationHint, startDictation } from "./dictation";
 
 it("recognizes transcription 404s from current and older Gateways only", () => {
 	expect(dictationHint(new Error("Transcription service returned HTTP 404."))).toBe("dictation.endpointMissing");
@@ -322,7 +322,7 @@ describe("startDictation", () => {
 	});
 });
 
-describe("dictation bound to the initiating composer", () => {
+describe("dictation bound to the window reservation", () => {
 	function recording() {
 		const env = setupAudioEnv();
 		const target = new AbortController();
@@ -427,7 +427,7 @@ describe("dictation bound to the initiating composer", () => {
 		expect(mic.trackStop).toHaveBeenCalledOnce();
 	});
 
-	it("drops a delayed transcript if its composer was revoked after finishing", async () => {
+	it("drops a delayed transcript if the reservation was revoked after finishing", async () => {
 		const mic = recording();
 		mic.grantMic();
 		const active = await mic.start();
@@ -438,6 +438,27 @@ describe("dictation bound to the initiating composer", () => {
 		await expect(result).resolves.toBe("");
 		expect(mic.calls()).toEqual(["audio.start", "audio.finish", "audio.cancel"]);
 		expect(mic.trackStop).toHaveBeenCalledOnce();
+	});
+
+	it("replaces startup and recording deadlines, cancels stalled recognition and drops late text", async () => {
+		vi.useFakeTimers();
+		const mic = recording();
+		const deadline = dictationDeadline(mic.target.signal, () => mic.target.abort());
+		deadline("starting");
+		mic.grantMic();
+		const active = await mic.start();
+		deadline("recording");
+		mic.emitPcm();
+		vi.advanceTimersByTime(31_000);
+		expect(mic.target.signal.aborted).toBe(false);
+		deadline("transcribing");
+		const result = active.finish();
+		await mic.finishing;
+		vi.advanceTimersByTime(60_000);
+		expect(mic.calls()).toEqual(["audio.start", "audio.append", "audio.finish", "audio.cancel"]);
+		mic.transcript.resolve({ text: "late" });
+		await expect(result).resolves.toBe("");
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it("keeps the transcript for a live target and releases the abort listener after finishing", async () => {

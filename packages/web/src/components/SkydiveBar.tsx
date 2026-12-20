@@ -23,6 +23,8 @@ export function SkydiveBar({
 	stop,
 	clear,
 	canClear,
+	extend,
+	remaining,
 	disableMic,
 	micAction,
 	captions,
@@ -31,9 +33,11 @@ export function SkydiveBar({
 	stop: () => void;
 	clear: () => void;
 	canClear: boolean;
+	extend?: () => void;
+	remaining?: number;
 	disableMic?: () => void;
 	micAction: string;
-	captions: { stop: string; clear: string; restore: string; sharing: string };
+	captions: { stop: string; clear: string; restore: string; sharing: string; extend: string };
 }) {
 	const [target, setTarget] = useState<HTMLElement>();
 	const [since] = useState(Date.now);
@@ -60,7 +64,7 @@ export function SkydiveBar({
 			// Keep the blank document independent of the main modal's inert/pointer-event styles.
 			const body = view.popup.document.body;
 			body.style.cssText = "margin:0;overflow:hidden;color-scheme:light dark";
-			const width = Math.min(408, area.width);
+			const width = Math.min(466, area.width);
 			await view.setBounds(area.monitor, { x: (area.width - width) / 2, y: 10, width, height: 46 });
 			if (!disposed) setTarget(body);
 		}
@@ -106,6 +110,17 @@ export function SkydiveBar({
 			<span style={{ marginRight: "auto", fontVariantNumeric: "tabular-nums", opacity: 0.75 }}>
 				{String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
 			</span>
+			{remaining !== undefined && remaining <= 60 && extend && (
+				<button
+					type="button"
+					title={captions.extend}
+					aria-label={captions.extend}
+					style={{ ...button, color: "#d87e18" }}
+					onClick={extend}
+				>
+					{remaining}s · +5 min
+				</button>
+			)}
 			{disableMic && (
 				<button
 					type="button"

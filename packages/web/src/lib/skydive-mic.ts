@@ -2,6 +2,24 @@ import { microphoneHint, prepareMicrophone } from "./microphone";
 
 export type SkydiveMicState = "off" | "opening" | "live" | "denied" | "busy" | "failed";
 
+/** Sample only an already enabled audio track; zero is a valid counter. */
+export async function audioHealth(sender: RTCRtpSender): Promise<number | undefined> {
+	const track = sender.track;
+	if (track?.kind !== "audio" || !track.enabled || track.readyState !== "live") return;
+	try {
+		const report = await sender.getStats();
+		if (sender.track !== track || !track.enabled || track.readyState !== "live") return;
+		let total: number | undefined;
+		report.forEach(({ type, kind, mediaType, bytesSent }) => {
+			if (type !== "outbound-rtp" || (kind ?? mediaType) !== "audio") return;
+			if (Number.isFinite(bytesSent) && bytesSent >= 0) total = (total ?? 0) + bytesSent;
+		});
+		return total;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Only created for a confirmed, non-control share. No audio buffering or gateway fallback. */
 export function skydiveMic(
 	audio: RTCRtpTransceiver,

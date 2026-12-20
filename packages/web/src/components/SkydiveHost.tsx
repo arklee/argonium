@@ -26,7 +26,14 @@ export function SkydiveHost({ children }: { children: ReactNode }) {
 			{children}
 			{available && open && (
 				<Dialog open onOpenChange={setOpen}>
-					<DialogContent aria-describedby={undefined} className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+					<DialogContent
+						aria-describedby={undefined}
+						className="max-h-[90vh] overflow-y-auto sm:max-w-lg"
+						onPointerDownOutside={(event) => {
+							// A click in a floating control or on the backdrop must not silently end capture.
+							if (document.querySelector("[data-skydive-active]")) event.preventDefault();
+						}}
+					>
 						<DialogTitle className="flex items-center gap-2 pr-6">
 							<MonitorPlay className="size-5" />
 							{t("title")}

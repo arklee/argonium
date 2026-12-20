@@ -49,6 +49,20 @@ export interface Dictation {
 	cancel(): void;
 }
 
+/** Bound even a hung permission prompt, stalled worklet or unanswered finish RPC. */
+export function dictationDeadline(signal: AbortSignal, expire: () => void) {
+	let timer: ReturnType<typeof setTimeout>;
+	const clear = () => clearTimeout(timer);
+	signal.addEventListener("abort", clear, { once: true });
+	return (phase: "starting" | "recording" | "transcribing") => {
+		clear();
+		if (signal.aborted) return;
+		// Gateway accepts up to five minutes of PCM and gives finish 52s.
+		const ms = { starting: 30_000, recording: 300_000, transcribing: 60_000 };
+		timer = setTimeout(expire, ms[phase]);
+	};
+}
+
 // Neither a permission prompt nor Web Audio setup necessarily settles when
 // the user cancels. Stop waiting; prepareMicrophone still owns late tracks.
 async function waitForStartup<T>(signal: AbortSignal, ...pending: Promise<T>[]): Promise<T> {
