@@ -241,7 +241,14 @@ export type InteractionResult =
 	| { kind: "ask"; questions: { title: string; answer: string; notes?: string }[]; cancelled: boolean }
 	| { kind: "plan"; decision: "implement" | "implement_fresh" | "revise"; feedback?: string };
 
+/** A turn's task list at this point in its history, without live editing authority. */
+export type TodoSnapshot = {
+	items: { id?: string; step: string; description?: string; status: "pending" | "in_progress" | "completed" }[];
+	explanation?: string;
+};
+
 export interface ToolCallState {
+	todo?: TodoSnapshot;
 	/** Structured human response for the transcript, independent of the model-facing text. */
 	interactionResult?: InteractionResult;
 	process?: ExecProcess;

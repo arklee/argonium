@@ -1,4 +1,4 @@
-import type { Interaction } from "@argonium/shared";
+import { createEmptySessionState, type Interaction } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Demo } from "../src/demo";
 import { address, pair, visibleProjects } from "../src/remote";
@@ -28,6 +28,46 @@ describe("mobile navigation", () => {
 });
 
 describe("phone transcript", () => {
+	it("places one plan per turn at the live tail, then before the final answer", () => {
+		const state = createEmptySessionState({ sessionId: "s", cwd: "/test" });
+		const plan = { items: [{ step: "检查", description: "运行测试", status: "pending" as const }] };
+		const current = { callId: "c", items: [{ step: "检查", status: "completed" as const }] };
+		const call = (toolCallId: string) => ({ type: "toolCall" as const, toolCallId, name: "update_plan", args: {} });
+		for (const id of ["a", "b", "c"]) {
+			state.tools[id] = { ...call(id), status: "done", todo: plan };
+		}
+		const assistant = { kind: "assistant", timestamp: 3, streaming: false } as const;
+		state.items = [
+			{ ...assistant, id: "first", blocks: [call("a"), { type: "text", text: "开始" }] },
+			{ kind: "user", id: "u", timestamp: 3, text: "继续", imageCount: 0 },
+			{ ...assistant, id: "second", blocks: [call("b"), call("c"), { type: "text", text: "完成" }] },
+		];
+		state.extensionStates = { "builtin:todo": current };
+		state.status = "running";
+		expect(messages(state)).toMatchObject([
+			{ role: "todo", todo: plan, defaultExpanded: false },
+			{ role: "assistant" },
+			{ role: "user" },
+			{ role: "assistant" },
+			{ role: "todo", todo: current, defaultExpanded: false },
+		]);
+		state.extensionStates = { "builtin:todo": { callId: "c", ...plan } };
+		expect(messages(state).at(-1)).toMatchObject({ role: "todo", todo: plan, defaultExpanded: true });
+		state.extensionStates = { "builtin:todo": { callId: "c", items: [] } };
+		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
+		state.extensionStates = { "builtin:todo": current };
+		state.status = "idle";
+		expect(messages(state).slice(3)).toMatchObject([{ role: "todo", todo: current }, { role: "assistant" }]);
+		state.extensionStates = { "builtin:todo": { items: [] } };
+		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
+		state.extensionStates = {};
+		state.tools.c!.todo = { items: [] };
+		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
+		state.extensionStates = { "builtin:todo": plan };
+		state.tools = {};
+		expect(messages(state).map((row) => row.role)).toEqual(["assistant", "user", "todo", "assistant"]);
+	});
+
 	it("keeps the answer after the last tool and never surfaces reasoning, arguments or raw logs", () => {
 		const demo = new Demo();
 		const state = demo.get("notes")!;
@@ -99,12 +139,14 @@ describe("local conversation", () => {
 		expect(progress(get())).toBe("正在运行测试");
 		vi.advanceTimersByTime(1200);
 		expect(progress(get())).toBe("正在回复");
-		const partial = messages(get())[1]!.text;
+		const partial = messages(get())[1]!;
+		if (partial.role !== "assistant") throw new Error("Missing partial response");
 		vi.runAllTimers();
 		const rows = messages(get());
 		expect(rows).toHaveLength(2);
-		expect(rows[1]?.text.startsWith(partial)).toBe(true);
-		expect(rows[1]?.text).toContain("全部通过");
+		if (rows[1]?.role !== "assistant") throw new Error("Missing final response");
+		expect(rows[1].text.startsWith(partial.text)).toBe(true);
+		expect(rows[1].text).toContain("全部通过");
 		expect(get().status).toBe("idle");
 		expect(progress(get())).toBeUndefined();
 	});
@@ -123,9 +165,9 @@ describe("local conversation", () => {
 		demo.stop(other);
 		const stopped = demo.get(other)!;
 		vi.runAllTimers();
-		expect(messages(demo.get("search")!).at(-1)?.text).toContain("已取消");
+		expect(messages(demo.get("search")!).at(-1)).toMatchObject({ text: expect.stringContaining("已取消") });
 		expect(demo.get(other)).toBe(stopped);
-		expect(messages(stopped).at(-1)?.text).toBe("已停止");
+		expect(messages(stopped).at(-1)).toMatchObject({ text: "已停止" });
 	});
 
 	it("cancels active timers when leaving demo mode", () => {

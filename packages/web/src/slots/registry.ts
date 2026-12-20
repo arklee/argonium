@@ -76,6 +76,10 @@ export interface SlotMap {
 	"composer.status": {
 		component: ComponentType<{ session: SessionState }>;
 	};
+	/** Live progress at the tail of the turn that owns the task list. */
+	"transcript.progress": {
+		component: ComponentType<{ session: SessionState }>;
+	};
 	/** Action button rendered in the composer's left toolbar. */
 	"composer.action": {
 		component: ComponentType<{ session: SessionState }>;
@@ -124,6 +128,7 @@ export const useSlots = create<Registry>(() => ({
 		"settings.section": [],
 		"composer.pill": [],
 		"composer.status": [],
+		"transcript.progress": [],
 		"composer.action": [],
 		"composer.menu": [],
 		"overlay.window": [],

@@ -162,6 +162,85 @@ check("only briefs background jobs when a goal is admitted", async ({ engine, ch
 });
 
 check(
+	"co-edits tasks without starting a run or losing the turn's snapshot",
+	async ({ fake, registry, chat, todo, prompt, idle, events }) => {
+		fake.appendResponses([plan("in_progress"), answer("one")]);
+		await prompt("start");
+		await idle();
+		const original = todo()!;
+		const callId = original.callId!;
+		const id = original.items[0]!.id!;
+		expect(chat.state.tools[callId]?.todo?.items).toEqual(original.items);
+		const edit = () =>
+			registry.extensionCall(
+				chat.id,
+				TODO,
+				"edit",
+				{
+					expectedRevision: original.actionRevision,
+					changes: [{ id, step: "Run tests", description: "All suites" }, { step: "Check build" }],
+				},
+				"owner",
+			);
+		await edit();
+		await vi.waitFor(() => expect(todo()?.items).toHaveLength(2));
+		await expect(edit()).rejects.toThrow(/changed/);
+		expect(chat.running).toBe(false);
+		expect(fake.state.callCount).toBe(2);
+		const edited = todo()!;
+		expect(chat.state.tools[callId]?.todo?.items).toEqual(edited.items);
+		fake.appendResponses([
+			plan("completed"),
+			tool("edit_tasks", {}),
+			tool("edit_tasks", {
+				expectedRevision: edited.actionRevision,
+				changes: [
+					{ id, status: "completed" },
+					{ id: edited.items[1]!.id!, status: "in_progress" },
+				],
+			}),
+			answer("two"),
+		]);
+		await prompt("continue");
+		await idle();
+		expect(Object.values(chat.state.tools).map((t) => t.status)).toEqual(["done", "error", "done", "done"]);
+		expect(todo()?.items[0]).toMatchObject({ id, description: "All suites", status: "completed" });
+		expect(todo()?.items[1]?.status).toBe("in_progress");
+		expect(chat.state.tools[callId]?.todo?.items).toEqual(edited.items);
+		expect(chat.state.tools[todo()!.callId!]?.todo?.items).toEqual(todo()?.items);
+		expect(chat.userMessages().count).toBe(2);
+		expect(events.some((e) => e.type === "reset")).toBe(false);
+	},
+);
+
+check(
+	"user task edits during a live goal neither answer an approval nor interrupt the run",
+	async ({ fake, registry, chat, todo, goal, prompt, idle }) => {
+		fake.appendResponses([plan("in_progress"), ask(), complete(), answer("done")]);
+		await prompt("/goal track progress");
+		await vi.waitFor(() => expect(chat.state.pendingInteractions).toHaveLength(1));
+		const request = chat.state.pendingInteractions[0]!;
+		await registry.extensionCall(
+			chat.id,
+			TODO,
+			"edit",
+			{
+				expectedRevision: todo()!.actionRevision,
+				changes: [{ step: "Check documentation" }],
+			},
+			"owner",
+		);
+		await vi.waitFor(() => expect(todo()?.items).toHaveLength(2));
+		expect(goal()?.status).toBe("active");
+		expect(chat.state.pendingInteractions).toEqual([request]);
+		expect(fake.state.callCount).toBe(2);
+		await registry.abort(chat.id);
+		await idle();
+		expect(todo()?.items[1]?.step).toBe("Check documentation");
+	},
+);
+
+check(
 	"runs goal and todo on one durable run without manufacturing user turns or resetting the client",
 	async ({ fake, events, registry, chat, goal, todo, prompt, idle, action }) => {
 		fake.appendResponses([
@@ -176,7 +255,7 @@ check(
 		await idle();
 		expect(chat.state.diagnostics).toEqual([]);
 		expect(goal()).toMatchObject({ objective: "verify the fix", status: "complete", turns: 2 });
-		expect(todo()?.items).toEqual([{ step: "Verify", status: "completed" }]);
+		expect(todo()?.items).toEqual([{ id: expect.any(String), step: "Verify", status: "completed" }]);
 		expect(chat.userMessages()).toEqual({ first: "/goal verify the fix", count: 1 });
 		expect(events.filter((e) => e.type === "run_started")).toHaveLength(1);
 		expect(events.filter((e) => e.type === "run_settled")).toHaveLength(1);

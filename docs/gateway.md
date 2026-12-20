@@ -119,9 +119,11 @@ description: Review the current git diff for missing tests and risky behavior.
 
 ## 目标与任务清单
 
-**Todo** 是执行进度，不是待批准的计划。主会话里的模型用 [`update_plan`](../packages/gateway/src/todo.ts) 提交整份清单，普通对话也可使用。最多 50 步，状态为 `pending`、`in_progress` 或 `completed`，最多只有一步进行中。清单不会自行启动模型，也不会改变文件权限。
+**Todo** 是共享的执行进度，不是待批准的计划。主会话用 [`update_plan`](../packages/gateway/src/todo.ts) 建立清单，`edit_tasks({})` 读取最新版本，带 `expectedRevision` 和 `changes` 按任务 ID 批量更新。未完成的清单换成另一份或覆盖用户编辑时必须核对版本。最多 50 步，状态为 `pending`、`in_progress` 或 `completed`，最多只有一步进行中。提示词按可独立验证的成果拆分，不要求固定条数。
 
-**Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。模型可以 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这三个工具。
+界面通过 `builtin:todo` 的 `edit` 使用同一套版本和校验规则。编辑不会启动或中断模型、授予权限或代替审批。每轮最后一次任务变更保留在对话中；清除已完成的活动清单不会删除历史记录。
+
+**Goal** 只由用户[显式启动或恢复](../packages/gateway/src/workflow-commands.ts)，与规划模式互斥。模型可以 `get_goal` 查询，用 `update_goal` 报告完成、遇阻或按用户要求暂停，不能替用户开新目标、重启或加预算。工具权限和审批照常生效。子代理和 Code Mode 脚本不能操作这些工作流工具。
 
 - [执行边界](../packages/gateway/src/goal.ts)：在同一次 Durable 运行内，用 `onYield` 判断是否继续，`afterTools` 检查工具轮次。自动继续不作为用户消息展示。排队的用户输入优先。每次启动或恢复最多 20 轮目标推进、100 轮模型回答（含工具轮）；连续三轮未获得新的有效工具结果时停下。模型仍需自行核验结果，不能把清单打勾当作证明。
 - `--tokens` 是主会话本次目标累计的输入、缓存写入、输出总额，不含缓存读取和独立子代理。恢复不会清零。预算在收到结果后检查，不是供应商计费硬上限，最后一个请求可能超额。

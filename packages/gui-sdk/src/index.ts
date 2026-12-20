@@ -60,6 +60,7 @@ export interface SlotMap {
 	/** A row of the composer's "+" menu, under the host's own rows. */
 	"composer.menu": ComposerMenuEntry;
 	"composer.status": Item<SessionScope>;
+	"transcript.progress": Item<SessionScope>;
 	"sidePanel.tab": Item<SessionScope> & { title: Label; icon?: IconName };
 	"settings.section": { title: Label; description?: Label; icon?: IconName } & (
 		| ({ scope: "global" } & Item<GlobalScope>)

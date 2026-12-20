@@ -3,6 +3,7 @@ import { ArrowDown, CircleAlert, Compass, MessageCircleQuestion } from "lucide-r
 import { type HTMLAttributes, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
+import { SessionContent } from "@/components/conversation/SessionContent";
 import { useReading } from "@/components/conversation/useReading";
 import { Markdown } from "@/components/Markdown";
 import { RenderBoundary } from "@/components/RenderBoundary";
@@ -13,6 +14,7 @@ import { Notice } from "@/components/transcript/Notice";
 import { ProcessGroup, sameTools } from "@/components/transcript/ProcessGroup";
 import { StatusLine } from "@/components/transcript/StatusLine";
 import { rowGap } from "@/components/transcript/spacing";
+import { TaskHistory } from "@/components/transcript/TaskHistory";
 import { TurnFooter } from "@/components/transcript/TurnFooter";
 import { UserMessage } from "@/components/transcript/UserMessage";
 import { Button } from "@/components/ui/button";
@@ -34,6 +36,7 @@ import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import type { CallRef, Row, Segment, Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
+import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
 import { childToolsOf } from "@/tools/registry";
 
@@ -175,6 +178,7 @@ interface ViewProps extends Conversation {
 	session?: Pick<
 		SessionState,
 		| "sessionId"
+		| "extensionStates"
 		| "cwd"
 		| "tools"
 		| "userBranches"
@@ -193,6 +197,9 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const { t } = useTranslation();
 	const sessionId = session?.sessionId;
 	const sessionTools = session?.tools ?? emptyTools;
+	const progress = useSlot("transcript.progress", "session", sessionId);
+	const todo = session?.extensionStates?.["builtin:todo"] as { callId?: string } | undefined;
+	const legacyTodo = !!todo && !todo.callId && progress.length > 0;
 	const compacting = session?.compacting ?? false;
 	// Anchor the window once, not to the moving tail: appends must never evict a visible turn.
 	const initialStart = () => (!compact && sessionId && readingPosition(sessionId) ? 0 : pageStart(items));
@@ -266,8 +273,8 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 			: undefined);
 	const rowProjection = useMemo(() => {
 		const prev = committed.current;
-		return projectRows(segments, prev?.rows, status && { status, startedAt });
-	}, [segments, status, startedAt]);
+		return projectRows(segments, prev?.rows, status && { status, startedAt }, legacyTodo);
+	}, [segments, status, startedAt, legacyTodo]);
 	useLayoutEffect(() => {
 		committed.current = { segments: projection, rows: rowProjection };
 	}, [projection, rowProjection]);
@@ -323,6 +330,14 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const lastFooterKey = rows.findLast((row) => row.kind === "footer")?.key;
 	const renderRow = (row: Row, fresh: boolean) => {
 		switch (row.kind) {
+			case "todo": {
+				const saved = row.turn.todo;
+				if (sessionId && todo && todo.callId === saved?.callId && progress.length)
+					return progress.map((entry) => (
+						<SessionContent key={entry.id} component={entry.component} sessionId={sessionId} />
+					));
+				return saved ? <TaskHistory snapshot={saved.snapshot} /> : null;
+			}
 			case "user":
 			case "notice":
 				// The message being sent cannot be edited until it is real.

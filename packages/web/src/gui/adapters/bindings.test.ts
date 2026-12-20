@@ -213,8 +213,8 @@ it("registers the bundled GUI without RPCs, keeping composer order and service i
 	expect(sortedEntries(slots["composer.status"]).map((x) => [x.id, x.order])).toEqual([
 		["subagents", 0],
 		["goal", 5],
-		["todo", 10],
 	]);
+	expect(slots["transcript.progress"].map((x) => x.id)).toEqual(["todo"]);
 	expect(slots["composer.action"].map((x) => [x.id, x.order])).toEqual([["plan-mode", 10]]);
 	expect(builtinServices("todo", bindings)).toEqual({});
 	expect(builtinServices("ext:builtin:goal", bindings)).toEqual({});

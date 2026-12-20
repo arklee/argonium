@@ -252,6 +252,7 @@ function buildTurn(
 	const startedAt = user?.timestamp ?? items[0]!.timestamp;
 	const stretches = stretchesOf(parts, startedAt, running);
 	const entries: TurnEntry[] = [];
+	let todo: Turn["todo"];
 	let steps: Step[] = [];
 	/**
 	 * The group's key: the assistant block its first step came from. Not the first step's own key: a
@@ -363,6 +364,11 @@ function buildTurn(
 					push({ type: "thought", key, text: block.text, streaming });
 				} else {
 					const tool = tools[block.toolCallId];
+					if (tool?.todo) {
+						todo = { callId: block.toolCallId, snapshot: tool.todo };
+						continue;
+					}
+					if (tool?.name === "edit_tasks" && tool.status === "done") continue;
 					appendCall({
 						toolCallId: block.toolCallId,
 						name: block.name,
@@ -397,6 +403,7 @@ function buildTurn(
 	if (status !== "running") endedAt = last.completedAt;
 	return {
 		id: items[0]!.id,
+		...(todo && { todo }),
 		...(user ? { user } : {}),
 		items,
 		entries,

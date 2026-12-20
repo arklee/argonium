@@ -1,6 +1,26 @@
-import type { Interaction, SessionState, ToolDisplay } from "@argonium/shared";
+import type { Interaction, SessionState, TodoSnapshot, ToolDisplay } from "@argonium/shared";
 
-export type Message = { id: string; role: "user" | "assistant" | "error"; text: string };
+export const steps = { pending: "待办", in_progress: "进行中", completed: "已完成" };
+
+function readTodo(value: unknown) {
+	const todo = value as (TodoSnapshot & { callId?: string }) | undefined;
+	if (
+		Array.isArray(todo?.items) &&
+		(todo.explanation === undefined || typeof todo.explanation === "string") &&
+		todo.items.every(
+			(item) =>
+				typeof item?.step === "string" &&
+				item.step.trim() &&
+				(item.description === undefined || typeof item.description === "string") &&
+				Object.keys(steps).includes(item.status),
+		)
+	)
+		return todo;
+}
+
+export type Message =
+	| { id: string; role: "todo"; todo: TodoSnapshot; defaultExpanded: boolean }
+	| { id: string; role: "user" | "assistant" | "error"; text: string };
 export type Thread = { id: string; title: string; project: string; waiting?: boolean; running?: boolean };
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 
@@ -24,11 +44,35 @@ export function sections(threads: Thread[], query: string) {
 
 // A tool call ends a provisional answer. Keep only the text after the last call,
 // including consecutive text-only items. Never copy tool output or reasoning into the chat.
-export function messages(state: Pick<SessionState, "items" | "lastRunOutcome">) {
+export function messages(
+	state: Pick<SessionState, "items" | "lastRunOutcome"> &
+		Partial<Pick<SessionState, "tools" | "extensionStates" | "status">>,
+) {
 	const rows: Message[] = [];
-	let answer: Message | undefined;
+	const current = readTodo(state.extensionStates?.["builtin:todo"]);
+	const plans = new Map<string, TodoSnapshot>();
+	for (const tool of Object.values(state.tools ?? {})) {
+		const id = tool.parentToolCallId ?? tool.toolCallId;
+		if (current?.callId === tool.toolCallId) plans.set(id, current);
+		else if (tool.status === "done" && tool.todo) plans.set(id, tool.todo);
+	}
+	let answer: Extract<Message, { text: string }> | undefined;
+	let turn = "initial";
+	let todo: TodoSnapshot | undefined;
+	function finishTurn(latest = false) {
+		const snapshot = todo;
+		todo = undefined;
+		if (!snapshot?.items.length) return;
+		const live = latest && state.status === "running";
+		const defaultExpanded = latest && snapshot.items.some((item) => item.status !== "completed");
+		const index = !live && answer ? rows.length - 1 : rows.length;
+		const id = `todo:${turn}:${defaultExpanded ? "active" : "history"}`;
+		rows.splice(index, 0, { id, role: "todo", todo: snapshot, defaultExpanded });
+	}
 	for (const item of state.items) {
 		if (item.kind === "user") {
+			finishTurn();
+			turn = item.id;
 			answer = undefined;
 			rows.push({ id: item.id, role: "user", text: item.text || (item.imageCount ? "图片消息" : "") });
 		} else if (item.kind === "notice") {
@@ -43,6 +87,8 @@ export function messages(state: Pick<SessionState, "items" | "lastRunOutcome">) 
 					if (answer) rows.pop();
 					answer = undefined;
 					text = "";
+					const snapshot = current?.callId === block.toolCallId ? current : plans.get(block.toolCallId);
+					if (snapshot) todo = readTodo(snapshot);
 				} else if (block.type === "text") text += block.text;
 			}
 			if (text.trim()) {
@@ -62,9 +108,12 @@ export function messages(state: Pick<SessionState, "items" | "lastRunOutcome">) 
 			}
 		}
 	}
+	if (current && !current.callId) todo = current;
 	if (state.lastRunOutcome === "error" && rows.at(-1)?.role !== "error") {
 		rows.push({ id: "last-run-error", role: "error", text: "本次回复未完成" });
+		answer = undefined;
 	}
+	finishTurn(true);
 	return rows;
 }
 

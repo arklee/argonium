@@ -109,6 +109,7 @@ function incremental(previous: SessionState, target: SessionState, aborted: bool
 				...(after.durationMs === undefined ? {} : { durationMs: after.durationMs }),
 				...(after.diffs ? { diffs: after.diffs } : {}),
 				...(after.interactionResult && { interactionResult: after.interactionResult }),
+				...(after.todo && { todo: after.todo }),
 				...(after.imageModel && { imageModel: after.imageModel }),
 			});
 		}

@@ -1,9 +1,10 @@
-import type { GoalState, SessionState } from "@argonium/shared";
+import type { GoalState, SessionState, TodoSnapshot } from "@argonium/shared";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { ui, usePalette } from "./theme";
+import { steps } from "./thread";
 
 const goals: Record<GoalState["status"], string> = {
 	active: "目标进行中",
@@ -13,8 +14,6 @@ const goals: Record<GoalState["status"], string> = {
 	budget_limited: "预算已用尽",
 	turn_limited: "已达轮次上限",
 };
-const steps = { pending: "待办", in_progress: "进行中", completed: "已完成" };
-type Todo = { items: { step: string; status: keyof typeof steps }[]; explanation?: string };
 
 function readGoal(value: unknown) {
 	const goal = value as GoalState | undefined;
@@ -30,26 +29,26 @@ function readGoal(value: unknown) {
 		return goal;
 }
 
-function readTodo(value: unknown) {
-	const todo = value as Todo | undefined;
-	if (
-		Array.isArray(todo?.items) &&
-		todo.items.length &&
-		(todo.explanation === undefined || typeof todo.explanation === "string") &&
-		todo.items.every(
-			(item) => typeof item?.step === "string" && item.step.trim() && Object.keys(steps).includes(item.status),
-		)
-	)
-		return todo;
+export function WorkProgress({ session, draft }: { session: SessionState; draft?: (text: string) => void }) {
+	const goal = readGoal(session.extensionStates?.["builtin:goal"]);
+	if (!goal || session.pendingInteractions.length) return null;
+	return <ProgressCard goal={goal} draft={draft} />;
 }
 
-export function WorkProgress({ session, draft }: { session: SessionState; draft?: (text: string) => void }) {
+export function ProgressCard({
+	goal,
+	todo,
+	draft,
+	defaultExpanded = false,
+}: {
+	goal?: GoalState;
+	todo?: TodoSnapshot;
+	draft?: (text: string) => void;
+	defaultExpanded?: boolean;
+}) {
 	const c = usePalette();
 	const { height } = useWindowDimensions();
-	const [expanded, setExpanded] = useState(false);
-	const goal = readGoal(session.extensionStates?.["builtin:goal"]);
-	const todo = readTodo(session.extensionStates?.["builtin:todo"]);
-	if ((!goal && !todo) || session.pendingInteractions.length) return null;
+	const [expanded, setExpanded] = useState(defaultExpanded);
 
 	const items = todo?.items ?? [];
 	const done = items.filter((item) => item.status === "completed").length;
@@ -77,6 +76,7 @@ export function WorkProgress({ session, draft }: { session: SessionState; draft?
 			</Pressable>
 			{expanded && (
 				<ScrollView
+					nestedScrollEnabled
 					keyboardShouldPersistTaps="handled"
 					style={{ maxHeight: Math.min(180, height * 0.22), borderTopWidth: 1, borderColor: c.line }}
 					contentContainerStyle={{ paddingVertical: 8, gap: 6 }}
@@ -101,11 +101,14 @@ export function WorkProgress({ session, draft }: { session: SessionState; draft?
 						</>
 					)}
 					{!!todo?.explanation && <Text style={[ui.fine, { color: c.muted }]}>{todo.explanation}</Text>}
-					{items.map(({ step, status }, index) => (
+					{items.map(({ step, status, description }, index) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: steps are positional and may repeat
 						<View key={index} style={[ui.row, { alignItems: "flex-start" }]}>
 							<Text style={[ui.fine, { color: status === "in_progress" ? c.brand : c.muted }]}>{steps[status]}</Text>
-							<Text style={[ui.grow, ui.fine, { color: status === "completed" ? c.muted : c.ink }]}>{step}</Text>
+							<View style={ui.grow}>
+								<Text style={[ui.fine, { color: status === "completed" ? c.muted : c.ink }]}>{step}</Text>
+								{!!description && <Text style={[ui.fine, { color: c.muted }]}>{description}</Text>}
+							</View>
 						</View>
 					))}
 				</ScrollView>

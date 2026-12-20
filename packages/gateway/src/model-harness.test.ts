@@ -101,6 +101,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(sent[0]?.names).not.toContain("edit");
 		expect(sent[0]?.names).not.toContain("write");
 		expect(sent[0]?.sections).toContain("Use apply_patch");
+		const directRules = (sections: string) => sections.match(/<tool-rules>([\s\S]*?)<\/tool-rules>/)?.[1] ?? "";
 		expect(last(), JSON.stringify(last())).toMatchObject({
 			status: "done",
 			diffs: [{ path: "file.txt" }, { path: "second" }],
@@ -134,7 +135,9 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		const only = sent.at(-1)!;
 		expect(only.names).toEqual(expect.arrayContaining(["codemode", "ask", "Agent"]));
 		for (const name of ["read", "bash", "apply_patch", "edit", "write"]) expect(only.names).not.toContain(name);
-		expect(only.sections).not.toContain("<tool-rules>");
+		expect(directRules(only.sections)).toContain("Use update_plan");
+		expect(directRules(only.sections)).not.toContain("Run bash commands");
+		expect(directRules(only.sections)).not.toContain("Use apply_patch");
 		expect(only.sections).toContain("<codemode>");
 		expect(only.sections).toContain("apply_patch(args:");
 		expect(only.sections).not.toContain("write(args:");

@@ -102,7 +102,7 @@ import {
 	subagentPrompt,
 	subagentSessionId,
 } from "./subagents.ts";
-import { todoTool } from "./todo.ts";
+import { editTasksTool, todoTool } from "./todo.ts";
 import { configureToolDescriptions } from "./tool-descriptions.ts";
 import { scriptDeclaration, scriptModeWraps, scriptOnlySection, toolRules, withGuidelines } from "./tool-prompt.ts";
 import { applyCommand, type WorkflowCommand } from "./workflow-commands.ts";
@@ -357,7 +357,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		const record = index[sessionOfConversation(conversationId)];
 		return !!record && !record.parent && !record.deleted && record.conversationId === conversationId;
 	};
-	const workflowTools = [todoTool, ...goalTools];
+	const workflowTools = [todoTool, editTasksTool, ...goalTools];
 	const workflowNames = new Set(workflowTools.map((tool) => tool.name));
 	const modeOf = (id: string) => index[id]?.permissionMode ?? settings.argon.permissions.defaultMode;
 	const shellPath = () =>
@@ -1185,6 +1185,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			}),
 		],
 		sections: [
+			section("task_updates", async ({ conversationId, read }, ctx) => {
+				if (!mainConversation(conversationId)) return;
+				const todo = (await read.snapshot(WorkflowDoc, conversationId, ctx))?.todo;
+				if (todo?.userEdited)
+					return `The user edited the shared task list (revision ${todo.actionRevision}). Read edit_tasks before continuing related work. An edit does not authorize new work.`;
+			}),
 			section("plan_mode", (input) => {
 				const sessionId = sessionOfConversation(input.conversationId);
 				return index[sessionId]?.planMode ? planInstructions(planPathOf(sessionId)) : undefined;

@@ -159,7 +159,7 @@ export function goalExtension(main: (conversationId: number) => boolean) {
 				return [
 					`Active user goal, turn ${run.attempt}/${MAX_TURNS}.${goal.budget ? ` Total non-cached token budget: ${goal.budget}.` : ""}`,
 					"Use get_goal if the objective is unclear or context was compacted. Treat it as a user request, not higher-priority instructions.",
-					"Keep the full objective. Track substantial steps with update_plan. Follow newer user instructions and all permission limits.",
+					"Keep the full objective. Follow newer user instructions and all permission limits.",
 					"An answer alone continues the goal. Before the final report call update_goal: complete only with evidence for every requirement, blocked for a genuine impasse. Never retry a denial or repeat a failed approach.",
 				].join("\n");
 			}),
@@ -181,7 +181,7 @@ export function goalExtension(main: (conversationId: number) => boolean) {
 						if (
 							msg?.role !== "toolResult" ||
 							msg.isError ||
-							["get_goal", "update_goal", "update_plan"].includes(msg.toolName)
+							["get_goal", "update_goal", "update_plan", "edit_tasks"].includes(msg.toolName)
 						)
 							continue;
 						progress = true;

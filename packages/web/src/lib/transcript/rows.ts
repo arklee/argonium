@@ -1,7 +1,7 @@
 import type { LiveStatus, Row, Segment } from "./types";
 
 interface RowProjection {
-	blocks: { segment: Segment; last: boolean; rows: Row[] }[];
+	blocks: { segment: Segment; last: boolean; legacy: boolean; rows: Row[] }[];
 	rows: Row[];
 }
 
@@ -23,7 +23,7 @@ export function isAppendedRow(rows: readonly Row[], index: number, previous?: re
 }
 
 /** One row per visible block. A tool disclosure never removes surrounding replies. */
-function rowsOf(segment: Segment, last: boolean): Row[] {
+function rowsOf(segment: Segment, last: boolean, legacy: boolean): Row[] {
 	if (segment.type === "item") {
 		const { item } = segment;
 		const key = `item-${item.id}`;
@@ -42,6 +42,16 @@ function rowsOf(segment: Segment, last: boolean): Row[] {
 				return { kind: "turnNotice", key: `turn-notice-${entry.item.id}`, turn, item: entry.item };
 		}
 	});
+	if (turn.todo?.snapshot.items.length || legacy) {
+		// Follow the turn, not the composer. Leave the answer and live status below the card.
+		let index = rows.length;
+		while (index > 0) {
+			const row = rows[index - 1];
+			if (row?.kind !== "reply" || !(row.reply.final || row.reply.streaming)) break;
+			index--;
+		}
+		rows.splice(index, 0, { kind: "todo", key: `todo-${turn.id}`, turn });
+	}
 	if (turn.status !== "running") rows.push({ kind: "footer", key: `footer-${turn.id}`, turn, last });
 	return rows;
 }
@@ -51,13 +61,18 @@ export function projectRows(
 	segments: readonly Segment[],
 	previous?: RowProjection,
 	live?: { status: LiveStatus; startedAt?: number },
+	legacyTodo = false,
 ): RowProjection {
 	const lastIndex = segments.findLastIndex((segment) => segment.type === "turn");
 	const rows: Row[] = [];
 	const blocks = segments.map((segment, index) => {
 		const last = index === lastIndex;
+		const legacy = last && legacyTodo;
 		const old = previous?.blocks[index];
-		const block = old?.segment === segment && old.last === last ? old : { segment, last, rows: rowsOf(segment, last) };
+		const block =
+			old?.segment === segment && old.last === last && old.legacy === legacy
+				? old
+				: { segment, last, legacy, rows: rowsOf(segment, last, legacy) };
 		for (const row of block.rows) rows.push(row);
 		return block;
 	});

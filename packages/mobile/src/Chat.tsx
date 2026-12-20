@@ -24,7 +24,7 @@ import { Bubble } from "./Message";
 import { Remote } from "./remote";
 import { IconButton, Mark, ui, usePalette } from "./theme";
 import { basename, commandFor, type Message, messages, progress } from "./thread";
-import { WorkProgress } from "./WorkProgress";
+import { ProgressCard, WorkProgress } from "./WorkProgress";
 
 export function Chat({
 	id,
@@ -48,9 +48,15 @@ export function Chat({
 	const [draft, setDraft] = useState(source.drafts.get(id) ?? "");
 	const [error, setError] = useState("");
 	const items = session?.items;
+	const tools = session?.tools;
 	const lastRunOutcome = session?.lastRunOutcome;
-	const rows = useMemo(() => (items ? messages({ items, lastRunOutcome }) : []), [items, lastRunOutcome]);
-	const running = session?.status === "running";
+	const status = session?.status;
+	const extensionStates = session?.extensionStates;
+	const rows = useMemo(
+		() => (items ? messages({ items, tools, lastRunOutcome, status, extensionStates }) : []),
+		[items, tools, lastRunOutcome, status, extensionStates],
+	);
+	const running = status === "running";
 	const prompt = session?.pendingInteractions[0];
 	const command = prompt && commandFor(prompt);
 	const activity = session && progress(session);
@@ -147,9 +153,19 @@ export function Chat({
 						<Text style={[ui.title, { color: c.ink }]}>{session ? "今天想做什么？" : "会话不可用，请返回列表"}</Text>
 					</View>
 				}
-				renderItem={({ item, index }) => (
-					<Bubble role={item.role} text={item.text} streaming={running && index === rows.length - 1} />
-				)}
+				renderItem={({ item, index }) =>
+					item.role === "todo" ? (
+						<View style={{ marginBottom: 16 }}>
+							<ProgressCard todo={item.todo} defaultExpanded={item.defaultExpanded} />
+						</View>
+					) : (
+						<Bubble
+							role={item.role}
+							text={item.text}
+							streaming={running && index === rows.length - (rows.at(-1)?.role === "todo" ? 2 : 1)}
+						/>
+					)
+				}
 			/>
 			<View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 10 }}>
 				{below && (

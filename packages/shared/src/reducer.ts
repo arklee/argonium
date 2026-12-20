@@ -228,6 +228,7 @@ export function applySessionEvent(state: SessionState, event: SessionEvent): Ses
 						durationMs: event.durationMs,
 						diffs: event.diffs ?? prev?.diffs,
 						...(event.interactionResult && { interactionResult: event.interactionResult }),
+						...(event.todo && { todo: event.todo }),
 						...(event.imageModel && { imageModel: event.imageModel }),
 						...(event.display === undefined ? {} : { display: event.display }),
 					},

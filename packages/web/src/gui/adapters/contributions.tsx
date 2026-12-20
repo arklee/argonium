@@ -234,7 +234,7 @@ export function createGui(
 					bindings,
 					component: slotItem.component as ComponentType<SlotProps<Scope>>,
 				};
-				if (slot === "composer.action" || slot === "composer.status") {
+				if (slot === "composer.action" || slot === "composer.status" || slot === "transcript.progress") {
 					registration = {
 						slot,
 						entry: { ...common, component: ({ session }) => <Mount {...props} sessionId={session.sessionId} /> },

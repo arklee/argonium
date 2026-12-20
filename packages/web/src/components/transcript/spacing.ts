@@ -5,6 +5,7 @@ import type { Row, RowKind } from "@/lib/transcript/types";
  * neighbors get the larger of the two, like collapsing margins. Process rows sit tight; replies breathe.
  */
 const ABOVE: Record<RowKind, number> = {
+	todo: 8,
 	user: 36,
 	notice: 24,
 	group: 12,
@@ -16,6 +17,7 @@ const ABOVE: Record<RowKind, number> = {
 };
 
 const BELOW: Record<RowKind, number> = {
+	todo: 8,
 	user: 0,
 	notice: 0,
 	group: 12,

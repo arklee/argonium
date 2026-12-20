@@ -1204,13 +1204,13 @@ async function main() {
 	const call = (tool: string, input: unknown) => `!!${tool} ${JSON.stringify(input)}`;
 	const lastTool = () => Object.values(h.state.tools).at(-1);
 
-	// The bundled composer plugins use only the session extension port, with no downloaded client.
+	// The bundled workflow plugins use only the session extension port, with no downloaded client.
 	const workflow = new Mirror("workflow");
 	await workflow.create(home);
 	const workId = workflow.state.sessionId;
 	const work = (ns: string) =>
 		workflow.state.extensionStates?.[`builtin:${ns}`] as
-			| { actionRevision: string; status?: string; items?: unknown[] }
+			| { actionRevision: string; status?: string; items?: { id: string; step: string }[] }
 			| undefined;
 	const clearWork = (ns: string) =>
 		workflow.client.request("extensions.call", {
@@ -1225,6 +1225,21 @@ async function main() {
 	check(
 		"Todo：普通会话实时显示清单，可用当前版本清除",
 		workflow.client.hasCapability("ui.extensions") && work("todo")?.items?.length === 1,
+	);
+	await workflow.client.request("extensions.call", {
+		sessionId: workId,
+		namespace: "builtin:todo",
+		method: "edit",
+		params: {
+			expectedRevision: work("todo")?.actionRevision,
+			changes: [{ id: work("todo")?.items?.[0]?.id, step: "Verified" }],
+		},
+	});
+	await workflow.until("task edited", () => work("todo")?.items?.[0]?.step === "Verified");
+	check(
+		"Todo：修改同步到原对话，不新建轮次",
+		workflow.count("user") === 1 &&
+			Object.values(workflow.state.tools).some((tool) => tool.todo?.items[0]?.step === "Verified"),
 	);
 	await clearWork("todo");
 	await workflow.prompt(`/goal ${call("update_goal", { status: "complete" })}`, "goal");
@@ -1511,6 +1526,7 @@ async function main() {
 					"get_goal",
 					"update_goal",
 					"update_plan",
+					"edit_tasks",
 				].includes(name),
 			),
 		short(`${own} | ${childs.split("\n").at(-1)}`),

@@ -1444,6 +1444,7 @@ export type SessionEvent =
 	| {
 			type: "tool_ended";
 			interactionResult?: ToolCallState["interactionResult"];
+			todo?: ToolCallState["todo"];
 			imageModel?: ToolCallState["imageModel"];
 			toolCallId: string;
 			/** Package source at execution time, never inferred from the registry during replay. */

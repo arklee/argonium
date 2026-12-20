@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type Conversation, type EntryDraft, InboxDoc, LiveDoc, UsageDoc } from "@earendil-works/pi-durable";
 import { USER_ENTRY } from "./project.ts";
 import { RequestError } from "./server.ts";
-import { clearTodo } from "./todo.ts";
+import { clearTodo, editTasks, snapshot, type TaskChanges, taskChanges } from "./todo.ts";
 import { charge, GOAL, spent, TODO, transition, WorkflowDoc } from "./workflow-state.ts";
 
 export const GOAL_USAGE =
@@ -12,6 +12,7 @@ export type Action =
 	| { method: "start"; objective: string; budget?: number }
 	| { method: "resume"; budget?: number }
 	| { method: "edit"; objective: string }
+	| { method: "editTodo"; changes: TaskChanges }
 	| { method: "pause" | "complete" | "clear" | "clearTodo" };
 
 function objective(value: unknown) {
@@ -51,6 +52,7 @@ export function extensionAction(namespace: string, method: string, params: unkno
 	if (typeof args.expectedRevision !== "string") throw new RequestError("bad_request", "Missing action revision.");
 	let action: Action;
 	if (namespace === TODO && method === "clear") action = { method: "clearTodo" };
+	else if (namespace === TODO && method === "edit") action = { method: "editTodo", changes: taskChanges(args.changes) };
 	else if (namespace === GOAL && method === "resume") action = { method, budget: budget(args.budget) };
 	else if (namespace === GOAL && method === "edit") action = { method, objective: objective(args.objective) };
 	else if (namespace === GOAL && (method === "pause" || method === "complete" || method === "clear"))
@@ -77,6 +79,21 @@ export function applyCommand(chat: Conversation, command: WorkflowCommand, plann
 		const state = await tx.doc(WorkflowDoc, id);
 		const current = state.goal;
 		const live = await tx.doc(LiveDoc, id);
+		if (action.method === "editTodo") {
+			const next = editTasks(state.todo, revision, action.changes);
+			if (next.items.length) state.todo = next;
+			else delete state.todo;
+			// The historical card keeps this edit even when a later turn replaces the live list.
+			await chat.admit(tx, {
+				type: "write",
+				requestId,
+				entry: {
+					kind: "argonium.task-edit",
+					data: { ...(next.callId && { callId: next.callId }), todo: snapshot(next) },
+				},
+			});
+			return "handled" as const;
+		}
 		if (action.method === "clearTodo") clearTodo(state, revision);
 		else {
 			if (revision !== undefined && current?.actionRevision !== revision)

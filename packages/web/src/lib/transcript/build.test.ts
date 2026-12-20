@@ -156,6 +156,50 @@ const turnFrom = (items: AssistantItem[], tools: Tools = {}, running = false): T
 	build(items, tools, running).find((s) => s.type === "turn")!.turn;
 
 describe("buildSegments", () => {
+	it("follows each turn with one task card, leaving its answer and the working line below", () => {
+		const tools: Tools = {};
+		for (const id of ["first", "second", "next"]) {
+			tools[id] = {
+				name: id === "second" ? "edit_tasks" : "update_plan",
+				toolCallId: id,
+				args: {},
+				status: "done",
+				todo: { items: [{ id, step: id, status: "pending" }] },
+			};
+		}
+		const segments = buildSegments(
+			[
+				assistant("a", [call("first", "update_plan"), text("progress"), call("second", "edit_tasks")]),
+				assistant("b", [text("answer")], { stopReason: "stop" }),
+				{ kind: "user", id: "u", imageCount: 0, text: "more", timestamp: 11 },
+				assistant("c", [call("next", "update_plan"), call("read")]),
+			],
+			tools,
+			{ running: true, isPinned: () => false },
+		);
+		const { rows } = projectRows(segments, undefined, { status: { type: "working" } });
+		expect(rows.map((row) => (row.kind === "todo" ? row.turn.todo?.callId : row.kind))).toEqual([
+			"reply",
+			"second",
+			"reply",
+			"footer",
+			"user",
+			"group",
+			"next",
+			"status",
+		]);
+	});
+
+	it("keeps failed task updates visible and never revives a deleted list", () => {
+		const tools: Tools = {
+			a: { name: "edit_tasks", toolCallId: "a", args: {}, status: "done", todo: { items: [] } },
+			b: { name: "edit_tasks", toolCallId: "b", args: {}, status: "error" },
+		};
+		const segments = build([assistant("a", [call("a", "edit_tasks"), call("b", "edit_tasks")])], tools);
+		expect(projectRows(segments).rows.map((r) => r.kind)).toEqual(["group", "footer"]);
+		expect(turnCalls((segments[0] as { turn: Turn }).turn).map((c) => c.toolCallId)).toEqual(["b"]);
+	});
+
 	it("folds process reads into the originating command, retaining errors and compact legacy polls", () => {
 		const items = [assistant("a", [call("cmd", "exec_command"), call("root", "exec")])];
 		const poll = {

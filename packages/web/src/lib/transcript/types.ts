@@ -8,7 +8,7 @@
  * files and their tests.
  */
 
-import type { ToolCallState, ToolDisplay, TranscriptItem } from "@argonium/shared";
+import type { TodoSnapshot, ToolCallState, ToolDisplay, TranscriptItem } from "@argonium/shared";
 
 export type AssistantItem = Extract<TranscriptItem, { kind: "assistant" }>;
 export type UserItem = Extract<TranscriptItem, { kind: "user" }>;
@@ -86,6 +86,8 @@ export type TurnEntry =
 export type TurnStatus = "running" | "done" | "failed" | "stopped";
 
 export interface Turn {
+	/** Last successful task mutation in this turn. Older turns keep their own snapshot. */
+	todo?: { callId: string; snapshot: TodoSnapshot };
 	/** The first assistant item's id. */
 	id: string;
 	user?: UserItem;
@@ -124,6 +126,7 @@ export type LiveStatus =
 	| { type: "working"; message?: string };
 
 export type Row =
+	| { kind: "todo"; key: string; turn: Turn }
 	| { kind: "user"; key: string; item: UserItem }
 	| { kind: "notice"; key: string; item: NoticeItem }
 	| { kind: "group"; key: string; turn: Turn; group: Group }

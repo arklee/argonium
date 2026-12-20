@@ -83,6 +83,7 @@ export interface DurableMessage {
 	isError?: boolean;
 	durationMs?: number;
 	details?: {
+		todo?: ToolCallState["todo"];
 		diff?: string;
 		diffs?: FileDiff[];
 		calls?: NestedCall[];
@@ -276,6 +277,12 @@ export function projectSession(
 	};
 
 	for (const entry of view.entries) {
+		if (entry.kind === "argonium.task-edit") {
+			const { callId, todo } = entry.data as { callId?: string; todo: ToolCallState["todo"] };
+			const tool = callId ? tools[callId] : undefined;
+			if (tool?.todo) tool.todo = todo;
+			continue;
+		}
 		if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") contextTokens = null;
 		const message = entry.model?.[entry.model.length - 1];
 		if (!message) continue;
@@ -345,6 +352,9 @@ export function projectSession(
 				toolCallId: message.toolCallId,
 				name,
 				...(interactionResult && { interactionResult }),
+				...(!message.isError &&
+					(name === "update_plan" || name === "edit_tasks") &&
+					details?.todo && { todo: details.todo }),
 				...(name === "codex_imagegen" && details?.imageModel && { imageModel: details.imageModel }),
 				args: previous?.args,
 				status: message.isError ? "error" : "done",
