@@ -62,14 +62,92 @@ try {
 	for (const name of ["32x32.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.ico"]) {
 		copyFileSync(join(base, name), join(icons, name));
 	}
-	png("dark", artwork("desktop", ...dark), 128, join(icons, "128x128-dark.png"));
+	const dock = render("dock", artwork("dock", ...light));
+	copyFileSync(join(dock, "icon.icns"), join(icons, "icon.icns"));
 	for (const [suffix, palette] of [
 		["", light],
 		["-dark", dark],
 	]) {
-		const dock = render(`dock${suffix}`, artwork("dock", ...palette));
-		copyFileSync(join(dock, "icon.icns"), join(icons, `icon${suffix}.icns`));
 		png(`mobile${suffix}`, artwork("mobile", ...palette), 1024, join(mobile, `icon${suffix}.png`));
+	}
+	if (process.platform === "darwin") {
+		const iconPkg = join(tmp, "AppIcon.icon");
+		const assetsDir = join(iconPkg, "Assets");
+		const actoolOut = join(tmp, "actool-out");
+		mkdirSync(assetsDir, { recursive: true });
+		mkdirSync(actoolOut, { recursive: true });
+		const markSvg = (ink) =>
+			`<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100"><g fill="${ink}" transform="translate(50 50) scale(0.74) translate(-50 -49)">${paths}</g></svg>`;
+		writeFileSync(join(assetsDir, "mark-light.svg"), markSvg(light[1]));
+		writeFileSync(join(assetsDir, "mark-dark.svg"), markSvg(dark[1]));
+		writeFileSync(
+			join(iconPkg, "icon.json"),
+			JSON.stringify(
+				{
+					"fill-specializations": [
+						{ value: { solid: "srgb:1.00000,1.00000,1.00000,1.00000" } },
+						{ appearance: "dark", value: { solid: "srgb:0.11373,0.11373,0.12157,1.00000" } },
+					],
+					groups: [
+						{
+							layers: [
+								{
+									name: "mark-light",
+									"image-name": "mark-light.svg",
+									"hidden-specializations": [
+										{ appearance: "dark", value: true },
+										{ appearance: "tinted", value: true },
+									],
+								},
+								{
+									name: "mark-dark",
+									"image-name": "mark-dark.svg",
+									hidden: true,
+									"hidden-specializations": [
+										{ appearance: "dark", value: false },
+										{ appearance: "tinted", value: false },
+									],
+								},
+							],
+							specular: true,
+							shadow: { kind: "neutral", opacity: 0.5 },
+						},
+					],
+					"supported-platforms": { squares: ["macOS"] },
+				},
+				null,
+				2,
+			),
+		);
+		execFileSync(
+			"xcrun",
+			[
+				"actool",
+				iconPkg,
+				"--compile",
+				actoolOut,
+				"--output-format",
+				"human-readable-text",
+				"--notices",
+				"--warnings",
+				"--errors",
+				"--output-partial-info-plist",
+				join(tmp, "partial.plist"),
+				"--app-icon",
+				"AppIcon",
+				"--include-all-app-icons",
+				"--enable-on-demand-resources",
+				"NO",
+				"--target-device",
+				"mac",
+				"--minimum-deployment-target",
+				"13.0",
+				"--platform",
+				"macosx",
+			],
+			{ stdio: "inherit" },
+		);
+		copyFileSync(join(actoolOut, "Assets.car"), join(icons, "Assets.car"));
 	}
 	png("touch", artwork("mobile", ...light), 180, join(web, "apple-touch-icon.png"));
 	png("template", artwork("template", null, "#000"), 44, join(icons, "tray-template.png"));
