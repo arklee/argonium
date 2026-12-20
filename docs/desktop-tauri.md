@@ -92,7 +92,7 @@ bun run package:client --skip-web --bundles app
 bun run smoke:desktop:mac
 ```
 
-测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。[桌面启动检查](../packages/desktop-tauri/smoke-webview.ts)验证四种连接下的 Skydive 能力、侧栏入口和面板，检查窗口控件和麦克风 API，并用非法网址和无效下载数据实际调用原生命令，确认请求被拒绝。macOS 自带网关模式还会在同一 WebView 内用[两个本地 WebRTC 对端](../packages/desktop-tauri/smoke-media.ts)验证数据通道、合成画面的 H.264 编解码、视频尺寸读取和合成音轨挂接与移除。它不会创建 Skydive 在线会话、采集屏幕、操作鼠标、请求录音或弹出保存框。
+测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。[桌面启动检查](../packages/desktop-tauri/smoke-webview.ts)验证四种连接下的 Skydive 能力、侧栏入口和面板，检查窗口控件和麦克风 API，并用非法网址和无效下载数据实际调用原生命令，确认请求被拒绝。macOS 自带网关模式还会在同一 WebView 内用[两个本地 WebRTC 对端](../packages/desktop-tauri/smoke-media.ts)验证数据通道、合成画面的 H.264 编解码、视频尺寸读取和合成音频 RTP 包的发送及接收。它不会创建 Skydive 在线会话、采集屏幕、操作鼠标、请求录音或弹出保存框。
 
 开发时可先运行 `bun run check`（包含桌面桥的类型检查）。再用 `bun run client --prepare` 准备资源，运行 `cargo test --manifest-path packages/desktop-tauri/src-tauri/Cargo.toml --locked --all-features`。打包工作流也在各目标平台运行 Rust 测试。
 

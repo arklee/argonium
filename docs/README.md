@@ -69,5 +69,8 @@ Web + shared ──┬── WebSocket 直连 ──┐
 
 - 改消息、重连、分支或同步，沿[一次请求怎样变成屏幕上的一行](sessions.md#从提问到显示)追踪。
 - 改布局、插件或工作区，先分清[哪些由 Web 自己注册](web.md#界面从哪里装配)。
+- 在本机 Desktop 打开独立 Chrome，见 [Browser 使用与分期计划](browser-design.md)；模型操作、内置预览与 Skydive 接管尚未开放。
+- 设计模型绘图或桌面标注，见 [Middle 画布 SDK 与 Skydive 的结合方案](canvas-sdk.md)（提案，含离线实验）。
+- 设计本地记忆与实时语音共享记忆层，见 [记忆系统设计方案](memory-design.md)（提案，待分期实施）。
 - 改权限、命令或模型，先查[网关的三层判断](gateway.md#谁可以做什么)和[模型实例](gateway.md#提供方和模型)。
 - 讨论重做多少、保留什么，带着[已复现的差异和未测量的假设](questions.md)进入讨论。
