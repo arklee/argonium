@@ -328,6 +328,7 @@ export function createShellTools(host: ShellHost) {
 	return [
 		withGuidelines(
 			bash,
+			"Use file editing tools instead of shell redirects or scripts for manual edits so changes appear in turn review. For generators and formatters, check and report the affected files.",
 			"Run bash commands with non-interactive flags when possible. Do not detach with & or nohup. Use job_output to finish a pending check rather than rerunning it. Verify exit codes before reporting success.",
 		),
 		jobOutput,

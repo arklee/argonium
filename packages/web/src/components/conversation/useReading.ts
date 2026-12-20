@@ -268,6 +268,16 @@ export function useReading(
 		syncScrollToBottom(distance);
 	};
 	const events: HTMLAttributes<HTMLElement> = {
+		onClickCapture: (event) => {
+			// Opening a task list is a reading gesture. Do not follow its growing bottom edge.
+			const target = event.target;
+			if (!(target instanceof Element)) return;
+			const row = target.closest<HTMLElement>("button[aria-expanded]")?.closest<HTMLElement>('[data-kind="todo"]');
+			if (!row?.dataset.rowKey) return;
+			cancelLocate();
+			unpin();
+			anchor(row.dataset.rowKey);
+		},
 		onKeyDown: (event) => {
 			const target = event.target;
 			if (target instanceof HTMLElement && (target.closest("input, textarea") || target.isContentEditable)) return;

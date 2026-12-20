@@ -63,6 +63,8 @@ export interface GroupSummary {
 
 /** Thoughts and calls between two boundaries (a reply, a pinned call, or the turn's ends). */
 export interface Group {
+	/** Task in focus when this stretch of activity began; not a claim of file ownership. */
+	taskTitle?: string;
 	/** The key of the assistant block its first step came from: stable while the group grows. */
 	key: string;
 	steps: Step[];
@@ -77,7 +79,7 @@ export type TurnEntry =
 	 * Visible assistant text. `final`: the finished turn's answer (text of its last message after that
 	 * message's last tool call); always false while the turn runs.
 	 */
-	| { type: "reply"; key: string; text: string; streaming: boolean; final: boolean }
+	| { type: "reply"; key: string; text: string; streaming: boolean; final: boolean; trailing?: boolean }
 	/** A call that must stay in view (its renderer has an inline view: images, sources, subagents). */
 	| { type: "pinned"; key: string; call: CallRef }
 	/** A notice that continued the turn instead of ending it: subagent results (decisions D55). */

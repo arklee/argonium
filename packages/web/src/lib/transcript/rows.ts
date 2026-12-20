@@ -8,7 +8,7 @@ interface RowProjection {
 /** Only animate appends, not virtual remounts, branch replacements or confirmation of an optimistic send. */
 export function isAppendedRow(rows: readonly Row[], index: number, previous?: readonly Row[]): boolean {
 	const row = rows[index];
-	if (!row || row.kind === "status" || row.kind === "footer") return false;
+	if (!row || row.kind === "status" || row.kind === "footer" || row.kind === "todo") return false;
 	// A first send mounts the list itself. Its first virtual rows may render after the list commits.
 	if (row.kind === "user" && row.item.id === "sending") return true;
 	if (!previous?.length) return false;
@@ -43,11 +43,13 @@ function rowsOf(segment: Segment, last: boolean, legacy: boolean): Row[] {
 		}
 	});
 	if (turn.todo?.snapshot.items.length || legacy) {
-		// Follow the turn, not the composer. Leave the answer and live status below the card.
+		// A final message may stop streaming before the run settles. Keep all its trailing
+		// text blocks below the card during that interval, including a partial answer on stop.
 		let index = rows.length;
 		while (index > 0) {
 			const row = rows[index - 1];
-			if (row?.kind !== "reply" || !(row.reply.final || row.reply.streaming)) break;
+			if (row?.kind !== "reply") break;
+			if (!row.reply.trailing && !row.reply.final && !row.reply.streaming) break;
 			index--;
 		}
 		rows.splice(index, 0, { kind: "todo", key: `todo-${turn.id}`, turn });
@@ -61,13 +63,13 @@ export function projectRows(
 	segments: readonly Segment[],
 	previous?: RowProjection,
 	live?: { status: LiveStatus; startedAt?: number },
-	legacyTodo = false,
+	legacyTodo?: Segment,
 ): RowProjection {
 	const lastIndex = segments.findLastIndex((segment) => segment.type === "turn");
 	const rows: Row[] = [];
 	const blocks = segments.map((segment, index) => {
 		const last = index === lastIndex;
-		const legacy = last && legacyTodo;
+		const legacy = segment === legacyTodo;
 		const old = previous?.blocks[index];
 		const block =
 			old?.segment === segment && old.last === last && old.legacy === legacy

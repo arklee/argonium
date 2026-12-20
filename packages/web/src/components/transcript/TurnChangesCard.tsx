@@ -103,7 +103,7 @@ export function TurnChangesCard({
 					type="button"
 					disabled={!files}
 					onClick={openChanges}
-					title={t("sidePanel.turnChanges")}
+					title={t("chat.reviewSource")}
 					className="flex flex-1 items-center gap-2 text-left"
 				>
 					<FileDiffIcon className="size-4 shrink-0 text-muted-foreground" />

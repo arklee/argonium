@@ -1,4 +1,4 @@
-import type { FileDiff, SessionState, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
+import type { FileDiff, SessionState, TodoSnapshot, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
 import { resolveFilePaths } from "@/lib/file-links";
 import { childToolsOf, displayFor } from "@/tools/registry";
 import { combineReplacements } from "./review";
@@ -253,6 +253,8 @@ function buildTurn(
 	const stretches = stretchesOf(parts, startedAt, running);
 	const entries: TurnEntry[] = [];
 	let todo: Turn["todo"];
+	let task: TodoSnapshot["items"][number] | undefined;
+	let labelNextGroup = false;
 	let steps: Step[] = [];
 	/**
 	 * The group's key: the assistant block its first step came from. Not the first step's own key: a
@@ -268,13 +270,16 @@ function buildTurn(
 	};
 	const flush = () => {
 		if (!steps.length) return;
+		const label = labelNextGroup && task && steps.some((step) => step.type === "call");
 		const group: Group = {
+			...(label && { taskTitle: task?.step }),
 			key: groupKey,
 			steps,
 			live: false,
 			summary: summarizeGroup(steps, tools, false),
 		};
 		entries.push({ type: "group", group });
+		if (label) labelNextGroup = false;
 		if (groupKey.split("#")[0] === blockKey) blockGroups++;
 		steps = [];
 	};
@@ -352,23 +357,38 @@ function buildTurn(
 				const streaming = item.streaming && blockIndex === item.blocks.length - 1;
 				if (block.type === "text") {
 					flush();
+					const trailing = item === stretch.last && blockIndex > stretch.lastToolIndex;
 					entries.push({
 						type: "reply",
 						key,
 						text: block.text,
 						streaming,
 						// Each stretch that ended keeps its answer in view: the user may have read it already (D55).
-						final: stretch.status === "done" && item === stretch.last && blockIndex > stretch.lastToolIndex,
+						trailing,
+						final: stretch.status === "done" && trailing,
 					});
 				} else if (block.type === "thinking") {
 					push({ type: "thought", key, text: block.text, streaming });
 				} else {
 					const tool = tools[block.toolCallId];
 					if (tool?.todo) {
+						const next = tool.todo.items.find((item) => item.status === "in_progress");
+						if (task?.id !== next?.id || task?.step !== next?.step) {
+							flush();
+							task = next;
+							labelNextGroup = !!task;
+						}
 						todo = { callId: block.toolCallId, snapshot: tool.todo };
 						continue;
 					}
+					// Avoid a transient process row that disappears when the card receives its snapshot.
 					if (tool?.name === "edit_tasks" && tool.status === "done") continue;
+					if (
+						running &&
+						(block.name === "edit_tasks" || block.name === "update_plan") &&
+						(!tool || tool.status === "pending" || tool.status === "running")
+					)
+						continue;
 					appendCall({
 						toolCallId: block.toolCallId,
 						name: block.name,

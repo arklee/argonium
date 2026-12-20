@@ -1,4 +1,4 @@
-import type { BranchPoint, SessionState, TranscriptItem } from "@argonium/shared";
+import type { BranchPoint, SessionState, TodoSnapshot, TranscriptItem } from "@argonium/shared";
 import { ArrowDown, CircleAlert, Compass, MessageCircleQuestion } from "lucide-react";
 import { type HTMLAttributes, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -29,12 +29,12 @@ import {
 import { reducedMotion } from "@/lib/smooth-text";
 import { useLinger } from "@/lib/steady";
 import { type TranscriptActions, transcriptActions } from "@/lib/transcript/actions";
-import { projectSegments, turnDiffFor } from "@/lib/transcript/build";
+import { projectSegments, turnCalls, turnDiffFor } from "@/lib/transcript/build";
 import { readingPosition } from "@/lib/transcript/cache";
 import { pageStart } from "@/lib/transcript/page";
 import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
-import type { CallRef, Row, Segment, Tools, Turn } from "@/lib/transcript/types";
+import type { CallRef, Row, Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
@@ -198,8 +198,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const sessionId = session?.sessionId;
 	const sessionTools = session?.tools ?? emptyTools;
 	const progress = useSlot("transcript.progress", "session", sessionId);
-	const todo = session?.extensionStates?.["builtin:todo"] as { callId?: string } | undefined;
-	const legacyTodo = !!todo && !todo.callId && progress.length > 0;
+	const todo = session?.extensionStates?.["builtin:todo"] as (TodoSnapshot & { callId?: string }) | undefined;
 	const compacting = session?.compacting ?? false;
 	// Anchor the window once, not to the moving tail: appends must never evict a visible turn.
 	const initialStart = () => (!compact && sessionId && readingPosition(sessionId) ? 0 : pageStart(items));
@@ -264,6 +263,31 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	// The timer counts the stretch that runs: from the user message, or from the subagent results that resumed
 	// the turn (decisions D55).
 	const tail = segments.at(-1);
+	// Old gateways have no per-call snapshot. Only attach their list to a visible,
+	// successful plan call, never to an unrelated question at the bottom.
+	const legacyTodo = useMemo(() => {
+		if (
+			!todo ||
+			todo.callId ||
+			!progress.length ||
+			!Array.isArray(todo.items) ||
+			!todo.items.length ||
+			!todo.items.every(
+				(item) =>
+					typeof item?.step === "string" && (item.description === undefined || typeof item.description === "string"),
+			) ||
+			(todo.explanation !== undefined && typeof todo.explanation !== "string")
+		)
+			return;
+		return segments.findLast(
+			(segment) =>
+				segment.type === "turn" &&
+				!segment.turn.todo &&
+				turnCalls(segment.turn).some(
+					(call) => call.name === "update_plan" && sessionTools[call.toolCallId]?.status === "done",
+				),
+		);
+	}, [todo, progress.length, segments, sessionTools]);
 	const startedAt =
 		sendingItem?.timestamp ??
 		(running
@@ -308,14 +332,12 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 		return () => void actions.edit(user.id, user.text).catch(() => undefined);
 	}, [idle, items, actions]);
 	// A failed or stopped last turn can instead be resumed in place, keeping its tool calls and file changes.
-	const lastTurn = segments.findLast(
-		(segment): segment is Extract<Segment, { type: "turn" }> => segment.type === "turn",
-	);
+	const currentTurn = segments.findLast((segment) => segment.type === "turn" || segment.item.kind === "user");
 	const continueTurn = useMemo(() => {
-		if (!idle || !lastTurn || segments.at(-1) !== lastTurn) return undefined;
-		if (lastTurn.turn.status !== "failed" && lastTurn.turn.status !== "stopped") return undefined;
+		if (!idle || tail?.type !== "turn") return undefined;
+		if (tail.turn.status !== "failed" && tail.turn.status !== "stopped") return undefined;
 		return actions?.resume;
-	}, [idle, lastTurn, segments, actions]);
+	}, [idle, tail, actions]);
 	const [confirmRegenerate, setConfirmRegenerate] = useState(false);
 	const requestRegenerate = useMemo(() => (regenerate ? () => setConfirmRegenerate(true) : undefined), [regenerate]);
 
@@ -332,11 +354,24 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 		switch (row.kind) {
 			case "todo": {
 				const saved = row.turn.todo;
-				if (sessionId && todo && todo.callId === saved?.callId && progress.length)
+				if (
+					sessionId &&
+					todo &&
+					progress.length &&
+					currentTurn?.type === "turn" &&
+					row.turn === currentTurn.turn &&
+					// The extension and recorded tool result can arrive in separate frames.
+					(todo.callId === saved?.callId ||
+						(todo.callId &&
+							row.turn.items.some((item) =>
+								item.blocks.some((block) => block.type === "toolCall" && block.toolCallId === todo.callId),
+							)))
+				)
 					return progress.map((entry) => (
 						<SessionContent key={entry.id} component={entry.component} sessionId={sessionId} />
 					));
-				return saved ? <TaskHistory snapshot={saved.snapshot} /> : null;
+				const snapshot = saved?.snapshot ?? todo;
+				return snapshot ? <TaskHistory callId={saved?.callId ?? row.turn.id} snapshot={snapshot} /> : null;
 			}
 			case "user":
 			case "notice":

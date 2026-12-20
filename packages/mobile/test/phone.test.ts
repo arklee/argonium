@@ -2,7 +2,7 @@ import { createEmptySessionState, type Interaction } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Demo } from "../src/demo";
 import { address, pair, visibleProjects } from "../src/remote";
-import { blocks, commandFor, messages, progress, sections } from "../src/thread";
+import { blocks, commandFor, messages, progress, sections, todoWindow } from "../src/thread";
 
 describe("mobile navigation", () => {
 	it("gives approvals priority over running sessions and searches the title or project", () => {
@@ -28,7 +28,26 @@ describe("mobile navigation", () => {
 });
 
 describe("phone transcript", () => {
-	it("places one plan per turn at the live tail, then before the final answer", () => {
+	it("focuses long plans on active work, then pending work, without reviving stopped steps", () => {
+		const items = Array.from({ length: 10 }, (_, i) => ({
+			step: String(i + 1),
+			status: i === 7 ? ("in_progress" as const) : ("pending" as const),
+		}));
+		const preview = todoWindow(items, true, false);
+		expect(preview.rows.map((row) => row.number)).toEqual([7, 8, 9]);
+		expect(preview.rows[1]).toMatchObject({ highlight: true, label: "进行中" });
+		expect(todoWindow(items, true, true).rows).toHaveLength(10);
+		const stopped = todoWindow(items, false, false);
+		expect(stopped.summary).toBe("未完成 · 8");
+		expect(stopped.rows[1]).toMatchObject({ highlight: false, label: "未完成" });
+		const pending = items.map(({ step }, i) => ({
+			step,
+			status: i < 9 ? ("completed" as const) : ("pending" as const),
+		}));
+		expect(todoWindow(pending, true, false).rows[2]).toMatchObject({ number: 10, highlight: true });
+	});
+
+	it("keeps one plan per turn before both streaming and final answers", () => {
 		const state = createEmptySessionState({ sessionId: "s", cwd: "/test" });
 		const plan = { items: [{ step: "检查", description: "运行测试", status: "pending" as const }] };
 		const current = { callId: "c", items: [{ step: "检查", status: "completed" as const }] };
@@ -40,7 +59,7 @@ describe("phone transcript", () => {
 		state.items = [
 			{ ...assistant, id: "first", blocks: [call("a"), { type: "text", text: "开始" }] },
 			{ kind: "user", id: "u", timestamp: 3, text: "继续", imageCount: 0 },
-			{ ...assistant, id: "second", blocks: [call("b"), call("c"), { type: "text", text: "完成" }] },
+			{ ...assistant, id: "second", streaming: true, blocks: [call("b"), call("c"), { type: "text", text: "完成" }] },
 		];
 		state.extensionStates = { "builtin:todo": current };
 		state.status = "running";
@@ -48,11 +67,18 @@ describe("phone transcript", () => {
 			{ role: "todo", todo: plan, defaultExpanded: false },
 			{ role: "assistant" },
 			{ role: "user" },
-			{ role: "assistant" },
 			{ role: "todo", todo: current, defaultExpanded: false },
+			{ role: "assistant" },
 		]);
 		state.extensionStates = { "builtin:todo": { callId: "c", ...plan } };
-		expect(messages(state).at(-1)).toMatchObject({ role: "todo", todo: plan, defaultExpanded: true });
+		expect(messages(state).at(-2)).toMatchObject({ role: "todo", todo: plan, live: true, defaultExpanded: true });
+		state.items.push({ ...assistant, id: "stop", blocks: [], stopReason: "aborted" });
+		expect(messages(state).slice(3)).toMatchObject([
+			{ role: "todo", live: false, defaultExpanded: false },
+			{ role: "assistant" },
+			{ role: "error" },
+		]);
+		state.items.pop();
 		state.extensionStates = { "builtin:todo": { callId: "c", items: [] } };
 		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
 		state.extensionStates = { "builtin:todo": current };
@@ -66,6 +92,13 @@ describe("phone transcript", () => {
 		state.extensionStates = { "builtin:todo": plan };
 		state.tools = {};
 		expect(messages(state).map((row) => row.role)).toEqual(["assistant", "user", "todo", "assistant"]);
+		state.items.push({ kind: "user", id: "other", timestamp: 5, text: "其他问题", imageCount: 0 });
+		state.status = "running";
+		expect(messages(state).slice(-3)).toMatchObject([
+			{ role: "todo", live: false },
+			{ role: "assistant" },
+			{ role: "user" },
+		]);
 	});
 
 	it("keeps the answer after the last tool and never surfaces reasoning, arguments or raw logs", () => {

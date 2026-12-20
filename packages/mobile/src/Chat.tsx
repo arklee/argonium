@@ -156,14 +156,10 @@ export function Chat({
 				renderItem={({ item, index }) =>
 					item.role === "todo" ? (
 						<View style={{ marginBottom: 16 }}>
-							<ProgressCard todo={item.todo} defaultExpanded={item.defaultExpanded} />
+							<ProgressCard todo={item.todo} live={item.live} defaultExpanded={item.defaultExpanded} />
 						</View>
 					) : (
-						<Bubble
-							role={item.role}
-							text={item.text}
-							streaming={running && index === rows.length - (rows.at(-1)?.role === "todo" ? 2 : 1)}
-						/>
+						<Bubble role={item.role} text={item.text} streaming={running && index === rows.length - 1} />
 					)
 				}
 			/>

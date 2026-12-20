@@ -2,9 +2,9 @@ import type { SessionScope, SlotMap } from "@argonium/gui-sdk";
 import type { BuiltinHost } from "@argonium/gui-sdk/builtin";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import activate from "./index.tsx";
+import activate, { canRebase } from "./index.tsx";
 
-const items = [
+const items: Parameters<typeof canRebase>[0] = [
 	{ id: "1", step: "First step", status: "completed" },
 	{ id: "2", step: "Current step", status: "in_progress", description: "More context" },
 	{ id: "3", step: "Next step", status: "pending" },
@@ -61,6 +61,36 @@ it("collapses completed tasks and retains legacy clear", () => {
 	expect(html).toContain("todo.clear");
 	expect(html).not.toContain("Finished");
 	expect(render({ ...live, items: items.slice(0, 1) }, { readOnly: true })).not.toContain("todo.clear");
+});
+
+it("keeps the active task in a short window and only expands its details", () => {
+	const list = Array.from({ length: 12 }, (_, i) => ({
+		id: String(i),
+		step: `Task #${i}.`,
+		description: `Details #${i}.`,
+		status: i < 8 ? "completed" : i === 8 ? "in_progress" : "pending",
+	}));
+	const html = render({ ...live, items: list }, { running: true });
+	expect(html).toContain("todo.all");
+	expect(html).toContain("Details #8.");
+	expect(html).not.toContain("Details #9.");
+	expect(html).not.toContain("Task #6.");
+	expect(html.match(/todo.edit/g)).toHaveLength(5);
+	const idle = render({ ...live, items: list });
+	expect(idle).toContain("todo.unfinished");
+	expect(idle).not.toContain("todo.in_progress");
+	list[8]!.status = "completed";
+	expect(render({ ...live, items: list })).toContain("Details #9.");
+});
+
+it("keeps a draft only across unrelated updates, never across reorder, removal or revision-only changes", () => {
+	const changed = items.map((item) => (item.id === "2" ? { ...item, status: "completed" as const } : item));
+	expect(canRebase(items, changed, "3")).toBe(true);
+	expect(canRebase(items, changed, "2")).toBe(false);
+	expect(canRebase(items, changed.toReversed(), "3")).toBe(false);
+	expect(canRebase(items, changed.slice(1), "3")).toBe(false);
+	expect(canRebase(items, changed)).toBe(false);
+	expect(canRebase(items, structuredClone(items), "3")).toBe(false);
 });
 
 it("does not offer editing in read-only sessions or without both stable IDs and a revision", () => {

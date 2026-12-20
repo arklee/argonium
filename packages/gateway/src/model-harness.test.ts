@@ -123,6 +123,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(hybrid.prefix.slice(0, sent[0]!.prefix.length)).toEqual(sent[0]!.prefix);
 		expect(hybrid.names).toEqual(expect.arrayContaining(["codemode", "apply_patch", "bash"]));
 		expect(hybrid.sections.match(/Use apply_patch/g)).toHaveLength(1);
+		expect(hybrid.sections.match(/appear in turn review/g)).toHaveLength(1);
 		engine.settings.update({ argon: { codemode: "only" } });
 		await send(
 			script(
@@ -138,6 +139,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(directRules(only.sections)).toContain("Use update_plan");
 		expect(directRules(only.sections)).not.toContain("Run bash commands");
 		expect(directRules(only.sections)).not.toContain("Use apply_patch");
+		expect(only.sections.match(/appear in turn review/g)).toHaveLength(1);
 		expect(only.sections).toContain("<codemode>");
 		expect(only.sections).toContain("apply_patch(args:");
 		expect(only.sections).not.toContain("write(args:");

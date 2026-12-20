@@ -54,6 +54,13 @@ describe("row entrances", () => {
 });
 
 describe("reading position", () => {
+	it("keeps a legacy task list on its source turn instead of moving it to a later question", () => {
+		const original = { type: "turn" as const, turn: turn() };
+		const next = { type: "turn" as const, turn: { ...turn("running"), id: "other" } };
+		const first = projectRows([original], undefined, undefined, original);
+		const { rows } = projectRows([original, next], first, undefined, original);
+		expect(rows.filter((row) => row.kind === "todo").map((row) => row.turn.id)).toEqual(["t"]);
+	});
 	const list = {
 		scrollOffset: 113,
 		scrollSize: 1200,

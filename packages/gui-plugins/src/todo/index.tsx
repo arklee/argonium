@@ -9,7 +9,9 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Circle,
+	ListChecks,
 	Loader2,
+	PauseCircle,
 	Pencil,
 	Plus,
 	Trash2,
@@ -42,6 +44,8 @@ interface TodoState {
 
 type Draft = {
 	revision: string;
+	base: TodoItem[];
+	windowStart?: number;
 	id?: string;
 	step: string;
 	description: string;
@@ -49,6 +53,24 @@ type Draft = {
 	move?: "up" | "down";
 	removing?: boolean;
 };
+
+// Rebase only when another task advanced. Never silently move across a reorder,
+// discard an edit to this item, or reuse a revision rotated on a branch switch.
+export function canRebase(base: TodoItem[], items: TodoItem[], id?: string) {
+	if (!id || base.length !== items.length) return false;
+	let changed = false;
+	for (const [i, before] of base.entries()) {
+		const after = items[i]!;
+		if (before.id !== after.id) return false;
+		if (before.status !== after.status || before.step !== after.step || before.description !== after.description) {
+			if (before.id === id) return false;
+			changed = true;
+		}
+	}
+	return changed && items.some((item) => item.id === id);
+}
+
+const windowSize = 5;
 
 function isTodo(value: unknown): value is TodoState {
 	if (!value || typeof value !== "object" || !("items" in value) || !Array.isArray(value.items)) return false;
@@ -74,6 +96,7 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 	const running = scope.useOwnerStatus() === "running";
 	const [busy, setBusy] = useState(false);
 	const [disclosure, setDisclosure] = useState<{ completed: boolean; open: boolean }>();
+	const [showAll, setShowAll] = useState(false);
 	const [draft, setDraft] = useState<Draft>();
 
 	if (!isTodo(state) || state.items.length === 0) return null;
@@ -91,9 +114,15 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 		new Set(items.map(({ id }) => id)).size === items.length
 			? revision
 			: undefined;
-	const expanded = disclosure?.completed === allDone ? disclosure.open : !allDone;
+	const expanded = !!draft || (disclosure?.completed === allDone ? disclosure.open : !allDone);
 	const original = items.find((item) => item.id === draft?.id);
 	const stale = draft && (draft.revision !== editable || (draft.id && !original));
+	const focus = activeItem ?? items.find((item) => item.status === "pending");
+	const compact = draft ? draft.windowStart !== undefined : items.length > windowSize && !showAll && !allDone;
+	const start =
+		draft?.windowStart ??
+		(compact && focus ? Math.max(0, Math.min(items.indexOf(focus) - 1, items.length - windowSize)) : 0);
+	const visible = compact ? items.slice(start, start + windowSize) : items;
 
 	const submit = async (edit?: Draft) => {
 		if (busy || scope.owner.readOnly || (edit && stale)) return;
@@ -129,6 +158,7 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 			<div className="flex items-center gap-2 px-3 py-1.5">
 				<button
 					type="button"
+					disabled={!!draft}
 					onClick={() => setDisclosure({ completed: allDone, open: !expanded })}
 					aria-expanded={expanded}
 					title={expanded ? t("todo.collapse") : t("todo.expand")}
@@ -141,10 +171,12 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 					)}
 					{allDone ? (
 						<CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+					) : activeItem && !running ? (
+						<PauseCircle className="size-3.5 shrink-0 text-muted-foreground" />
 					) : activeItem && !expanded ? (
-						<Loader2 className={cn("size-3.5 shrink-0 text-primary", running && "animate-spin")} />
+						<Loader2 className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
 					) : (
-						<Circle className="size-3.5 shrink-0 text-muted-foreground" />
+						<ListChecks className="size-3.5 shrink-0 text-muted-foreground" />
 					)}
 					<span className="shrink-0 font-medium tabular-nums text-foreground">
 						{t("todo.progress", { done: String(doneCount), total: String(items.length) })}
@@ -153,10 +185,20 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 						{allDone
 							? t("todo.completed")
 							: expanded
-								? t("todo.title")
-								: (activeItem?.step ?? items.find((i) => i.status === "pending")?.step)}
+								? t(activeItem && !running ? "todo.unfinished" : "todo.title")
+								: focus?.step}
 					</span>
 				</button>
+				{expanded && !allDone && items.length > windowSize && !draft && (
+					<button
+						type="button"
+						className={cn(control, "shrink-0")}
+						aria-expanded={showAll}
+						onClick={() => setShowAll(!showAll)}
+					>
+						{t(showAll ? "todo.focus" : "todo.all")}
+					</button>
+				)}
 				{allDone && !scope.owner.readOnly && !draft && (
 					<button
 						type="button"
@@ -173,42 +215,57 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 			{expanded && (
 				<div className="space-y-1 border-t bg-background/50 px-3 py-2 [overflow-wrap:anywhere]">
 					{state.explanation && <p className="mb-1.5 text-[11px] text-muted-foreground">{state.explanation}</p>}
-					{items.map((item, idx) => (
+					{visible.map((item, idx) => (
 						<div
-							key={editable ? item.id : idx}
+							key={item.id ?? start + idx}
 							className={cn(
-								"flex items-start gap-2 leading-snug",
-								item.status === "completed" && "text-muted-foreground",
+								"group/task flex items-start gap-2 leading-snug text-muted-foreground",
 								item.status === "in_progress" && "font-medium text-foreground",
-								item.status === "pending" && "text-muted-foreground",
+								item.status === "in_progress" && running && "-mx-1.5 rounded-md bg-primary/5 px-1.5",
 							)}
 						>
+							{compact && <span className="w-4 shrink-0 py-1 text-right tabular-nums">{start + idx + 1}</span>}
 							<span className="mt-1.5 shrink-0">
-								<span className="sr-only">{t(item.status === "completed" ? "todo.done" : `todo.${item.status}`)}</span>
+								<span className="sr-only">
+									{t(
+										item.status === "completed"
+											? "todo.done"
+											: item.status === "in_progress" && !running
+												? "todo.unfinished"
+												: `todo.${item.status}`,
+									)}
+								</span>
 								{item.status === "completed" ? (
 									<Check className="size-3 text-emerald-500" />
+								) : item.status === "in_progress" && !running ? (
+									<PauseCircle className="size-3" />
 								) : item.status === "in_progress" ? (
-									<Loader2 className={cn("size-3 text-primary", running && "animate-spin")} />
+									<Loader2 className="size-3 text-primary motion-safe:animate-spin" />
 								) : (
 									<Circle className="size-3 text-muted-foreground/60" />
 								)}
 							</span>
 							<div className="min-w-0 flex-1 py-1">
 								<span className={cn(item.status === "completed" && "line-through")}>{item.step}</span>
-								{item.description && (
+								{item.description && (!compact || item === focus) && (
 									<p className="mt-0.5 whitespace-pre-wrap font-normal text-muted-foreground">{item.description}</p>
 								)}
-								{draft && draft.id === item.id && !stale && editor(draft, idx)}
+								{draft && draft.id === item.id && !stale && editor(draft, start + idx)}
 							</div>
 							{editable && !draft && (
 								<button
 									type="button"
-									className={control}
+									className={cn(
+										control,
+										"opacity-0 group-hover/task:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+									)}
 									disabled={busy}
 									aria-label={t("todo.edit", { step: item.step })}
 									onClick={() =>
 										setDraft({
 											revision: editable,
+											base: items,
+											windowStart: compact ? start : undefined,
 											id: item.id,
 											step: item.step,
 											description: item.description ?? "",
@@ -225,15 +282,37 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 							type="button"
 							disabled={busy}
 							className={cn(control, "flex items-center gap-1")}
-							onClick={() => setDraft({ revision: editable, step: "", description: "" })}
+							onClick={() =>
+								setDraft({
+									revision: editable,
+									base: items,
+									windowStart: compact ? start : undefined,
+									step: "",
+									description: "",
+								})
+							}
 						>
 							<Plus className="size-3.5" /> {t("todo.add")}
 						</button>
 					)}
 					{draft && !draft.id && !stale && editor(draft)}
 					{stale && !busy && (
-						<div role="alert">
+						<div role="alert" className="space-y-1">
 							{t("todo.stale")}
+							{!draft.removing && (
+								<p className="select-text whitespace-pre-wrap">
+									{[draft.step, draft.description].filter(Boolean).join("\n")}
+								</p>
+							)}
+							{editable && !draft.removing && !draft.move && canRebase(draft.base, items, draft.id) && (
+								<button
+									type="button"
+									className={control}
+									onClick={() => setDraft({ ...draft, base: items, revision: editable })}
+								>
+									{t("todo.resumeEdit")}
+								</button>
+							)}
 							<button type="button" className={control} onClick={() => setDraft(undefined)}>
 								{t("todo.cancel")}
 							</button>

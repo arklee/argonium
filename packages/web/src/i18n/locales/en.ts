@@ -324,7 +324,9 @@ export const en = {
 		reviewDock: "Return to side panel",
 		reviewFiles: "Changed files",
 		reviewStep: "Change {{number}}",
-		reviewSource: "Only edit and write changes are shown. Check workspace changes for command output.",
+		reviewSource: "Recorded edits from edit, write and apply_patch. Check workspace changes for command output.",
+		workspaceScope:
+			"Workspace changes · Current uncommitted Git changes from commands and other sources, not just this turn.",
 		fork: "Fork from here",
 		locateInTree: "Show in session tree",
 		nextBranch: "Next branch",
@@ -2346,6 +2348,10 @@ export const en = {
 	},
 	todo: {
 		title: "Tasks",
+		all: "Show all tasks",
+		focus: "Focus on current task",
+		unfinished: "Unfinished tasks",
+		resumeEdit: "Continue editing draft",
 		pending: "Pending",
 		in_progress: "In progress",
 		done: "Completed",

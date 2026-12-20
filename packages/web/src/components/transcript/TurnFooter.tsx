@@ -1,5 +1,5 @@
 import type { TurnDiff } from "@argonium/shared";
-import { ChevronRight, CircleAlert, CircleStop, Clock, StepForward } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleStop, Clock, GitBranch, StepForward } from "lucide-react";
 import { memo, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
@@ -12,6 +12,34 @@ import { turnChanges } from "@/lib/transcript/build";
 
 import type { Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
+import { useSlot } from "@/slots/hooks";
+import { useApp } from "@/stores/app";
+import { useGitWorkspace } from "@/stores/git-workspace";
+import { useSidePanel } from "@/stores/side-panel";
+
+/** A command may write even when it fails. Offer inspection, not a claim that it changed a file. */
+function WorkspaceChanges({ cwd, sessionId }: { cwd: string; sessionId: string }) {
+	const { t } = useTranslation();
+	const tabs = useSlot("sidePanel.tab");
+	const current = useApp((s) => s.activeSessionId === sessionId && s.sessionStates[sessionId]?.cwd === cwd);
+	if (!current || !tabs.some((tab) => tab.id === "git")) return null;
+	return (
+		<Button
+			variant="ghost"
+			size="xs"
+			className="self-center text-muted-foreground"
+			title={t("chat.workspaceScope")}
+			aria-label={t("chat.workspaceScope")}
+			onClick={() => {
+				useGitWorkspace.getState().clearFileHistory(cwd);
+				useSidePanel.getState().show("git");
+			}}
+		>
+			<GitBranch />
+			{t("sidePanel.changes")}
+		</Button>
+	);
+}
 
 /**
  * A failed request as one line in plain words ("Request failed: Rate limited · <provider's message>"), with
@@ -135,6 +163,10 @@ function TurnFooterView({ sessionId, turn, tools, turnDiff, cwd, last, regenerat
 	const text = (finals.length ? finals : replies).map((reply) => reply.text).join("\n\n");
 	const failed = turn.status === "failed";
 	const changes = useMemo(() => turnChanges(turn, tools, turnDiff, cwd), [turn, tools, turnDiff, cwd]);
+	// turnTools includes Code Mode children and excludes other turns.
+	const command = Object.values(tools).some(
+		(tool) => tool.name === "bash" && (tool.status === "done" || tool.status === "error"),
+	);
 	return (
 		<div className="group">
 			{failed && <RequestFailure message={turn.errorMessage} retry={regenerate} continueTurn={continueTurn} />}
@@ -153,15 +185,16 @@ function TurnFooterView({ sessionId, turn, tools, turnDiff, cwd, last, regenerat
 				</div>
 			)}
 			{changes.length > 0 && <TurnChangesCard sessionId={sessionId} turnId={turn.id} changes={changes} cwd={cwd} />}
-			<div className="mt-1 flex min-h-7 items-center gap-0.5">
+			<div className="mt-1 flex min-h-7 flex-wrap items-center gap-0.5">
 				<div
 					className={cn(
 						"flex gap-0.5 transition-opacity",
-						!last && "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+						!last && "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100",
 					)}
 				>
 					{text.trim() !== "" && <CopyButton text={text} />}
 					{regenerate && !failed && <IconAction title={t("chat.regenerate")} icon={RotateCcw} onClick={regenerate} />}
+					{command && cwd && sessionId && <WorkspaceChanges cwd={cwd} sessionId={sessionId} />}
 				</div>
 				<TurnMeta turn={turn} />
 			</div>

@@ -4,7 +4,7 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { ui, usePalette } from "./theme";
-import { steps } from "./thread";
+import { todoWindow } from "./thread";
 
 const goals: Record<GoalState["status"], string> = {
 	active: "目标进行中",
@@ -38,11 +38,13 @@ export function WorkProgress({ session, draft }: { session: SessionState; draft?
 export function ProgressCard({
 	goal,
 	todo,
+	live = false,
 	draft,
 	defaultExpanded = false,
 }: {
 	goal?: GoalState;
 	todo?: TodoSnapshot;
+	live?: boolean;
 	draft?: (text: string) => void;
 	defaultExpanded?: boolean;
 }) {
@@ -50,9 +52,8 @@ export function ProgressCard({
 	const { height } = useWindowDimensions();
 	const [expanded, setExpanded] = useState(defaultExpanded);
 
-	const items = todo?.items ?? [];
-	const done = items.filter((item) => item.status === "completed").length;
-	const next = items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status === "pending");
+	const [all, setAll] = useState(false);
+	const plan = todo && todoWindow(todo.items, live, all);
 	const Chevron = expanded ? ChevronDown : ChevronRight;
 	const raise = goal && (goal.status === "budget_limited" || (goal.budget !== undefined && goal.tokens >= goal.budget));
 	return (
@@ -64,17 +65,17 @@ export function ProgressCard({
 				style={[ui.row, { minHeight: 44 }]}
 			>
 				{goal && <Text style={[ui.fine, { color: c.brand }]}>{goals[goal.status]}</Text>}
-				{todo && (
+				{todo && plan && (
 					<Text style={[ui.fine, { color: c.ink }]}>
-						待办 {done}/{items.length}
+						待办 {plan.done}/{todo.items.length}
 					</Text>
 				)}
 				<Text numberOfLines={1} style={[ui.grow, ui.fine, { color: c.muted }]}>
-					{next?.step ?? goal?.objective ?? "全部完成"}
+					{plan?.summary ?? goal?.objective}
 				</Text>
 				<Chevron size={16} color={c.muted} />
 			</Pressable>
-			{expanded && (
+			{expanded && !todo && (
 				<ScrollView
 					nestedScrollEnabled
 					keyboardShouldPersistTaps="handled"
@@ -100,18 +101,33 @@ export function ProgressCard({
 							)}
 						</>
 					)}
-					{!!todo?.explanation && <Text style={[ui.fine, { color: c.muted }]}>{todo.explanation}</Text>}
-					{items.map(({ step, status, description }, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: steps are positional and may repeat
-						<View key={index} style={[ui.row, { alignItems: "flex-start" }]}>
-							<Text style={[ui.fine, { color: status === "in_progress" ? c.brand : c.muted }]}>{steps[status]}</Text>
+				</ScrollView>
+			)}
+			{expanded && todo && plan && (
+				<View style={{ borderTopWidth: 1, borderColor: c.line, paddingVertical: 8, gap: 8 }}>
+					{plan.rows.map(({ number, step, label, description, completed, highlight }) => (
+						<View key={number} style={[ui.row, { alignItems: "flex-start" }]}>
+							<Text style={[ui.fine, { color: highlight ? c.brand : c.muted }]}>
+								{number} · {label}
+							</Text>
 							<View style={ui.grow}>
-								<Text style={[ui.fine, { color: status === "completed" ? c.muted : c.ink }]}>{step}</Text>
+								<Text style={[ui.fine, { color: completed ? c.muted : c.ink }]}>{step}</Text>
 								{!!description && <Text style={[ui.fine, { color: c.muted }]}>{description}</Text>}
 							</View>
 						</View>
 					))}
-				</ScrollView>
+					{!!todo.explanation && <Text style={[ui.fine, { color: c.muted }]}>{todo.explanation}</Text>}
+					{plan.overflow && (
+						<Pressable
+							accessibilityRole="button"
+							accessibilityState={{ expanded: all }}
+							onPress={() => setAll(!all)}
+							style={[ui.center, { minHeight: 44 }]}
+						>
+							<Text style={[ui.fine, { color: c.brand }]}>{all ? "收起清单" : `查看全部 ${todo.items.length} 项`}</Text>
+						</Pressable>
+					)}
+				</View>
 			)}
 		</View>
 	);

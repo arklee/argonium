@@ -1,6 +1,29 @@
 import type { Interaction, SessionState, TodoSnapshot, ToolDisplay } from "@argonium/shared";
 
-export const steps = { pending: "待办", in_progress: "进行中", completed: "已完成" };
+const steps = { pending: "待办", in_progress: "进行中", completed: "已完成" };
+
+export function todoWindow(items: TodoSnapshot["items"], live: boolean, all: boolean) {
+	const done = items.filter((item) => item.status === "completed").length;
+	const active = items.findIndex((item) => item.status === "in_progress");
+	const focus = active >= 0 ? active : items.findIndex((item) => item.status === "pending");
+	const size = 3;
+	const start = all ? 0 : Math.max(0, Math.min(focus < 0 ? items.length : focus - 1, items.length - size));
+	const visible = items.slice(start, all ? undefined : start + size);
+	const prefix = !live ? "未完成" : active >= 0 ? "进行中" : "下一项";
+	return {
+		done,
+		summary: focus < 0 ? "全部完成" : `${prefix} · ${items[focus]?.step}`,
+		overflow: items.length > size,
+		rows: visible.map(({ step, status, description }, i) => ({
+			number: start + i + 1,
+			step,
+			description,
+			completed: status === "completed",
+			highlight: live && start + i === focus,
+			label: !live && status === "in_progress" ? "未完成" : steps[status],
+		})),
+	};
+}
 
 function readTodo(value: unknown) {
 	const todo = value as (TodoSnapshot & { callId?: string }) | undefined;
@@ -19,7 +42,7 @@ function readTodo(value: unknown) {
 }
 
 export type Message =
-	| { id: string; role: "todo"; todo: TodoSnapshot; defaultExpanded: boolean }
+	| { id: string; role: "todo"; todo: TodoSnapshot; live: boolean; defaultExpanded: boolean }
 	| { id: string; role: "user" | "assistant" | "error"; text: string };
 export type Thread = { id: string; title: string; project: string; waiting?: boolean; running?: boolean };
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
@@ -50,6 +73,19 @@ export function messages(
 ) {
 	const rows: Message[] = [];
 	const current = readTodo(state.extensionStates?.["builtin:todo"]);
+	const legacy =
+		current && !current.callId
+			? state.items.findLast(
+					(item) =>
+						item.kind === "assistant" &&
+						item.blocks.some(
+							(block) =>
+								block.type === "toolCall" &&
+								block.name === "update_plan" &&
+								(state.tools?.[block.toolCallId]?.status ?? "done") === "done",
+						),
+				)
+			: undefined;
 	const plans = new Map<string, TodoSnapshot>();
 	for (const tool of Object.values(state.tools ?? {})) {
 		const id = tool.parentToolCallId ?? tool.toolCallId;
@@ -63,11 +99,13 @@ export function messages(
 		const snapshot = todo;
 		todo = undefined;
 		if (!snapshot?.items.length) return;
-		const live = latest && state.status === "running";
-		const defaultExpanded = latest && snapshot.items.some((item) => item.status !== "completed");
-		const index = !live && answer ? rows.length - 1 : rows.length;
+		let index = rows.length;
+		while (rows[index - 1]?.role === "error") index--;
+		const live = latest && state.status === "running" && index === rows.length;
+		const defaultExpanded = live && snapshot.items.some((item) => item.status !== "completed");
+		if (rows[index - 1]?.role === "assistant") index--;
 		const id = `todo:${turn}:${defaultExpanded ? "active" : "history"}`;
-		rows.splice(index, 0, { id, role: "todo", todo: snapshot, defaultExpanded });
+		rows.splice(index, 0, { id, role: "todo", todo: snapshot, live, defaultExpanded });
 	}
 	for (const item of state.items) {
 		if (item.kind === "user") {
@@ -91,6 +129,7 @@ export function messages(
 					if (snapshot) todo = readTodo(snapshot);
 				} else if (block.type === "text") text += block.text;
 			}
+			if (item === legacy) todo = current;
 			if (text.trim()) {
 				if (answer) answer.text += `\n\n${text}`;
 				else {
@@ -108,7 +147,6 @@ export function messages(
 			}
 		}
 	}
-	if (current && !current.callId) todo = current;
 	if (state.lastRunOutcome === "error" && rows.at(-1)?.role !== "error") {
 		rows.push({ id: "last-run-error", role: "error", text: "本次回复未完成" });
 		answer = undefined;

@@ -107,6 +107,11 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 						<ToolWaitLabel names={waiting} />
 					) : (
 						<>
+							{group.taskTitle && (
+								<span className="max-w-[55%] truncate font-medium text-foreground" title={group.taskTitle}>
+									{group.taskTitle}
+								</span>
+							)}
 							<span className="truncate">{summary || (running ? t("chat.working") : t("chat.thought"))}</span>
 							{calls > 0 && (
 								<span className="shrink-0 text-xs tabular-nums">· {t("tools.calls", { count: calls })}</span>
@@ -153,6 +158,7 @@ export const ProcessGroup = memo(
 		a.pending === b.pending &&
 		a.cwd === b.cwd &&
 		a.onToggle === b.onToggle &&
+		a.group.taskTitle === b.group.taskTitle &&
 		a.group.live === b.group.live &&
 		a.group.steps.length === b.group.steps.length &&
 		a.group.steps.every((s, i) => sameStep(s, b.group.steps[i])) &&

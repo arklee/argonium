@@ -156,6 +156,72 @@ const turnFrom = (items: AssistantItem[], tools: Tools = {}, running = false): T
 	build(items, tools, running).find((s) => s.type === "turn")!.turn;
 
 describe("buildSegments", () => {
+	it("keeps task changes between adjacent calls visible as activity boundaries", () => {
+		const tools: Tools = {};
+		for (const id of ["a", "b"]) {
+			tools[id] = {
+				name: "update_plan",
+				toolCallId: id,
+				args: {},
+				status: "done",
+				todo: { items: [{ id, step: `Step ${id}`, status: "in_progress" }] },
+			};
+		}
+		const turn = turnFrom(
+			[
+				assistant("msg", [
+					call("before"),
+					call("a", "update_plan"),
+					call("one"),
+					call("two"),
+					call("b", "update_plan"),
+					call("three"),
+					text("update"),
+					call("four"),
+				]),
+			],
+			tools,
+		);
+		expect(
+			turn.entries.flatMap((entry) =>
+				entry.type === "group" ? [[entry.group.taskTitle, entry.group.steps.length]] : [],
+			),
+		).toEqual([
+			[undefined, 1],
+			["Step a", 2],
+			["Step b", 1],
+			[undefined, 1],
+		]);
+	});
+
+	it("keeps a multi-block reply below the card from streaming through completion or interruption", () => {
+		const tools: Tools = {
+			plan: {
+				name: "update_plan",
+				toolCallId: "plan",
+				args: {},
+				status: "done",
+				todo: { items: [{ step: "work", status: "pending" }] },
+			},
+		};
+		for (const [running, streaming] of [
+			[true, true],
+			[true, false],
+			[false, false],
+		] as const) {
+			const segments = build(
+				[assistant("msg", [text("intro"), call("plan", "update_plan"), text("answer"), text("more")], { streaming })],
+				tools,
+				running,
+			);
+			expect(
+				projectRows(segments)
+					.rows.slice(0, 4)
+					.map((r) => r.kind),
+			).toEqual(["reply", "todo", "reply", "reply"]);
+		}
+	});
+
 	it("follows each turn with one task card, leaving its answer and the working line below", () => {
 		const tools: Tools = {};
 		for (const id of ["first", "second", "next"]) {
@@ -198,6 +264,14 @@ describe("buildSegments", () => {
 		const segments = build([assistant("a", [call("a", "edit_tasks"), call("b", "edit_tasks")])], tools);
 		expect(projectRows(segments).rows.map((r) => r.kind)).toEqual(["group", "footer"]);
 		expect(turnCalls((segments[0] as { turn: Turn }).turn).map((c) => c.toolCallId)).toEqual(["b"]);
+	});
+
+	it("avoids a temporary activity row while a task mutation is in flight, but shows errors", () => {
+		const items = [assistant("a", [call("a", "edit_tasks")])];
+		const tools: Tools = { a: { name: "edit_tasks", toolCallId: "a", args: {}, status: "running" } };
+		expect(projectRows(build(items, tools, true)).rows).toEqual([]);
+		tools.a!.status = "error";
+		expect(projectRows(build(items, tools, true)).rows.map((row) => row.kind)).toEqual(["group"]);
 	});
 
 	it("folds process reads into the originating command, retaining errors and compact legacy polls", () => {
