@@ -1,3 +1,4 @@
+import { isJobNotice } from "@/lib/transcript/jobs";
 import type { Row, RowKind } from "@/lib/transcript/types";
 
 /**
@@ -31,5 +32,6 @@ const BELOW: Record<RowKind, number> = {
 /** Top padding of a row in px; the first row clears the window's top edge. */
 export function rowGap(row: Row, previous: Row | undefined): number {
 	if (!previous) return 28;
-	return Math.max(BELOW[previous.kind], ABOVE[row.kind]);
+	const above = row.kind === "notice" && isJobNotice(row.item) ? ABOVE.turnNotice : ABOVE[row.kind];
+	return Math.max(BELOW[previous.kind], above);
 }

@@ -2,7 +2,7 @@
 
 > 设计评审，2026-12-20。「核查结果」记录改动前的行为，不是当前故障清单。以下除已实施部分外仍为设计建议。现状见[网关](gateway.md#目标与任务清单)和[进度卡](task-progress.md)。
 
-**本轮已实施：** [规划隔离](../packages/gateway/src/plan-workflow.test.ts)限制方案写入、工具声明和过期调用；[目标等待](../packages/gateway/src/goal-wait.test.ts)在原运行内接收后台子代理和显式标记 `goal_wait: true` 的命令报告。仅有 `run_in_background: true` 仍是订阅通知，不等于要求等到退出。等待超过 10 分钟暂停，不额外请求总结。
+**本轮已实施：** [规划隔离](../packages/gateway/src/plan-workflow.test.ts)限制方案写入、工具声明和过期调用；[目标等待](../packages/gateway/src/goal-wait.test.ts)在原运行内接收后台子代理和显式标记 `goal_wait: true` 的命令报告。仅有 `run_in_background: true` 不要求等到退出，也不会另起回复。等待超过 10 分钟暂停，不额外请求总结。
 
 **仍待实施：** 统一展示等待原因和后台活动、按阶段精简普通请求、方案交接、目标与清单的归属校验、工具改名。尚不能凭一张未完成的旧清单拒绝当前目标完成。
 

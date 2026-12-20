@@ -1281,6 +1281,9 @@ export interface SessionJob {
 	endedAt?: number;
 	tty: boolean;
 	background: boolean;
+	/** Explicit collection, current reply only, or permission to wake an idle session. */
+	completion?: "collect" | "steer" | "notify";
+	uncollected?: boolean;
 	status: "running" | "stopped" | "failed" | "exited";
 	exitCode?: number;
 	error?: string;

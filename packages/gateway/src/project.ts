@@ -39,7 +39,7 @@ export interface DurableView {
 export const USER_ENTRY = "argonium.user";
 /** Word from outside the conversation (a background job ended): the model reads it as input, people see a notice. */
 export const JOB_ENTRY = "argonium.job";
-export function isShellNotice(entry?: { kind: string; data?: unknown }) {
+export function isShellNotice(entry?: { kind?: unknown; data?: unknown }) {
 	return entry?.kind === JOB_ENTRY && (entry.data as { shell?: unknown } | undefined)?.shell === true;
 }
 export function isUserEntry(entry: { kind: string; model?: readonly DurableMessage[] }) {
@@ -284,7 +284,13 @@ export function projectSession(
 			continue;
 		}
 		if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") contextTokens = null;
-		const message = entry.model?.[entry.model.length - 1];
+		// A late, turn-local completion is retained for the UI only. It must never
+		// appear as input to another question or advance the model's output cursor.
+		const receipt =
+			entry.kind === JOB_ENTRY ? (entry.data as { receipt?: string; timestamp?: number } | undefined) : undefined;
+		const message =
+			entry.model?.[entry.model.length - 1] ??
+			(receipt?.receipt ? { role: "user", content: receipt.receipt, timestamp: receipt.timestamp } : undefined);
 		if (!message) continue;
 		const entryId = String(entry.id);
 		if (isUserEntry(entry)) {
@@ -394,12 +400,26 @@ export function projectSession(
 				};
 			}
 		} else if (entry.kind === JOB_ENTRY) {
+			const about = entry.data as
+				| {
+						subagent?: unknown;
+						held?: unknown;
+						event?: unknown;
+						jobIds?: string[];
+						calls?: Record<string, string>;
+						callId?: string;
+				  }
+				| undefined;
 			// Separate by trusted block boundaries, never by a header that a command could print.
 			const shell =
 				isShellNotice(entry) && Array.isArray(message.content)
-					? message.content.map((block) => noticeText(textOf([block]).trimStart()))
+					? message.content.map((block, i) => {
+							const id = about?.jobIds?.[i];
+							const toolCallId = id ? about?.calls?.[id] : about?.callId;
+							return { ...noticeText(textOf([block]).trimStart()), ...(toolCallId && { toolCallId }) };
+						})
 					: undefined;
-			const about = entry.data as { subagent?: unknown; held?: unknown; event?: unknown } | undefined;
+			const first = shell?.[0];
 			items.push({
 				kind: "notice",
 				id: unique(`n${entryId}`),
@@ -414,8 +434,12 @@ export function projectSession(
 							},
 						}
 					: { variant: "info" as const }),
-				...(shell?.[0] ?? noticeText(textOf(message.content))),
-				...(shell ? { shell: { additional: shell.slice(1) } } : {}),
+				...(first ? { title: first.title, text: first.text } : noticeText(textOf(message.content))),
+				...(shell
+					? { shell: { toolCallId: first?.toolCallId, additional: shell.slice(1) } }
+					: about?.callId
+						? { shell: { toolCallId: about.callId, passive: true, additional: [] } }
+						: {}),
 				timestamp: message.timestamp ?? 0,
 			});
 		} else if (entry.kind === "pi.compaction" || entry.kind === "pi.reset") {
@@ -492,6 +516,8 @@ export function projectSession(
 			sandboxed: job.sandboxed,
 			tty: !!job.tty,
 			background: job.background,
+			...(job.completion ? { completion: job.completion } : {}),
+			...(job.uncollected ? { uncollected: true } : {}),
 			status,
 			...(job.end?.kind === "exited" && job.end.exitCode !== null ? { exitCode: job.end.exitCode } : {}),
 			...(job.end?.kind === "failed" ? { error: job.end.message } : {}),

@@ -148,11 +148,12 @@ description: Review the current git diff for missing tests and risky behavior.
 | --------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
 | 已拿到结果                                                            | `background: false`                       | 本次调用直接返回，不再通知。                                                       |
 | 前台等待到期（默认 120 秒，最多 600 秒）                              | `background: true, completion: "collect"` | 更新原命令和任务面板。即使失败，也不投递消息、不唤醒模型；用 `job_output` 取结果。 |
-| 主对话明确 `run_in_background: true`（先观察约 1 秒）或用户手动转后台 | `background: true, completion: "notify"`  | 未被领取的结果可唤醒模型。子代理自己启动的命令只供它领取，不单独叫醒父会话。       |
+| 主对话 `run_in_background: true`（先观察约 1 秒）或用户手动转后台     | `background: true, completion: "steer"`   | 原回复还在执行工具时可供下一步读取；否则只留记录，输出仍可领取。不会启动新回复。 |
+| 用户要求稍后汇报，主对话同时传 `run_in_background: true` 和 `wake_on_completion: true` | `background: true, completion: "notify"` | 未被领取的结果可以唤醒原分支。 |
 
-**结果归谁。** `notify` 任务退出时，正在 `job_output` 等待的调用优先。否则，[投递逻辑](../packages/gateway/src/job-delivery.ts)将同一分支尚未送达的结果合成一条 `steer`，不合并用户消息。模型在工具调用里主动收取时，按任务 ID 在同一事务里撤回对应片段，保留其他任务。已进入历史的通知不撤回。最多内联 2 KiB 未读输出；更长的只报状态和读取方式，不移动输出游标。空闲时，显式订阅的任务仍能各自触发回复，不用定时器猜哪些任务属于同一批。
+**结果归谁。** 正在用 `job_output` 等待的调用优先。[投递逻辑](../packages/gateway/src/job-delivery.ts)用本轮第一条输入标识原回复。`steer` 在工具执行期间走 Durable 的 `write`，避免最终答复边界把排队输入变成新请求。`notify` 才使用可唤醒的输入。不同策略不混批，不合并用户消息。主动领取时，按任务 ID 在同一事务里撤回排队片段，保留其他任务。已进入历史的通知不撤回。最多内联 2 KiB 未读输出；更长的只报状态和读取方式，不移动输出游标。
 
-用户已切到别的分支时，`notify` 只在原分支写入通知，不自动唤醒模型。任务面板仍可查看整个会话的任务。子代理报告仍交给父会话当前分支。静默时只 `write` 一条提示。用户停止回复设置 `jobsQuiet`。下次普通输入会解除静默，用户也可以显式交付暂留的子代理报告。用户手动停止的通知型任务只记提示，模型自己停止的命令不会额外通知。
+切换分支后只在原分支记结果。停止回复会撤销已有命令的唤醒权限；下次普通输入解除会话静默，不重新订阅旧命令。手动停止进程只记提示，模型自己停止的命令不另发通知。子代理启动的命令只供它领取，不单独叫醒父会话。`/goal` 的 `goal_wait` 仍走原目标内的等待和预算，不允许独立唤醒。
 
 **设计依据。** 参照 Codex 将[进程结束事件](https://github.com/openai/codex/blob/da12e6345b41db623b20b8b1256df4de1f6aa61c/codex-rs/core/src/unified_exec/async_watcher.rs#L308-L357)与[供后续请求使用的状态摘要](https://github.com/openai/codex/blob/da12e6345b41db623b20b8b1256df4de1f6aa61c/codex-rs/core/src/context/world_state/command_sessions.rs#L73-L139)分开，保留 Argonium 自己的等待时间和工具名。DeepSeek Harness 会[把等待超时转成作业](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/shell/tool-bash/src/index.ts#L403-L471)，[默认允许空闲唤醒](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/jobs/tool-jobs/src/index.ts#L352-L427)。这里仅对显式通知采用它的[先取走就撤回](https://github.com/deepseek-ai/deepseek-harness/blob/9e7a0955611d0ce6ad198b8b750cbb90ee1d120b/packages/jobs/tool-jobs/src/index.ts#L522-L531)做法。行为测试见[进程](../packages/gateway/src/exec/jobs.test.ts)和[对话](../packages/gateway/src/job-branch.test.ts)。
 

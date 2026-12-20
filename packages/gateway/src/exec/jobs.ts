@@ -40,8 +40,8 @@ export type JobEnd =
 	| { kind: "killed"; by: "model" | "user" | "abort" | "session" | "shutdown" }
 	| { kind: "failed"; message: string };
 
-/** Letting a foreground wait expire does not subscribe the conversation to a new turn. */
-export type Completion = "collect" | "notify";
+/** Only notify may start another reply. Steer feeds an existing reply, collect waits for job_output. */
+export type Completion = "collect" | "steer" | "notify";
 
 export interface JobInfo {
 	id: string;
@@ -56,10 +56,14 @@ export interface JobInfo {
 	/** Detached from the original call, regardless of who will collect the result. */
 	background: boolean;
 	completion?: Completion;
+	/** First input stays stable across every generation and tool round of one reply. */
+	submission?: number;
 	/** A command launched in a metered turn must not start an ordinary reply later. */
 	passive?: boolean;
 	/** Terminal status still available for collection, even for a command with no output. */
 	uncollected?: boolean;
+	/** A completion notice was delivered (or is in flight) for this job. */
+	notified?: boolean;
 	/** The file every byte of output goes to. */
 	logPath: string;
 	/** Bytes of output so far. */
@@ -363,6 +367,11 @@ export class JobManager {
 		const job = this.jobs.get(id);
 		if (!job) return undefined;
 		if (job.end) job.collected = true;
+		if (!job.notified && job.notice?.read) {
+			const reserved = job.notice.read;
+			job.notice.read = undefined;
+			return reserved;
+		}
 		const from = Math.max(job.cursor, job.dropped);
 		const skippedBytes = from - job.cursor;
 		if (skippedBytes) {
@@ -378,13 +387,31 @@ export class JobManager {
 	/** Reserve a small final read for delivery. Larger results stay at the cursor for job_output. */
 	notify(id: string, inlineBytes: number, send: (read?: JobRead) => Promise<boolean>) {
 		const job = this.jobs.get(id);
-		if (!job?.end || job.completion !== "notify" || job.notice || job.collected || job.outputWaiters) return;
+		if (
+			!job?.end ||
+			!job.completion ||
+			job.completion === "collect" ||
+			job.notice ||
+			job.collected ||
+			job.outputWaiters
+		)
+			return;
+		job.notified = true;
 		const read = job.bytes - job.cursor <= inlineBytes ? this.read(id) : undefined;
 		const sent = send(read).then((ok) => {
-			if (!ok) job.collected = false;
+			if (!ok) this.releaseNotice(id);
 			return ok;
 		});
 		job.notice = { sent, read };
+	}
+
+	/** A UI-only receipt does not consume the inline read reserved for the model. */
+	releaseNotice(id: string) {
+		const job = this.jobs.get(id);
+		if (!job?.notice) return;
+		job.collected = false;
+		job.notified = false;
+		this.changed(job.sessionId);
 	}
 
 	/** A tool racing a notice waits only for admission, never for the model to answer it. */
@@ -392,8 +419,9 @@ export class JobManager {
 		const job = this.jobs.get(id);
 		const notice = job?.notice;
 		if (job && notice) {
-			const reclaimed = !(await notice.sent) || (await withdraw());
+			const reclaimed = !(await notice.sent) || !job.notified || (await withdraw());
 			job.notice = undefined;
+			if (reclaimed) job.notified = false;
 			if (reclaimed && notice.read) {
 				const read = notice.read;
 				notice.read = undefined;
@@ -452,13 +480,21 @@ export class JobManager {
 	}
 
 	/** The model was told the job goes on without it. */
-	markBackground(id: string, completion: Completion, passive = false) {
+	markBackground(id: string, completion: Completion, passive = false, submission?: number) {
 		const job = this.jobs.get(id);
 		if (!job || job.end || job.completion) return;
 		clearTimeout(job.reveal);
 		job.completion = completion;
+		job.submission = submission;
 		if (passive) job.passive = true;
 		this.changed(job.sessionId);
+	}
+
+	/** Stopping a reply revokes its jobs' wake permission, even after a new prompt clears jobsQuiet. */
+	silence(sessionId: string) {
+		for (const job of this.jobs.values()) {
+			if (job.sessionId === sessionId) job.passive = true;
+		}
 	}
 
 	/** Stop a job's whole process tree. False when there is no such running job. */
@@ -586,8 +622,10 @@ const infoOf = (job: Job): JobInfo => ({
 	visible: job.visible,
 	background: job.completion !== undefined,
 	completion: job.completion,
+	submission: job.submission,
 	...(job.passive ? { passive: true } : {}),
 	uncollected: uncollected(job),
+	...(job.notified ? { notified: true } : {}),
 	logPath: job.logPath,
 	bytes: job.bytes,
 	permissionMode: job.permissionMode,

@@ -9,6 +9,7 @@
  */
 
 import type { TodoSnapshot, ToolCallState, ToolDisplay, TranscriptItem } from "@argonium/shared";
+import type { Completion } from "./jobs";
 
 export type AssistantItem = Extract<TranscriptItem, { kind: "assistant" }>;
 export type UserItem = Extract<TranscriptItem, { kind: "user" }>;
@@ -22,6 +23,8 @@ export type Tools = Record<string, ToolCallState>;
  */
 export interface CallRef {
 	toolCallId: string;
+	/** Late command evidence, not part of the tool's original return value. */
+	completion?: Completion;
 	name: string;
 	args: unknown;
 	argsText?: string;
@@ -111,7 +114,7 @@ export interface Turn {
 }
 
 /** A transcript item that is not part of a turn. */
-export type Segment = { type: "item"; item: UserItem | NoticeItem } | { type: "turn"; turn: Turn };
+export type Segment = { type: "item"; item: UserItem | NoticeItem; hidden?: boolean } | { type: "turn"; turn: Turn };
 
 export interface BuildOptions {
 	/** The session is running: the last turn (if it is the last segment) is "running". */

@@ -1,13 +1,16 @@
-import { Bot, CheckCircle2, ChevronRight, CircleAlert, Info, Layers, TerminalSquare } from "lucide-react";
+import { TerminalLg } from "@openai/apps-sdk-ui/components/Icon";
+import { Bot, ChevronRight, CircleAlert, Info, Layers, TerminalSquare } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnsiBlock } from "@/components/AnsiBlock";
 import { Collapse } from "@/components/Collapse";
 import { SubagentNotice } from "@/components/subagents/SubagentNotice";
 import { MessagePresentation } from "@/gui/adapters/renderers";
+import { jobParts, jobResult } from "@/lib/transcript/jobs";
 import type { NoticeItem } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
-import { JobNotice, jobResult } from "./JobNotice";
+import { JobNotice } from "./JobNotice";
+import { PROCESS_ROW, PROCESS_ROW_HOVER } from "./row";
 
 const NOTICE_ICON = {
 	compaction: Layers,
@@ -35,31 +38,45 @@ export function Notice({ item }: { item: NoticeItem }) {
 function JobBatch({ item }: { item: NoticeItem }) {
 	const { t } = useTranslation();
 	const [open, setOpen] = useState(false);
-	const jobs = [{ title: item.title, text: item.text }, ...item.shell!.additional];
-	const failed = jobs.filter((job) => jobResult(job.title)?.status !== "completed").length;
+	const jobs = jobParts(item);
+	const statuses = jobs.map((job) => jobResult(job.title)?.status);
+	const stopped = statuses.filter((status) => status === "stopped" || status === "restarted").length;
+	const failed = jobs.length - stopped - statuses.filter((status) => status === "completed").length;
 	return (
-		<div className="rounded-xl border bg-muted/20 text-[13px]">
+		<div>
 			<button
 				type="button"
 				aria-expanded={open}
 				onClick={() => setOpen(!open)}
-				className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 font-medium hover:bg-muted/50"
+				className={cn(PROCESS_ROW, PROCESS_ROW_HOVER)}
 			>
 				{failed ? (
-					<CircleAlert className="size-4 text-destructive" />
+					<CircleAlert className="size-[15px] shrink-0 text-destructive" />
 				) : (
-					<CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+					<TerminalLg aria-hidden="true" className="size-[15px] shrink-0" />
 				)}
-				{failed
-					? t("jobs.notice.batchFailed", { count: jobs.length, failed: String(failed) })
-					: t("jobs.notice.batch", { count: jobs.length })}
+				<span className="truncate">
+					{failed
+						? t("jobs.notice.batchFailed", { count: jobs.length, failed: String(failed) })
+						: stopped
+							? t("jobs.notice.batchStopped", { count: jobs.length, stopped: String(stopped) })
+							: t("jobs.notice.batch", { count: jobs.length })}
+				</span>
 				<ChevronRight
-					className={cn("ml-auto size-3.5 text-muted-foreground transition-transform", open && "rotate-90")}
+					className={cn("ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
 				/>
 			</button>
-			<Collapse open={open} className="space-y-1 px-2 pb-2">
+			<Collapse open={open} className="my-1 ml-1.5 space-y-0.5 border-l border-border/80 pl-4">
 				{jobs.map((job) => (
-					<Notice key={job.title} item={{ ...item, ...job, shell: undefined }} />
+					<Notice
+						key={job.title}
+						item={{
+							...item,
+							title: job.title,
+							text: job.text,
+							shell: { toolCallId: job.toolCallId, additional: [] },
+						}}
+					/>
 				))}
 			</Collapse>
 		</div>

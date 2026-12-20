@@ -2,14 +2,16 @@ import { createEmptySessionState, type SessionJob } from "@argonium/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { setLanguagePreference } from "@/i18n";
+import { openLog } from "@/lib/job-log";
+import { jobResult } from "@/lib/transcript/jobs";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import { useApp } from "@/stores/app";
 import { useSidePanel } from "@/stores/side-panel";
 import * as disclosure from "./Collapse";
-import { JobDock, openLog } from "./JobsPanel";
+import { JobDock, JobsPanel } from "./JobsPanel";
 import { SubagentDock } from "./subagents/SubagentDock";
 import { taskDeadlines } from "./TaskDock";
-import { jobResult } from "./transcript/JobNotice";
+import { ToolCallCard } from "./ToolCallCard";
 import { Notice } from "./transcript/Notice";
 
 vi.mock("@/stores/app", async (original) => {
@@ -144,9 +146,41 @@ it("renders the three historical job headers as localized outcomes, not raw exit
 		expect(html).toContain(status);
 		expect(html).toContain(duration);
 		expect(html).toContain('aria-expanded="false"');
+		expect(html).not.toMatch(/text-emerald|rounded-xl border/);
 		expect(html.includes("运行测试")).toBe(title.includes(job.id));
 		for (const raw of ["exit code", "退出码", "background job", "$ bun test", job.id]) expect(html).not.toContain(raw);
 	}
+});
+
+it("keeps late batch output and links the live log only for the matching launch", async () => {
+	await setLanguagePreference("zh-CN");
+	const title = "[background job bdddf2 ended after 8s] [exit code: 0]";
+	const notice = { kind: "notice", variant: "info", id: "n", title, timestamp: 8000 } as const;
+	const completion = { ...jobResult(title)!, notice, text: "late output" };
+	const ended = { ...job, status: "exited" as const, endedAt: 8001 };
+	useApp.setState({ activeSessionId: session.sessionId, sessionStates: { parent: { ...session, jobs: [ended] } } });
+	const render = (toolCallId: string) =>
+		renderToStaticMarkup(
+			<TranscriptSessionContext.Provider value="parent">
+				<ToolCallCard
+					evidenceOnly
+					call={{
+						toolCallId,
+						name: "bash",
+						args: {},
+						display: { kind: "shell", title: "bash", command: "bun test" },
+						completion,
+					}}
+					tool={{ toolCallId, name: "bash", args: {}, status: "done", output: "early output" }}
+				/>
+			</TranscriptSessionContext.Provider>,
+		);
+	const html = render("call");
+	expect(html).toContain("late output");
+	expect(html).toContain("early output");
+	expect(html).toContain("日志");
+	expect(html).not.toContain("后台命令已完成");
+	expect(render("different")).not.toContain("日志");
 });
 
 it("collapses one batch of shell results without hiding a failed check", async () => {
@@ -165,6 +199,48 @@ it("collapses one batch of shell results without hiding a failed check", async (
 		expect(expanded).toContain("7 秒");
 		expect(expanded.includes("后台命令执行失败")).toBe(code !== 0);
 	}
+});
+
+it("does not leak batch item.text into child notices without text and treats stopped jobs as non-failed", async () => {
+	await setLanguagePreference("zh-CN");
+	const { Collapse } = disclosure;
+	const item = {
+		kind: "notice" as const,
+		variant: "info" as const,
+		title: "[background job bdddf2 ended after 8s] [exit code: 0]",
+		text: "first-only-output",
+		shell: {
+			additional: [{ title: "[background job a9af9b ended after 7s] [stopped by the user]" }],
+		},
+		id: "n",
+		timestamp: 9000,
+	};
+	const html = renderToStaticMarkup(<Notice item={item} />);
+	expect(html).toContain("2 条后台命令中有 1 条已停止");
+	expect(html).not.toContain("text-destructive");
+	vi.spyOn(disclosure, "Collapse").mockImplementation((props) => <Collapse {...props} open />);
+	const expanded = renderToStaticMarkup(<Notice item={item} />);
+	expect(expanded.match(/first-only-output/g)).toHaveLength(1);
+});
+
+it("distinguishes collect and uncollected jobs in JobsPanel", async () => {
+	await setLanguagePreference("zh-CN");
+	const collectRunning = { ...job, id: "c11111", completion: "collect" as const };
+	const uncollectedDone = {
+		...job,
+		id: "c22222",
+		status: "exited" as const,
+		endedAt: 5000,
+		completion: "collect" as const,
+		uncollected: true,
+	};
+	useApp.setState({
+		activeSessionId: session.sessionId,
+		sessionStates: { parent: { ...session, jobs: [collectRunning, uncollectedDone] } },
+	});
+	const html = renderToStaticMarkup(<JobsPanel />);
+	expect(html).toContain("后台 · 待收取");
+	expect(html).toContain("未收取");
 });
 
 it("distinguishes stops and interruptions without claiming unknown notices are successes", () => {

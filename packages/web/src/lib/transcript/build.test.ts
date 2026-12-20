@@ -11,6 +11,7 @@ import {
 	turnDiffFor,
 } from "./build";
 import { clearTranscriptCache, transcriptCache } from "./cache";
+import { executionRequests } from "./execution";
 
 import { projectRows } from "./rows";
 import type { AssistantItem, CallRef, NoticeItem, Tools, Turn } from "./types";
@@ -43,6 +44,86 @@ describe("incremental projection", () => {
 		}
 		return { frame };
 	}
+	const shell = (id: string) => ({
+		...call(id, "bash"),
+		display: { kind: "shell" as const, title: "bash", command: "bun test" },
+	});
+	const receipt: NoticeItem = {
+		kind: "notice",
+		id: "job",
+		variant: "info",
+		title: "[background job abcdef ended after 8s] [exit code: 0]",
+		timestamp: 9000,
+		text: "result A",
+		shell: { toolCallId: "cmd", additional: [] },
+	};
+	it("folds linked successes without splitting calls or dropping mixed-batch failures", () => {
+		const { frame } = scenario();
+		const start = assistant("a", [shell("cmd"), shell("other")], { stopReason: "toolUse" });
+		const end = assistant("b", [call("read")], { stopReason: "stop" });
+		frame([start], true);
+		const { rows } = frame([start, receipt, end]);
+		expect(rows.map((row) => row.kind)).toEqual(["group", "footer"]);
+		expect(rows[0]).toMatchObject({ group: { steps: [{ call: { completion: { text: "result A" } } }, {}, {}] } });
+		const failure = { title: "[background job 123456 ended after 3s] [exit code: 1]", toolCallId: "other" };
+		const batch = { ...receipt, shell: { toolCallId: "cmd", additional: [failure] } };
+		const mixed = frame([start, batch, end]);
+		expect(mixed.rows[1]).toMatchObject({
+			kind: "turnNotice",
+			item: { title: failure.title, text: undefined, shell: { toolCallId: "other", additional: [] } },
+		});
+		expect(batch.shell.additional).toEqual([failure]);
+		const late = { ...failure, title: "[background job 123456 ended after 3s] [exit code: 0]", text: "result B" };
+		const success = { ...receipt, shell: { toolCallId: "cmd", additional: [late] } };
+		const other = {
+			...shell("other"),
+			status: "done" as const,
+			process: { id: 0x123456, startedAt: 6000, durationMs: 3001, status: "exited" as const, output: "" },
+		};
+		const completed = frame([start, success, end], false, { other });
+		expect(completed.rows[0]).toMatchObject({
+			group: { steps: [{}, { call: { completion: { text: "result B" } } }, {}] },
+		});
+	});
+	it("keeps passive evidence on the owner, without waking a final answer or splitting a later tool loop", () => {
+		const { frame } = scenario();
+		const passive = { ...receipt, shell: { ...receipt.shell!, passive: true } };
+		const start = [
+			user("one"),
+			assistant("answer", [shell("cmd"), text("done")], { stopReason: "stop", completedAt: 50 }),
+		];
+		frame(start);
+		const idle = frame([...start, passive], true);
+		expect(idle.rows.map((r) => r.kind)).toEqual(["user", "group", "reply", "footer", "status"]);
+		expect(idle.rows[2]).toMatchObject({ reply: { final: true }, turn: { status: "done", workMs: 49 } });
+		const later = [...start, user("two"), assistant("next", [call("first")], { stopReason: "toolUse" })];
+		frame(later, true);
+		frame([...later, passive], true);
+		const { rows } = frame([...later, passive, assistant("last", [call("second")])]);
+		const groups = rows.filter((r) => r.kind === "group");
+		expect(groups).toHaveLength(2);
+		expect(groups[1]?.group.steps).toHaveLength(2);
+		expect(executionRequests(groups[0]!.turn, {})[0]?.calls[0]?.call.completion?.text).toBe("result A");
+	});
+	it("requires a visible earlier launch and a unique completed process for legacy results", () => {
+		const { frame } = scenario();
+		const start = assistant("a", [shell("cmd"), shell("duplicate")], { stopReason: "stop" });
+		const legacy = { ...receipt, shell: undefined };
+		const process = { id: 0xabcdef, startedAt: 1, status: "exited" as const, output: "" };
+		const cmd = { ...shell("cmd"), status: "done" as const, process };
+		const live = { ...cmd, process: { ...process, status: "running" as const } };
+		const linked = [start, receipt];
+		expect(frame(linked, false, { cmd: live }).rows.some((r) => r.kind === "turnNotice")).toBe(true);
+		expect(frame(linked, false, { cmd }).rows.some((r) => r.kind === "turnNotice")).toBe(false);
+		const items = [start, legacy];
+		expect(frame(items).rows.at(-1)?.kind).toBe("notice");
+		expect(frame(items, false, { cmd }).rows.at(-1)?.kind).toBe("footer");
+		const duplicate = { ...cmd, toolCallId: "duplicate" };
+		expect(frame(items, false, { cmd, duplicate }).rows.at(-1)?.kind).toBe("notice");
+		expect(frame([receipt, start], false, { cmd }).rows[0]?.kind).toBe("notice");
+		const bad = { ...receipt, shell: { toolCallId: "unknown", additional: [] } };
+		expect(frame([start, bad], false, { cmd }).rows.some((r) => r.kind === "turnNotice")).toBe(true);
+	});
 	it("refolds polls in later turns once their command reports a process", () => {
 		const { frame } = scenario();
 		const items = [
@@ -307,6 +388,38 @@ describe("buildSegments", () => {
 		expect(shown({ ...tools, cmd: { ...tools.cmd!, process: undefined } })).toEqual(["call:cmd", "call:p1"]);
 		expect(shown({ ...tools, p2: { ...tools.p2!, status: "error" } })).toEqual(["call:cmd", "call:p2"]);
 		expect(shown({ ...tools, root: { ...tools.root!, status: "error" } })).toEqual(["call:cmd", "call:root"]);
+	});
+
+	it("keeps active and result-bearing job_output calls visible while folding bare still-running polls", () => {
+		const items = [
+			assistant("a", [
+				call("cmd", "bash"),
+				call("wait", "job_output"),
+				call("poll", "job_output"),
+				call("done", "job_output"),
+			]),
+		];
+		const base = {
+			name: "job_output",
+			args: { job_id: "00002a" },
+			display: { kind: "process" as const, title: "job_output", action: "poll" as const, processId: 42 },
+		};
+		const tools: Tools = {
+			cmd: {
+				toolCallId: "cmd",
+				name: "bash",
+				args: { command: "sleep 3" },
+				status: "done",
+				process: { id: 42, startedAt: 1, status: "running", output: "" },
+			},
+			wait: { ...base, toolCallId: "wait", status: "running" },
+			poll: { ...base, toolCallId: "poll", status: "done", output: "[still running, 12s so far]" },
+			done: { ...base, toolCallId: "done", status: "done", output: "late\n[exit code: 7]" },
+		};
+		const keys = turnFrom(items, tools).entries.flatMap((e) =>
+			e.type === "group" ? e.group.steps.map((s) => s.key) : [],
+		);
+		expect(keys).toEqual(["call:cmd", "call:wait", "call:done"]);
 	});
 	it.each([
 		{ name: "text separates groups", blocks: [thought("reason"), text("first"), call("a"), text("last")], groups: 2 },

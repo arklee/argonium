@@ -1,6 +1,7 @@
 import type { FileDiff, SessionState, TodoSnapshot, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
 import { resolveFilePaths } from "@/lib/file-links";
 import { childToolsOf, displayFor } from "@/tools/registry";
+import { isJobNotice, type JobLinks, linkJobs } from "./jobs";
 import { combineReplacements } from "./review";
 import type {
 	AssistantItem,
@@ -25,7 +26,8 @@ import type {
 export function continuesTurn(item: TranscriptItem): item is NoticeItem {
 	return (
 		item.kind === "notice" &&
-		(!!item.shell || (item.variant === "subagent" && item.subagent?.event === "results" && !item.subagent.held))
+		((!!item.shell && !item.shell.passive) ||
+			(item.variant === "subagent" && item.subagent?.event === "results" && !item.subagent.held))
 	);
 }
 
@@ -36,7 +38,7 @@ function brokeOff(item: AssistantItem): boolean {
 
 /** Builds transcript turns and standalone items from the authoritative item stream. */
 export function buildSegments(items: readonly TranscriptItem[], tools: Tools, options: BuildOptions): Segment[] {
-	return scan(items, tools, options, 0);
+	return scan(items, tools, options, linkJobs(items, tools), 0);
 }
 
 interface Boundary {
@@ -50,6 +52,7 @@ function scan(
 	items: readonly TranscriptItem[],
 	tools: Tools,
 	options: BuildOptions,
+	jobs: JobLinks,
 	index: number,
 	user?: UserItem,
 	bounds?: Boundary[],
@@ -61,7 +64,8 @@ function scan(
 		if (!item) break;
 		if (item.kind !== "assistant") {
 			if (item.kind === "user") user = item;
-			segments.push({ type: "item", item });
+			const remaining = item.kind === "notice" ? jobs.notices.get(item) : undefined;
+			segments.push({ type: "item", item: remaining ?? item, ...(remaining === null && { hidden: true }) });
 			index++;
 			bounds?.push({ start, end: index, user, roots: [] });
 			continue;
@@ -70,7 +74,16 @@ function scan(
 		let lastAssistant: AssistantItem | undefined;
 		for (let next = items[index]; next; next = items[index]) {
 			if (next.kind === "assistant") lastAssistant = next;
-			else if (!(continuesTurn(next) && lastAssistant && !brokeOff(lastAssistant))) break;
+			else {
+				if (next.kind !== "notice" || !lastAssistant || brokeOff(lastAssistant)) break;
+				// A passive receipt in another tool loop isn't a new stretch. After a final reply it
+				// still forms a boundary, even if its evidence is rendered on a much earlier command.
+				const inLoop =
+					lastAssistant.streaming ||
+					lastAssistant.stopReason === "toolUse" ||
+					(!lastAssistant.stopReason && lastAssistant.blocks.some((b) => b.type === "toolCall"));
+				if (!continuesTurn(next) && !(inLoop && jobs.notices.get(next) === null)) break;
+			}
 			parts.push(next);
 			index++;
 		}
@@ -83,7 +96,7 @@ function scan(
 		}
 		segments.push({
 			type: "turn",
-			turn: buildTurn(parts, user, tools, options, options.running && index === items.length),
+			turn: buildTurn(parts, user, tools, options, jobs, options.running && index === items.length),
 		});
 	}
 	return segments;
@@ -95,6 +108,7 @@ interface SegmentProjection {
 	items: readonly TranscriptItem[];
 	tools: Tools;
 	options: BuildOptions;
+	jobs: JobLinks;
 	bounds: Boundary[];
 	segments: Segment[];
 }
@@ -124,9 +138,9 @@ export function projectSegments(
 	options: BuildOptions,
 	previous?: SegmentProjection,
 ): SegmentProjection {
-	const full = () => {
+	const full = (jobs = linkJobs(items, tools)) => {
 		const bounds: Boundary[] = [];
-		return { items, tools, options, bounds, segments: scan(items, tools, options, 0, undefined, bounds) };
+		return { items, tools, options, jobs, bounds, segments: scan(items, tools, options, jobs, 0, undefined, bounds) };
 	};
 	if (
 		!previous ||
@@ -148,6 +162,17 @@ export function projectSegments(
 			items[prefix]?.id !== old[prefix]?.id)
 	)
 		return full();
+	// A completion can update an arbitrarily old call. Keep the streaming path free of job scans.
+	const jobs = previous.jobs;
+	if (items.slice(prefix).some(isJobNotice)) return full();
+	if (previous.tools !== tools && items.some(isJobNotice)) {
+		const next = linkJobs(items, tools);
+		if (next.calls.size !== jobs.calls.size) return full(next);
+		for (const [id, completion] of next.calls) {
+			const before = jobs.calls.get(id);
+			if (before?.notice !== completion.notice || before.id !== completion.id) return full(next);
+		}
+	}
 	const tail = previous.segments.at(-1);
 	const changed = prefix !== items.length;
 	// The old tail may absorb an assistant or a D55 result, or lose its running status.
@@ -162,13 +187,13 @@ export function projectSegments(
 			const parts = items.slice(b.start, b.end) as TurnPart[];
 			segments[i] = {
 				type: "turn",
-				turn: buildTurn(parts, b.user, tools, options, options.running && b.end === items.length),
+				turn: buildTurn(parts, b.user, tools, options, jobs, options.running && b.end === items.length),
 			};
 		}
 	}
 	const last = bounds.at(-1);
-	const suffix = scan(items, tools, options, last?.end ?? 0, last?.user, bounds);
-	return { items, tools, options, bounds, segments: segments.concat(suffix) };
+	const suffix = scan(items, tools, options, jobs, last?.end ?? 0, last?.user, bounds);
+	return { items, tools, options, jobs, bounds, segments: segments.concat(suffix) };
 }
 
 /** One stretch of a turn: from its start (the user message, or the notice that resumed it) to its last message. */
@@ -229,12 +254,19 @@ function sameIds(a: Set<number>, b: Set<number>) {
 	return a.size === b.size && [...a].every((id) => b.has(id));
 }
 
+const STILL_RUNNING = /^\[still running(?:, [^\]]+)?\]$/;
+
 /** A poll of a process whose own row shows its output: hidden ("linked"); repeated empty nested polls: by id. */
 function processPoll(call: CallRef, tools: Tools) {
 	const display = call.display;
 	if (display.kind !== "process" || display.action !== "poll" || display.processId === undefined) return;
 	const tool = tools[call.toolCallId];
 	if (!tool || (tool.status !== "done" && tool.status !== "running")) return;
+	if (call.name === "job_output") {
+		if (tool.status === "running") return;
+		const text = tool.output?.trim() ?? "";
+		if (text && !STILL_RUNNING.test(text)) return;
+	}
 	if (processIdsOf(tools).has(display.processId)) return "linked";
 	if (tool.parentToolCallId && tool.status === "done" && !tool.output) return display.processId;
 }
@@ -244,6 +276,7 @@ function buildTurn(
 	user: UserItem | undefined,
 	tools: Tools,
 	options: BuildOptions,
+	jobs: JobLinks,
 	running: boolean,
 ): Turn {
 	const items = parts.filter((part): part is AssistantItem => part.kind === "assistant");
@@ -287,6 +320,8 @@ function buildTurn(
 	let produced = 0;
 	const emptyPolls = new Set<number>();
 	const appendCall = (call: CallRef) => {
+		const completion = jobs.calls.get(call.toolCallId);
+		if (completion && call.display.kind === "shell") call.completion = completion;
 		const poll = processPoll(call, tools);
 		if (poll === "linked") return;
 		if (poll !== undefined) {
@@ -340,8 +375,10 @@ function buildTurn(
 	for (const stretch of stretches) {
 		for (const item of stretch.parts) {
 			if (item.kind === "notice") {
+				const remaining = jobs.notices.get(item);
+				if (remaining === null) continue;
 				flush();
-				entries.push({ type: "notice", key: `notice:${item.id}`, item });
+				entries.push({ type: "notice", key: `notice:${item.id}`, item: remaining ?? item });
 				continue;
 			}
 			for (let blockIndex = 0; blockIndex < item.blocks.length; blockIndex++) {
@@ -447,9 +484,9 @@ function summarizeGroup(steps: readonly Step[], tools: Tools, live: boolean): Gr
 		const tool = tools[call.toolCallId];
 		return tool?.process?.status === "failed" || ["error", "blocked"].includes(tool?.status ?? "");
 	}).length;
-	const running = calls.filter((call) => tools[call.toolCallId]?.status === "running").at(-1);
+	const running = calls.filter((call) => !call.completion && tools[call.toolCallId]?.status === "running").at(-1);
 	const pending = calls
-		.filter((call) => !tools[call.toolCallId] || tools[call.toolCallId]?.status === "pending")
+		.filter((call) => !call.completion && (!tools[call.toolCallId] || tools[call.toolCallId]?.status === "pending"))
 		.at(-1);
 	const tail = steps.at(-1);
 	// A script still running may yet be replaced by the calls it makes: counting it would name it, then them.

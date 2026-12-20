@@ -1,11 +1,11 @@
 /**
  * The shell as the model sees it: `bash` and the job tools. All five are thin views of the JobManager, so a command
- * that outlives its wait is not killed. Only an explicit background request asks for an automatic report.
+ * that outlives its wait is not killed. Detaching doesn't by itself request a new reply.
  *
  * Results are plain text with fixed markers (`[exit code: N]`, `[still running ...]`), which say what to do next.
  */
 
-import { defineTool, type ToolExecutionResult } from "@earendil-works/pi-durable";
+import { defineTool, LiveDoc, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { bool, int, num, obj, oneOf, opt, type Static, str } from "@earendil-works/pi-schema";
 import { withdrawJob } from "../job-delivery.ts";
 import { withGuidelines } from "../tool-prompt.ts";
@@ -34,7 +34,9 @@ const BASH_RESULT = obj(
 		jobId: str({ description: "For job_output and job_kill" }),
 		background: bool({ description: "The command is still running" }),
 		completion: opt(
-			oneOf(["collect", "notify"], { description: "If running: collect via job_output or expect a notice" }),
+			oneOf(["collect", "steer", "notify"], {
+				description: "collect: use job_output; steer: current reply only; notify: may start a later reply",
+			}),
 		),
 	},
 	{ open: true },
@@ -131,7 +133,12 @@ export function createShellTools(host: ShellHost) {
 			}),
 		),
 		run_in_background: opt(
-			bool({ description: "Detach after a one-second startup check and request a completion notice. Default false." }),
+			bool({ description: "Detach after a 1s startup check. By default, notify only during this reply." }),
+		),
+		wake_on_completion: opt(
+			bool({
+				description: "With run_in_background, allow a later reply only for a user-requested follow-up (default false).",
+			}),
 		),
 		goal_wait: opt(
 			bool({
@@ -197,6 +204,12 @@ export function createShellTools(host: ShellHost) {
 				const wait = args.run_in_background ? 1000 : (args.timeout ?? DEFAULT_WAIT_SECONDS) * 1000;
 				await host.jobs.wait(job.id, wait, ctx.abortSignal, "foreground");
 				const moved = host.jobs.requested(job.id);
+				const requested = args.run_in_background || moved;
+				// Read before the final end check: an exit during this await still belongs to the foreground.
+				const submission =
+					requested && !ctx.abortSignal?.aborted && !host.jobs.get(job.id)?.end
+						? (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs[0]
+						: undefined;
 				let now = host.jobs.get(job.id) ?? job;
 				if (!now.end && ctx.abortSignal?.aborted && !args.run_in_background && !moved) {
 					// The user stopped the turn while it waited on this command: the command goes with it.
@@ -228,11 +241,12 @@ export function createShellTools(host: ShellHost) {
 				}
 				const beforeNotice = api.retainedOutput().text;
 				// A subagent reports through its own result, never by waking its parent with a shell exit.
-				const requested = args.run_in_background || moved;
-				const completion = requested && session.branch === api.conversationId ? "notify" : "collect";
-				host.jobs.markBackground(job.id, completion, session.quiet);
-				if (completion === "notify" && args.run_in_background && args.goal_wait && !args.tty)
-					await trackGoalWork(api, { kind: "job", id: job.id }, ctx);
+				const goalWait = args.run_in_background && args.goal_wait && !args.tty && session.quiet;
+				const wake = args.run_in_background && args.wake_on_completion && !session.quiet;
+				const completion =
+					!requested || session.branch !== api.conversationId ? "collect" : goalWait || wake ? "notify" : "steer";
+				host.jobs.markBackground(job.id, completion, session.quiet, submission);
+				if (completion === "notify" && goalWait) await trackGoalWork(api, { kind: "job", id: job.id }, ctx);
 				say(
 					requested
 						? `[running in the background as job ${job.id}]`
@@ -242,7 +256,9 @@ export function createShellTools(host: ShellHost) {
 				say(
 					completion === "notify"
 						? `Completion will be reported unless you collect it first. To wait, use ${collect}.`
-						: `No automatic notification. To collect the result, use ${collect}.`,
+						: completion === "steer"
+							? `Completion can join this reply only. For required results wait with ${collect}.`
+							: `No automatic notification. To collect the result, use ${collect}.`,
 				);
 				if (args.tty) say(`Interactive PTY: ${JOB_INPUT} sends literal characters. Include a newline to submit.`);
 				else if (/(?:\[[yn]\/[yn]\]|\(yes\/no\)|password:|press (?:any key|enter))\s*[:?]?\s*$/i.test(beforeNotice))
@@ -328,7 +344,7 @@ export function createShellTools(host: ShellHost) {
 			const jobs = host.jobs.list(sessionId).filter((job) => job.background && visible(job, api.conversationId));
 			const lines = jobs.map((job) => {
 				const status = job.end ? describeEnd(job.end) : `[running, ${seconds(job)}s; ${job.completion}]`;
-				const label = (job.displayCommand ?? job.command).split("\n").at(-1)?.slice(0, 120);
+				const label = (job.displayCommand ?? job.command).trimEnd().split("\n").at(-1)?.slice(0, 120);
 				return `${job.id}  ${job.tty ? "[tty] " : ""}${status}${job.uncollected ? " [uncollected]" : ""}  ${label}`;
 			});
 			return { output: [{ type: "text", text: lines.join("\n") || "No background jobs." }] };
@@ -351,7 +367,7 @@ export function createShellTools(host: ShellHost) {
 /** What a session is told when a job it left running ends. */
 export function endNotice(job: JobInfo, read: JobRead | undefined): string {
 	const output = read ? read.text.replace(/\n+$/, "") : `Read the output with ${JOB_OUTPUT} (job_id: "${job.id}").`;
-	const label = (job.displayCommand ?? job.command).split("\n").at(-1)?.slice(0, 120);
+	const label = (job.displayCommand ?? job.command).trimEnd().split("\n").at(-1)?.slice(0, 120);
 	const head = `[background job ${job.id} ended after ${seconds(job)}s] ${job.end ? describeEnd(job.end) : ""}\n$ ${label}`;
 	return output ? `${head}\n${output}` : head;
 }

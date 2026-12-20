@@ -132,10 +132,23 @@ test("when delivery fails, simultaneous readers can still collect the reserved o
 	jobs.markBackground(job.id, "notify");
 	await jobs.wait(job.id, 5000);
 	jobs.notify(job.id, 2048, async () => false);
+	await expect.poll(() => jobs.get(job.id)?.notified).toBeUndefined();
 	const collect = () => jobs.collect(job.id, async () => false);
 	const results = await Promise.all([collect(), collect()]);
 	expect(results.map((read) => read?.text).sort()).toEqual(["", "recovered\n"]);
 	expect(jobs.get(job.id)?.uncollected).toBe(false);
+});
+
+test("notified is set on delivery, cleared on reclaim, and endNotice trims trailing newlines", async () => {
+	const { jobs, start } = open();
+	const job = start("echo ok\n");
+	jobs.markBackground(job.id, "notify");
+	await jobs.wait(job.id, 5000);
+	expect(endNotice(jobs.get(job.id)!, undefined)).toContain("\n$ echo ok\n");
+	jobs.notify(job.id, 2048, async () => true);
+	expect(jobs.get(job.id)?.notified).toBe(true);
+	await jobs.collect(job.id, async () => true);
+	expect(jobs.get(job.id)?.notified).toBeUndefined();
 });
 
 test("uncollected silent exits survive short calls within the same bounded history", async () => {

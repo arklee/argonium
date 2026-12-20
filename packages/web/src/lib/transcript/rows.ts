@@ -44,6 +44,7 @@ export function isAppendedRow(rows: readonly Row[], index: number, previous?: re
 /** One row per visible block. A tool disclosure never removes surrounding replies. */
 function rowsOf(segment: Segment, last: boolean, legacy: boolean): Row[] {
 	if (segment.type === "item") {
+		if (segment.hidden) return [];
 		const { item } = segment;
 		const key = `item-${item.id}`;
 		return item.kind === "user" ? [{ kind: "user", key, item }] : [{ kind: "notice", key, item }];

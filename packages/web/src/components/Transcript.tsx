@@ -74,6 +74,7 @@ const PinnedRow = memo(
 	(prev, next) =>
 		prev.pending === next.pending &&
 		prev.waiting === next.waiting &&
+		prev.call.completion === next.call.completion &&
 		prev.call.args === next.call.args &&
 		prev.call.argsText === next.call.argsText &&
 		sameTools(prev.tools, next.tools),

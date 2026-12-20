@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { lazyFeature } from "@/components/lazyFeature";
 import { CommandDock } from "@/components/TaskDock";
 import { formatDuration } from "@/lib/format";
+import { openLog } from "@/lib/job-log";
 import { isActiveSubagent, useNativeLinks } from "@/lib/subagents";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import { cn } from "@/lib/utils";
@@ -26,14 +27,6 @@ import { useSidePanel } from "@/stores/side-panel";
 import { useTreeView } from "@/stores/tree-view";
 
 const JobLog = lazyFeature(() => import("./JobLog").then((m) => m.JobLog));
-
-export function openLog(sessionId: string, job: SessionJob) {
-	useSidePanel.getState().selectTab({
-		key: `job:${sessionId}:${job.id}`,
-		slot: "jobs",
-		job: { sessionId, id: job.id, title: job.command.trim().split("\n")[0]?.slice(0, 64) || job.id },
-	});
-}
 
 const action =
 	"inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50";
@@ -182,7 +175,12 @@ function JobStatus({ job, compact, detail }: { job: SessionJob; compact?: boolea
 				job.status === "failed" && "text-destructive",
 			)}
 		>
-			{job.status === "running" ? t(job.background ? "jobs.background" : "jobs.foreground") : t(`jobs.${job.status}`)}
+			{job.status === "running"
+				? t(!job.background ? "jobs.foreground" : job.completion === "collect" ? "jobs.collect" : "jobs.background")
+				: t(`jobs.${job.status}`)}
+			{job.status !== "running" && job.uncollected && (
+				<span className="text-amber-700 dark:text-amber-300">{t("jobs.uncollected")}</span>
+			)}
 			{job.tty && !compact && <span className="font-mono">PTY</span>}
 			{job.exitCode !== undefined && detail && <span>{t("tools.processExit", { code: String(job.exitCode) })}</span>}
 			<span className={cn("tabular-nums", compact && "@max-md/panels:hidden")}>

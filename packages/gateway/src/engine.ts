@@ -56,7 +56,7 @@ import { OWNER_ID } from "./devices.ts";
 import { approvalFileVersion, openPreviews } from "./diffs.ts";
 import { EditUndo } from "./edit-undo.ts";
 import { inspectionTools } from "./exec/inspect.ts";
-import { JobManager } from "./exec/jobs.ts";
+import { type JobInfo, JobManager } from "./exec/jobs.ts";
 import { policyFor } from "./exec/policy.ts";
 import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
@@ -75,7 +75,7 @@ import {
 	planResult,
 	validateAskResponse,
 } from "./interactive-tools.ts";
-import { admitJob } from "./job-delivery.ts";
+import { admitJob, drainShellSteers } from "./job-delivery.ts";
 import { offersEditor, resolveHarness } from "./model-harness.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { PATCH, planPatch } from "./patch.ts";
@@ -251,6 +251,7 @@ export interface Engine {
 	conversation(id: string): Promise<Conversation | undefined>;
 	/** Interrupt a specific run for one queued input. */
 	sendPending(id: string, submissionId: string, runId: string | null): Promise<"sent" | "stale" | "busy">;
+	abortSession(id: string, conversation: Conversation): Promise<void>;
 	withdraw(submissionIds: readonly unknown[]): Promise<void>;
 	/** Watch one conversation's whole transcript; `listener` gets the first value, then every later one. */
 	watch(conversation: Conversation, listener: (view: DurableView) => void): Promise<() => Promise<void>>;
@@ -1552,11 +1553,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			if (patch.permissionMode !== undefined || patch.planMode || patch.deleted) recheckExternalApprovals();
 			return next;
 		});
-	/**
-	 * Something happened outside the conversation that the model should hear of: placed as a notice, not as a person's
-	 * message. With `wake` it is input the model answers; without, it is only written down, for the model to read when
-	 * the user next speaks.
-	 */
+	/** External reports are notices, never editable user messages. Shell results also check the originating reply. */
 	const tellSession = async (
 		sessionId: string,
 		text: string,
@@ -1565,8 +1562,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			requestId,
 			data,
 			branch,
-			jobId,
-		}: { requestId?: string; data?: JsonObject; branch?: string | number; jobId?: string } = {},
+			job,
+		}: { requestId?: string; data?: JsonObject; branch?: string | number; job?: JobInfo } = {},
 	): Promise<boolean> => {
 		const record = index[sessionId];
 		if (!record || record.deleted) return false;
@@ -1581,13 +1578,25 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			const conversation = await harness.conversation(target as never, context);
 			if (!conversation) return false;
 			const once = requestId ? { requestId } : {};
-			const entry = { kind: JOB_ENTRY, ...(jobId ? { data: { jobId } } : data ? { data } : {}) };
+			const entry = { kind: JOB_ENTRY, ...(data && { data }) };
 			return await harness.commit(async (tx) => {
 				const current = index[sessionId];
 				if (!current || current.deleted) return false;
-				if (wake && !current.jobsQuiet && current.conversationId === target) {
-					if (jobId) await admitJob(tx, conversation, jobId, text);
-					else await conversation.admit(tx, { type: "input", content: text, entry, ...once });
+				// Recheck at commit: a stop can fall between process exit and admission.
+				const active =
+					wake && !current.jobsQuiet && current.conversationId === target && !(job && jobs.get(job.id)?.passive);
+				if (job) {
+					// Only the goal that launched this job can receive its tagged write (goal.ts).
+					const goalReport =
+						job.completion === "notify" &&
+						job.passive &&
+						current.jobsQuiet &&
+						job.submission !== undefined &&
+						(await tx.doc(WorkflowDoc, conversation.id)).run?.submission === job.submission;
+					if (!goalReport) return admitJob(tx, conversation, job, text, !active);
+				}
+				if (active) {
+					await conversation.admit(tx, { type: "input", content: text, entry, ...once });
 				} else {
 					await conversation.admit(tx, {
 						...once,
@@ -1606,7 +1615,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	};
 	jobs.onEnd((job) => {
 		// A yielded command has no inbox side effects, including after the conversation has gone idle.
-		if (job.completion !== "notify") return;
+		if (!job.completion || job.completion === "collect") return;
 		const byUser = job.end?.kind === "killed" && job.end.by === "user";
 		if (job.end?.kind === "killed" && !byUser) return;
 		const wake = !byUser && !job.passive && !index[job.sessionId]?.jobsQuiet;
@@ -1614,7 +1623,11 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			// Exit is visible before admission. A yield in that window still needs to wait for the write.
 			postingJobs.add(job.id);
 			try {
-				return await tellSession(job.sessionId, endNotice(job, read), wake, { branch: job.branch, jobId: job.id });
+				return await tellSession(job.sessionId, endNotice(job, read), wake, {
+					branch: job.branch,
+					job,
+					data: { jobId: job.id, ...(job.callId && { callId: job.callId }) },
+				});
 			} finally {
 				postingJobs.delete(job.id);
 			}
@@ -1972,6 +1985,13 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			} finally {
 				delivering.delete(id);
 			}
+		},
+		async abortSession(id, conversation) {
+			jobs.silence(id);
+			await patchRecord(id, { jobsQuiet: true });
+			const drained = await harness.commit((tx) => drainShellSteers(tx, conversation.id), context);
+			for (const jobId of drained) jobs.releaseNotice(jobId);
+			await conversation.abort(context);
 		},
 		async withdraw(submissionIds) {
 			for (const submissionId of submissionIds) {

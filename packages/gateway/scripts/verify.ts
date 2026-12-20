@@ -1838,7 +1838,10 @@ async function main() {
 	const jobNotices = () =>
 		h.state.items.flatMap((item) => (item.kind === "notice" && /background job/.test(item.title) ? [item] : []));
 
-	await h.prompt(call("bash", { command: "echo up; sleep 2; echo built", run_in_background: true }), "h-job-1");
+	await h.prompt(
+		call("bash", { command: "echo up; sleep 2; echo built", run_in_background: true, wake_on_completion: true }),
+		"h-job-1",
+	);
 	await h.until("background start", () => jobIdIn(/running in the background as job (\w+)/) !== undefined);
 	const firstJob = jobIdIn(/running in the background as job (\w+)/)!;
 	const listedWhileRunning = (h.state.processes ?? []).map((process) => process.command).join("|");
@@ -1847,7 +1850,7 @@ async function main() {
 	const ended = jobNotices().find((notice) => notice.title.includes(firstJob))!;
 	const afterNotice = h.state.items.slice(h.state.items.indexOf(ended) + 1);
 	check(
-		"后台命令：立即返回任务号，结束时通知会话并让模型继续",
+		"后台命令：明确要求唤醒时，结束后通知会话并让模型继续",
 		/exit code: 0/.test(ended.title) &&
 			(ended.text ?? "").includes("built") &&
 			afterNotice.some((item) => item.kind === "assistant") &&
@@ -2027,9 +2030,10 @@ async function main() {
 		20_000,
 	);
 	check(
-		"脚本启动的后台任务归会话所有：脚本结束后任务继续，结束时照常通知",
+		"脚本启动的后台任务归会话所有：脚本结束后任务继续，结果记入历史但不另起回复",
 		jobNotices().length === noticesBefore + 1 &&
-			!!scriptOutput(`cm3:true:${scriptJob}:notify`) &&
+			!!scriptOutput(`cm3:true:${scriptJob}:steer`) &&
+			!h.state.items.slice(h.state.items.indexOf(jobNotices().at(-1)!) + 1).some((item) => item.kind === "assistant") &&
 			(jobNotices().at(-1)!.text ?? "").includes("from-script-job"),
 		short(`${jobNotices().at(-1)!.title}`),
 	);

@@ -21,12 +21,13 @@ const cache = new WeakMap<Turn, ExecutionRequest[]>();
 export function executionRequests(turn: Turn, tools: Tools): ExecutionRequest[] {
 	const cached = cache.get(turn);
 	if (cached) return cached;
-	const rows = new Map<string, string>();
+	const rows = new Map<string, { key: string; completion?: CallRef["completion"] }>();
+	const remember = (call: CallRef, key: string) => rows.set(call.toolCallId, { key, completion: call.completion });
 	for (const entry of turn.entries) {
-		if (entry.type === "pinned") rows.set(entry.call.toolCallId, `pinned-${entry.key}`);
+		if (entry.type === "pinned") remember(entry.call, `pinned-${entry.key}`);
 		if (entry.type === "group") {
 			for (const step of entry.group.steps)
-				if (step.type !== "thought") rows.set(step.call.toolCallId, `group-${entry.group.key}`);
+				if (step.type !== "thought") remember(step.call, `group-${entry.group.key}`);
 		}
 	}
 	const requests = turn.items.map((item, index) => {
@@ -37,7 +38,9 @@ export function executionRequests(turn: Turn, tools: Tools): ExecutionRequest[] 
 			if (seen.has(id)) return;
 			seen.add(id);
 			const children = childToolsOf(tools, id);
-			const rowKey = rows.get(id) ?? (children[0] && rows.get(children[0].toolCallId)) ?? fallback;
+			const row = rows.get(id);
+			if (row?.completion) call.completion = row.completion;
+			const rowKey = row?.key ?? (children[0] && rows.get(children[0].toolCallId)?.key) ?? fallback;
 			calls.push({ call, rowKey, parentName });
 			for (const { toolCallId, name, args, display, source } of children)
 				append(

@@ -9,6 +9,7 @@ import { OpenFileButton } from "@/components/FileLink";
 import { CopyButton } from "@/components/MessageActions";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { CallIcon, type CallState, useToolVerb } from "@/components/ToolSummary";
+import { JobEvidence } from "@/components/transcript/JobNotice";
 import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
 import { ToolPresentation } from "@/gui/adapters/renderers";
 import { basename, formatDuration } from "@/lib/format";
@@ -216,7 +217,10 @@ function ToolCard({
 	const { tool, display } = view;
 	const level = useToolLevel();
 	const [open, setOpen] = useItemOpen(`call:${call.toolCallId}`, level === "detailed");
-	const state = callState(tool, awaitingApproval);
+	const { completion } = call;
+	const state = completion ? "done" : callState(tool, awaitingApproval);
+	const duration =
+		tool?.process?.durationMs ?? (completion?.seconds !== undefined ? completion.seconds * 1000 : tool?.durationMs);
 	const active = state === "running" || state === "pending";
 	const error = state === "error" || state === "blocked";
 	const diffs = tool?.diffs?.length ? tool.diffs : undefined;
@@ -238,6 +242,7 @@ function ToolCard({
 			? { ...view, tool: { ...tool, output: tool.output.slice(0, marker.index) } }
 			: view;
 	const body = <renderer.Body view={result} />;
+	const copyOutput = evidenceOnly && [result.tool?.output, completion?.text].filter(Boolean).join("\n");
 	const evidence = () => (
 		<div
 			className={cn(
@@ -252,7 +257,7 @@ function ToolCard({
 				<span>{view.name}</span>
 				{workdir && <span className="select-text break-all">{workdir}</span>}
 				{file && <span className="select-text break-all">{file}</span>}
-				{exitCode !== undefined && <span>{t("tools.processExit", { code: String(exitCode) })}</span>}
+				{!completion && exitCode !== undefined && <span>{t("tools.processExit", { code: String(exitCode) })}</span>}
 			</div>
 			{evidenceOnly && display.kind === "shell" && (
 				<div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
@@ -260,10 +265,10 @@ function ToolCard({
 						{t("execution.copyCommand")}
 						<CopyButton text={display.command} className="size-5" />
 					</span>
-					{result.tool?.output && (
+					{copyOutput && (
 						<span className="flex items-center gap-1">
 							{t("execution.copyOutput")}
-							<CopyButton text={result.tool.output} className="size-5" />
+							<CopyButton text={copyOutput} className="size-5" />
 						</span>
 					)}
 				</div>
@@ -277,7 +282,18 @@ function ToolCard({
 				</details>
 			)}
 			{awaitingApproval ? body : <ToolPresentation view={view} fallback={body} />}
+			{completion && (
+				<div className="space-y-2">
+					<JobEvidence
+						result={completion}
+						text={completion.text}
+						timestamp={completion.notice.timestamp}
+						toolCallId={call.toolCallId}
+					/>
+				</div>
+			)}
 			{!active &&
+				!completion &&
 				!awaitingApproval &&
 				!diffs &&
 				!tool?.imageCount &&
@@ -322,16 +338,12 @@ function ToolCard({
 						<span>{t("tools.processStopped")}</span>
 					) : (
 						<span className="shrink-0 text-xs tabular-nums">
-							{active
-								? t("chat.working")
-								: tool?.durationMs !== undefined
-									? formatDuration(tool.durationMs)
-									: t("tools.completed")}
+							{active ? t("chat.working") : duration !== undefined ? formatDuration(duration) : t("tools.completed")}
 						</span>
 					)}
 					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
 				</button>
-				{tool?.process?.status === "running" ? (
+				{!completion && tool?.process?.status === "running" ? (
 					<ProcessControl process={tool.process} />
 				) : file ? (
 					<OpenFileButton

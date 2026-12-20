@@ -119,13 +119,16 @@ export class LoadedSession {
 			.filter(
 				(job) =>
 					job.background &&
-					(!job.end || job.uncollected) &&
+					(!job.end || (job.uncollected && !job.notified)) &&
 					(job.owner === undefined || job.owner === String(conversation.id)) &&
 					(job.branch === undefined || job.branch === conversation.id),
 			);
-		const fingerprint = jobs.map((job) => `${job.id}:${job.end ? "ended" : "running"}`).join(",");
+		const running = jobs.filter((job) => !job.end);
+		const ended = jobs.filter((job) => job.end);
+		const shown = [...running, ...ended.slice(Math.max(0, jobs.length - 16))];
+		const fingerprint = `${shown.map((job) => `${job.id}:${job.end ? "ended" : "running"}`).join(",")}|${jobs.length}`;
 		if (!jobs.length || fingerprint === this.lastJobs) return;
-		const lines = jobs.slice(-16).map((job) => {
+		const lines = shown.map((job) => {
 			const state = job.end ? `${describeEnd(job.end)} uncollected` : `running; ${job.completion}`;
 			return `${job.id}${job.tty ? " [tty]" : ""} ${state} ${JSON.stringify((job.displayCommand ?? job.command).slice(0, 120))}`;
 		});
@@ -916,14 +919,11 @@ export class SessionRegistry {
 	/**
 	 * Stop the reply. What runs in the background goes on, but from here it no longer starts replies by itself: the
 	 * user said stop, and a build finishing a minute later must not set the model off again. Its end is still noted
-	 * in the conversation, and the model reads it with the user's next message.
+	 * on the command, and the output remains available for collection.
 	 */
 	async abort(id: string) {
 		const session = await this.open(id);
-		await this.engine.updateSession(id, (record) => {
-			record.jobsQuiet = true;
-		});
-		await session.conversation.abort(context);
+		await this.engine.abortSession(id, session.conversation);
 	}
 
 	async sendPending(id: string, submissionId: string, runId: string | null) {

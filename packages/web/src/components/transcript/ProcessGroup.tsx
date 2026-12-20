@@ -20,6 +20,7 @@ export function sameTools(a: Tools, b: Tools) {
 function sameCall(a: CallRef, b: CallRef) {
 	return (
 		a.toolCallId === b.toolCallId &&
+		a.completion === b.completion &&
 		a.name === b.name &&
 		a.source === b.source &&
 		a.args === b.args &&
@@ -70,7 +71,9 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 			(s.call.display.kind !== "script" ||
 				!["pending", "running"].includes(tools[s.call.toolCallId]?.status ?? "pending")),
 	).length;
-	const running = group.live || operations.some(({ call }) => tools[call.toolCallId]?.process?.status === "running");
+	const running =
+		group.live ||
+		operations.some(({ call }) => !call.completion && tools[call.toolCallId]?.process?.status === "running");
 	const single = calls === 1 ? operations.find((s) => s.type === "call")?.call : undefined;
 	const purpose = single && actionTitle(single.display, single.args, single.name, t, Boolean(approval));
 	const summary = purpose || phrase(group.summary.counts) || (operations.length ? t("tools.preferences") : undefined);
