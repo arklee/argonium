@@ -38,4 +38,14 @@ it("decorates only outgoing bash and script declarations without changing histor
 		messages: [],
 		tools: [tools[2]!],
 	});
+	const head = { role: "system" as const, content: "cached", timestamp: 1, toolsAdded: tools.slice(2) };
+	const late = requestWithDescriptions({ messages: [head, history.messages[1]!] }, true);
+	expect(late.messages[0]).toEqual(head);
+	expect(JSON.stringify(late.messages[1])).toContain("argonium.tool-purpose");
+	const disabled = requestWithDescriptions(
+		{ messages: [head, history.messages[1]!, { ...head, toolsRemoved: [{ name: "codemode" }] }] },
+		true,
+	);
+	expect(disabled.messages.slice(0, 2)).toEqual(late.messages);
+	expect(disabled.messages[2]).toMatchObject({ sections: { "argonium.tool-purpose": null } });
 });

@@ -16,9 +16,10 @@ import type {
 } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Tool } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
+	type Agent,
 	AgentDoc,
 	type Conversation,
 	createRegistry,
@@ -37,6 +38,7 @@ import {
 	ToolTask,
 	UsageDoc,
 	wrapSection,
+	wrapTool,
 } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -72,7 +74,7 @@ import {
 	planResult,
 	validateAskResponse,
 } from "./interactive-tools.ts";
-import { editingGuidance, offersEditor, resolveHarness } from "./model-harness.ts";
+import { offersEditor, resolveHarness } from "./model-harness.ts";
 import { type ModelChoice, setupModels } from "./models.ts";
 import { PATCH, planPatch } from "./patch.ts";
 import { changeRules, needsApproval, suggestRule, wantsOut } from "./permissions.ts";
@@ -100,6 +102,7 @@ import {
 } from "./subagents.ts";
 import { todoTool } from "./todo.ts";
 import { configureToolDescriptions } from "./tool-descriptions.ts";
+import { scriptDeclaration, scriptModeWraps, scriptOnlySection, toolRules, withGuidelines } from "./tool-prompt.ts";
 import { applyCommand, type WorkflowCommand } from "./workflow-commands.ts";
 import { charge, restoreWorkflow, WORKFLOW, WorkflowDoc } from "./workflow-state.ts";
 import { createWorktree, ensureWorktree, settleWorktree, type Worktree } from "./worktrees.ts";
@@ -815,23 +818,50 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		}, context);
 	}
 	// Resolve from the active conversation, never from a queued model change or a provider's display name.
-	const editorFilter = (conversationId: unknown, model?: ModelChoice) => {
+	const toolView = (conversationId: unknown, model?: ModelChoice) => {
 		const id = sessionOfConversation(conversationId);
 		const child = index[id]?.children?.find((c) => String(c.conversationId) === String(conversationId));
-		const writable = !child?.readOnly && (!restricted(id, conversationId) || index[id]?.planMode);
+		const limited = restricted(id, conversationId);
+		const planning = !!index[id]?.planMode;
+		const writable = !child?.readOnly && (!limited || planning);
+		const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
 		const behavior = resolveHarness(model);
-		return ({ name }: { name: string }) =>
-			!changesFiles(name) ||
-			(!!writable && (!child?.tools || child.tools.includes(name)) && offersEditor(behavior, name));
+		const visible = ({ name }: { name: string }) => {
+			if (child?.tools && name !== CODEMODE_TOOL_NAME && !child.tools.includes(name)) return false;
+			if (changesFiles(name)) return writable && offersEditor(behavior, name);
+			if (limited || planning) {
+				if (name === "bash") return readOnlyShell;
+				if (name === JOB_INPUT) return false;
+			}
+			return true;
+		};
+		const describe = <T extends Tool>(tool: T): T => {
+			if (tool.name !== "bash") return tool;
+			if (!limited && !planning)
+				return powershell
+					? { ...tool, description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command") }
+					: tool;
+			const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
+			delete properties.unsandboxed;
+			delete properties.justification;
+			return {
+				...tool,
+				description: powershell
+					? "Run a read-only Windows PowerShell command without network access."
+					: "Run a read-only Bash command without network access.",
+				parameters: { ...tool.parameters, properties },
+			};
+		};
+		return { limited, planning, visible, describe };
+	};
+	const scriptAgent = (conversationId: unknown, agent: Agent): Agent => {
+		const { visible, describe } = toolView(conversationId, agent.model);
+		return { ...agent, callable: agent.callable.filter(visible).map(describe).map(scriptDeclaration) };
 	};
 	// Compaction must see the same tool declarations as the original model request.
 	const prepareRequest: GenerationHooks["beforeRequest"] = async ({ messages }, api, ctx) => {
-		const id = sessionOfConversation(api.conversationId);
-		const limited = restricted(id, api.conversationId);
-		const planning = !!index[id]?.planMode;
-		const powershell = process.platform === "win32" && settings.argon.windowsShellResolved === "powershell";
 		const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
-		const visible = editorFilter(api.conversationId, current);
+		const { limited, planning, visible, describe } = toolView(api.conversationId, current);
 		const search = !limited && (await services.route("search", current));
 		const image = !limited && !planning && (await services.route("image"));
 		// Edit only the outgoing tool definitions. Replaying a conversation or changing modes restores the originals.
@@ -845,29 +875,9 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 						if (tool.name === "web_search") return !!search;
 						if (tool.name === "url_context") return !!search && search.fetch;
 						if (tool.name === "codex_imagegen") return !!image;
-						if (!limited && !planning) return true;
-						if (tool.name === "bash") return readOnlyShell;
-						if (tool.name === JOB_INPUT) return false;
 						return true;
 					})
-					.map((tool) => {
-						if (tool.name !== "bash" || (!limited && !planning && !powershell)) return tool;
-						if (!limited && !planning)
-							return {
-								...tool,
-								description: tool.description.replace("Run a bash command", "Run a Windows PowerShell command"),
-							};
-						const properties = { ...(tool.parameters as { properties?: Record<string, unknown> }).properties };
-						delete properties.unsandboxed;
-						delete properties.justification;
-						return {
-							...tool,
-							description: powershell
-								? "Run a read-only Windows PowerShell command without network access."
-								: "Run a read-only Bash command without network access.",
-							parameters: { ...tool.parameters, properties },
-						};
-					});
+					.map(describe);
 				return { ...message, toolsAdded };
 			}),
 		};
@@ -881,20 +891,10 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				if (!record || record.deleted || record.parent) return;
 				return resources.skills.prompt(resources.state(id).skills);
 			}),
-			section("editing", ({ conversationId, agent }) =>
-				editingGuidance(agent.tools.filter(editorFilter(conversationId, agent.model)).map((t) => t.name)),
+			section("tool-rules", ({ conversationId, agent }) =>
+				toolRules(agent.tools.filter(toolView(conversationId, agent.model).visible)),
 			),
 			section("rules", (input) => renderPrompt(input).rules),
-		],
-		wraps: [
-			wrapSection("codemode", (original) => ({
-				...original,
-				render(input, ctx) {
-					const { agent, conversationId } = input;
-					const visible = editorFilter(conversationId, agent.model);
-					return original.render({ ...input, agent: { ...agent, callable: agent.callable.filter(visible) } }, ctx);
-				},
-			})),
 		],
 		hooks: [
 			// Code Mode can call registered tools even when absent from the request.
@@ -1207,9 +1207,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				: inspectionTools((conversationId) =>
 						policyFor({ mode: "read-only", cwd: cwdOf(conversationId), home: config.home }),
 					)),
-			createWriteTool(),
-			edits.tool(cwdOf),
-			createPatchTool(cwdOf, edits),
+			withGuidelines(createWriteTool(), "Use write to create files."),
+			withGuidelines(edits.tool(cwdOf), "Prefer edit for changing existing files."),
+			withGuidelines(
+				createPatchTool(cwdOf, edits),
+				"Use apply_patch for manual file changes. Read the current file again if the context does not match.",
+			),
 			// Every command is a job (exec/): one that outlives its wait goes on in the background.
 			...createShellTools({
 				jobs,
@@ -1278,10 +1281,39 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	// like any other, through the gate above and, for commands, the sandbox. Off unless turned on in Settings; a change
 	// applies to the next request.
 	const scriptVm = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
-	const codemode = createCodemodeExtension({ sandbox: scriptVm, models: false });
+	const baseCodemode = createCodemodeExtension({ sandbox: scriptVm, models: false });
+	const scriptTool = baseCodemode.tools?.find((tool) => tool.name === CODEMODE_TOOL_NAME);
+	if (!scriptTool) throw new Error("Missing CodeMode tool registration");
+	const scriptOnly = () => settings.argon.codemode === "only";
+	const codemode = defineExtension({
+		...baseCodemode,
+		wraps: [
+			...scriptModeWraps(codingTools.tools ?? [], scriptOnly),
+			wrapSection("codemode", (original) => {
+				const only = scriptOnly();
+				return {
+					...original,
+					render(input, ctx) {
+						const agent = scriptAgent(input.conversationId, input.agent);
+						return only ? scriptOnlySection(agent) : original.render({ ...input, agent }, ctx);
+					},
+				};
+			}),
+			// Keep api(), ALL_TOOLS and the script VM's callable list in sync with the prompt.
+			wrapTool(scriptTool, (tool) => ({
+				...tool,
+				execute: (args, api, ctx) =>
+					tool.execute(
+						args,
+						{ ...api, agent: async (context) => scriptAgent(api.conversationId, await api.agent(context)) },
+						ctx,
+					),
+			})),
+		],
+	});
 	let installed = false;
 	const syncCodemode = () => {
-		const wanted = settings.argon.codemode === true;
+		const wanted = settings.argon.codemode === true || scriptOnly();
 		if (wanted && !installed) registry.install(codemode);
 		if (!wanted && installed) registry.uninstall(codemode);
 		installed = wanted;

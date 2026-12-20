@@ -142,7 +142,9 @@ description: Review the current git diff for missing tests and risky behavior.
 
 后台命令结果通过 [tellSession](../packages/gateway/src/engine.ts) 回到启动命令时的会话分支。用户已切到别的分支时，只在原分支写入通知，不自动唤醒模型。任务面板仍可查看整个会话的任务。子代理报告仍交给父会话当前分支。正常结束可提交 `input` 唤醒模型，静默时只 `write` 一条提示。用户停止回复设置 `jobsQuiet`。下次普通输入会解除静默，用户也可以显式交付暂留的子代理报告。用户手动停止的后台命令只记提示，模型自己停止的命令不会额外通知。
 
-**脚本时限。** 网关用 Pi Durable 的 codemode 扩展和 QuickJS，默认关闭，设置 `argon.codemode` 可切换。脚本的工具调用仍进 `beforeTool`，`ask`、`exit_plan_mode`、`Agent` 及子代理控制工具只向模型开放。脚本结束不回收已经转入后台的命令。脚本自己指定的 `timeout_ms` 会在等审批时继续计算，可能先于审批到期。[本次复核](sources.md#额外复核)已重现这一点。
+**CodeMode。** 网关用 Pi Durable 的 codemode 扩展和 QuickJS。`argon.codemode` 保留原布尔设置：`false`（默认）关闭，`true` 保留直接调用并增加脚本入口。`"only"` 将支持脚本调用的工具移到脚本里，内置工具的声明和规则放在 `<codemode>` 段，MCP 接口按需用 `api()` 查询。`ask`、`exit_plan_mode`、`Agent` 等仅模型可用的工具仍直接调用。脚本的每次调用仍进 `beforeTool`。
+
+**脚本时限。** 脚本结束不回收已经转入后台的命令。脚本自己指定的 `timeout_ms` 会在等审批时继续计算，可能先于审批到期。[本次复核](sources.md#额外复核)已重现这一点。
 
 ## 命令和交互式输入
 

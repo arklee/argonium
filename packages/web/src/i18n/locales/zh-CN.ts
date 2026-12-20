@@ -1611,8 +1611,11 @@ export const zhCN = {
 			conversation: "对话",
 			modelCapabilities: "模型能力",
 			codemode: "CodeMode（脚本模式）",
+			codemodeOff: "关闭",
+			codemodeOn: "直接调用 + 脚本",
+			codemodeOnly: "仅脚本",
 			codemodeDescription:
-				"模型可以用脚本批量读取文件、汇总结果，减少来回请求。每次工具调用仍遵循原有审批和沙箱规则。更改适用于整个网关，从下一条消息起生效。",
+				"模型可以用脚本批量调用工具。选择「仅脚本」后，支持脚本的工具不再直接提供给模型，提问等交互仍可直接调用。审批和沙箱规则不变。更改适用于整个网关，从下一次请求起生效。",
 			defaultModel: "默认模型",
 			defaultModelDescription: "用于所有项目的新会话。在会话里切换模型时会一并更新。",
 			defaultThinking: "默认思考级别",

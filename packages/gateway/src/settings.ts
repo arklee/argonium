@@ -60,7 +60,7 @@ const argonPatch = z.strictObject({
 			overrides: z.array(model.extend({ enabled: z.boolean() })),
 		})
 		.nullish(),
-	codemode: z.boolean().nullish(),
+	codemode: z.union([z.boolean(), z.literal("only")]).nullish(),
 	proxy: z.unknown().optional(), // validateProxy also canonicalizes the URL.
 	subagents: subagents.nullish(),
 	folderlessRoot: z.string().nullish(),

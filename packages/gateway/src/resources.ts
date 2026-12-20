@@ -13,6 +13,7 @@ import { type Candidate, searchMcp } from "./mcp-search.ts";
 import { RequestError } from "./server.ts";
 import type { SettingsStore } from "./settings.ts";
 import { SkillCatalog } from "./skills.ts";
+import { scriptModeWraps } from "./tool-prompt.ts";
 
 export type ServerChoice = { enabled?: boolean; exposure?: McpExposure };
 type Server = McpEntry & { tools?: McpTool[]; error?: string; loading?: boolean; checked?: number };
@@ -311,6 +312,7 @@ export class Resources {
 			defineExtension({
 				name,
 				tools,
+				wraps: scriptModeWraps(tools, () => this.settings.argon.codemode === "only"),
 				sections: [
 					section("mcp-servers", () => {
 						const lines = active

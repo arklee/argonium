@@ -13,12 +13,12 @@ export function wantsDescriptions(settings: Preference, model: ModelRef) {
 /** The durable tool list stays canonical. Add UI metadata to the outgoing copy only. */
 export function requestWithDescriptions(context: Context, enabled: boolean): Context {
 	if (!enabled) return context;
-	let supported = false;
+	const supported = new Set<string>();
 	function describe(tool: Tool): Tool {
 		if (tool.name !== "bash" && tool.name !== "codemode") return tool;
 		const schema = tool.parameters as { properties?: Record<string, unknown> };
 		if (!schema.properties || "description" in schema.properties) return tool;
-		supported = true;
+		supported.add(tool.name);
 		return {
 			...tool,
 			parameters: {
@@ -30,13 +30,23 @@ export function requestWithDescriptions(context: Context, enabled: boolean): Con
 			},
 		};
 	}
+	// If the first eligible tool appears mid-chat (e.g. enabling CodeMode without a shell),
+	// attach its instruction there, not to the already cached system prefix.
+	let annotated = false;
+	const messages = context.messages.map((message) => {
+		if (message.role !== "system" || !(message.toolsAdded || message.toolsRemoved)) return message;
+		const previous = supported.size > 0;
+		for (const tool of message.toolsRemoved ?? []) supported.delete(tool.name);
+		const toolsAdded = message.toolsAdded?.map(describe);
+		const next = toolsAdded ? { ...message, toolsAdded } : message;
+		if (previous === Boolean(supported.size)) return next;
+		annotated = true;
+		const sections = { ...message.sections, "argonium.tool-purpose": supported.size ? instruction : null };
+		return { ...next, sections };
+	});
 	const tools = context.tools?.map(describe);
-	const messages = context.messages.map((message) =>
-		message.role === "system" && message.toolsAdded
-			? { ...message, toolsAdded: message.toolsAdded.map(describe) }
-			: message,
-	);
-	if (!supported) return context;
+	if (annotated) return { ...context, messages, ...(tools ? { tools } : {}) };
+	if (!supported.size) return context;
 	const first = messages[0];
 	if (first?.role === "system") {
 		messages[0] = { ...first, sections: { ...first.sections, "argonium.tool-purpose": instruction } };

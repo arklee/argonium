@@ -1643,8 +1643,11 @@ export const en = {
 			conversation: "Conversation",
 			modelCapabilities: "Model capabilities",
 			codemode: "CodeMode (script mode)",
+			codemodeOff: "Off",
+			codemodeOn: "Direct + scripts",
+			codemodeOnly: "Scripts only",
 			codemodeDescription:
-				"The model can combine tool calls in a script, for example to read several files and summarize the results. Each call follows the usual approval and sandbox rules. Applies gateway-wide from the next message.",
+				"Batch tool calls in scripts. Scripts only hides direct calls to scriptable tools; interactions like asking questions stay direct. Approval and sandbox rules still apply. Changes apply gateway-wide from the next request.",
 			defaultModel: "Default model",
 			defaultModelDescription: "Used by new sessions in every project. Switching models in a session updates it.",
 			defaultThinking: "Default thinking level",

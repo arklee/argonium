@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { expect, it, vi } from "vitest";
 import { createPatchTool } from "./apply-patch.ts";
 import { loadConfig } from "./config.ts";
@@ -74,14 +75,16 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 				stopReason: "toolUse",
 			});
 		let counter = 0;
-		const sent: { names: string[]; sections: string }[] = [];
+		const sent: { names: string[]; sections: string; system: string[]; prefix: string[] }[] = [];
 		const send = async (reply: ReturnType<typeof fauxAssistantMessage>) => {
 			fake.appendResponses([
 				({ messages }) => {
 					const system = messages.filter((message) => message.role === "system");
 					sent.push({
-						names: system.flatMap((m) => m.toolsAdded?.map((t) => t.name) ?? []),
-						sections: JSON.stringify(Object.assign({}, ...system.map((m) => m.sections))),
+						names: getCurrentTools(messages).map((t) => t.name),
+						sections: getCurrentSystemPrompt(messages),
+						system: system.map((message) => JSON.stringify(message)),
+						prefix: messages.map((message) => JSON.stringify(message)),
 					});
 					return reply;
 				},
@@ -115,6 +118,11 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await finish();
 		expect(existsSync(join(cwd, "bypass"))).toBe(false);
 		expect(sent.at(-1)?.sections).not.toContain("tools.write(");
+		const hybrid = sent.at(-1)!;
+		expect(hybrid.prefix.slice(0, sent[0]!.prefix.length)).toEqual(sent[0]!.prefix);
+		expect(hybrid.names).toEqual(expect.arrayContaining(["codemode", "apply_patch", "bash"]));
+		expect(hybrid.sections.match(/Use apply_patch/g)).toHaveLength(1);
+		engine.settings.update({ argon: { codemode: "only" } });
 		await send(
 			script(
 				"await tools.apply_patch({input:" +
@@ -123,12 +131,29 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 			),
 		);
 		await finish();
+		const only = sent.at(-1)!;
+		expect(only.names).toEqual(expect.arrayContaining(["codemode", "ask", "Agent"]));
+		for (const name of ["read", "bash", "apply_patch", "edit", "write"]) expect(only.names).not.toContain(name);
+		expect(only.sections).not.toContain("<tool-rules>");
+		expect(only.sections).toContain("<codemode>");
+		expect(only.sections).toContain("apply_patch(args:");
+		expect(only.sections).not.toContain("write(args:");
+		expect(only.sections.match(/Use apply_patch/g)).toHaveLength(1);
+		expect(only.prefix.slice(0, hybrid.prefix.length)).toEqual(hybrid.prefix);
 		expect(readFileSync(join(cwd, "nested.txt"), "utf8")).toBe("test\n");
 		expect(
 			Object.values(chat.state.tools).find((t) => t.name === "apply_patch" && t.parentToolCallId)?.diffs,
 		).toMatchObject([{ path: "nested.txt" }]);
+		await send(request("*** Add File: direct.txt\n+must not run"));
+		await finish();
+		expect(existsSync(join(cwd, "direct.txt"))).toBe(false);
+		expect(last()?.status).toBe("error");
+		expect(sent.at(-1)?.system).toEqual(only.system);
+		engine.settings.update({ argon: { codemode: true } });
 		const outside = join(root, "outside");
 		await send(request("*** Delete File: file.txt\n*** Add File: ../outside\n+two"));
+		expect(sent.at(-1)?.prefix.slice(0, only.prefix.length)).toEqual(only.prefix);
+		expect(sent.at(-1)?.names).toContain("apply_patch");
 		await vi.waitFor(() => expect(engine.approvals(chat.id)).toHaveLength(1));
 		const approval = engine.approvals(chat.id)[0]!;
 		expect(approval.diffs).toHaveLength(2);
@@ -156,6 +181,14 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(sent.at(-1)?.sections).not.toContain("Use apply_patch");
 		expect(last()?.status).toBe("error");
 		expect(existsSync(article)).toBe(true);
+		engine.settings.update({ argon: { codemode: "only" } });
+		await send(script('return ALL_TOOLS.map(t => t.name).join(",")'));
+		await finish();
+		expect(sent.at(-1)?.sections).not.toContain("apply_patch(args:");
+		expect(sent.at(-1)?.sections).not.toContain("job_input(args:");
+		expect(last()?.output).toContain("read");
+		expect(last()?.output).not.toMatch(/apply_patch|job_input|\bwrite\b/);
+		engine.settings.update({ argon: { codemode: true } });
 		await engine.setPlanMode(chat.id, true);
 		const plan = engine.planMode(chat.id).planPath;
 		await send(request(`*** Add File: ${plan}\n+plan`));
@@ -174,11 +207,16 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		);
 		await finish();
 		expect(existsSync(article)).toBe(true);
-		expect(
-			Object.values(chat.state.tools)
-				.filter((t) => t.name === "apply_patch" && t.parentToolCallId)
-				.at(-1)?.status,
-		).toBe("error");
+		// Unavailable editors are rejected by the script VM before a nested tool task can even start.
+		expect(last()).toMatchObject({ name: "codemode", status: "error" });
+		const patches = Object.values(chat.state.tools).filter((t) => t.name === "apply_patch" && t.parentToolCallId);
+		expect(patches).toHaveLength(1);
+		engine.settings.update({ argon: { codemode: false } });
+		await send(fauxAssistantMessage("ok"));
+		await finish();
+		expect(sent.at(-1)?.names).not.toContain("codemode");
+		expect(sent.at(-1)?.sections).not.toContain("<codemode>");
+		expect(sent.at(-1)?.sections).toContain("Prefer edit");
 	} finally {
 		await chat.close();
 		await engine.close();

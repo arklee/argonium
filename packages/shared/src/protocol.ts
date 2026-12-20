@@ -1168,8 +1168,9 @@ export interface ArgonSettings {
 	/**
 	 * Offer the model `codemode`: a tool that runs a script of its own writing, which calls the other tools. The script
 	 * has no access of its own; its tool calls are approved and sandboxed like any other. Default false.
+	 * True keeps both routes. "only" offers scriptable tools exclusively through codemode.
 	 */
-	codemode?: boolean;
+	codemode?: boolean | "only";
 	proxy?: ProxySetting;
 	/** Subagent execution defaults and per-agent overrides. */
 	subagents?: SubagentSettings;

@@ -5,11 +5,22 @@ import { normalizePrompt, promptSections } from "@argonium/shared";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Conversation } from "@earendil-works/pi-durable";
+import { createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { expect, it } from "vitest";
 import { loadConfig } from "./config.ts";
 import { context, openEngine } from "./engine.ts";
 import { promptRenderer, promptSettings } from "./prompt.ts";
 import { openSettings } from "./settings.ts";
+import { scriptDeclaration, toolRules, withGuidelines } from "./tool-prompt.ts";
+
+it("keeps trusted tool rules in declaration order without duplicating or promoting tool descriptions", () => {
+	const read = withGuidelines(createReadTool(), " first ", "", "shared");
+	const write = withGuidelines(createWriteTool(), "shared", "last");
+	expect(toolRules([read, write])).toBe("- first\n- shared\n- last");
+	expect(toolRules([write])).toBe("- shared\n- last");
+	expect(toolRules([JSON.parse(JSON.stringify(write))])).toBeUndefined();
+	expect(scriptDeclaration(write).description).toBe(`${write.description}\n\n- shared\n- last`);
+});
 
 it("reads one revision per request and keeps an explicit empty rules list distinct from defaults", () => {
 	const overrides = normalizePrompt({ preamble: " \n", rules: ["- first\r\n * second", " ", "• - third"] });

@@ -33,8 +33,9 @@ const defaults = {
 The user reads your answers in a chat client, often on another device, and may be away while you work.`,
 	rules: [
 		"Read before you change: look at the files and their surroundings, then make the smallest change that does the job.",
+		"Follow existing project conventions. Preserve changes you did not make unless the user asks you to undo them.",
 		"Use the tools to find out instead of guessing; run the project's own checks (tests, type checks, linters) after a change when they exist.",
-		"Answer in the user's language, in GitHub-flavored Markdown. Be brief: say what you did and what you found, and refer to files by path.",
+		"Answer briefly in the user's language, in GitHub-flavored Markdown. Refer to files by path. Say what changed, what you verified and what remains unverified.",
 	],
 };
 

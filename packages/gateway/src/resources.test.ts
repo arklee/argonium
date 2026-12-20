@@ -110,6 +110,11 @@ test("trusted session tools, cold discovery, fallback, approval, direct mode and
 		await toggle("direct");
 		expect((await names()).filter((n) => n.startsWith("mcp__"))).toHaveLength(3);
 		expect(await names()).not.toContain("tool_search");
+		await client.request("settings.update", { argon: { codemode: "only" } });
+		expect(await names()).not.toContain(name);
+		expect((await chat.conversation.agent(BACKGROUND_CONTEXT)).callable.some((t) => t.name === name)).toBe(true);
+		await client.request("settings.update", { argon: { codemode: false } });
+		expect(await names()).toContain(name);
 		const other = await gateway.registry.create(cwd);
 		expect((await other.conversation.agent(BACKGROUND_CONTEXT)).tools.some((t) => t.name === name)).toBe(false);
 		await toggle("hidden");
