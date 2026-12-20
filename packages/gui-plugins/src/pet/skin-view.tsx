@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
 	animationFor,
 	indexedDbSkinStore,
+	PET_STATES,
 	type PetPackage,
 	type PetState,
 	type SkinAnimation,
@@ -10,7 +11,7 @@ import {
 	type SkinManifest,
 	type SkinStore,
 } from "./package/index.ts";
-import { defaultSkin, moods } from "./skin.ts";
+import { Argon } from "./skin.tsx";
 
 /** A skin ready to draw: its manifest and a URL per file (object URLs for imported skins). */
 export interface LoadedSkin {
@@ -28,10 +29,10 @@ export const builtinSkin: LoadedSkin = {
 		size: { width: 96, height: 96 },
 		states: {
 			idle: { kind: "image", file: "idle" },
-			...Object.fromEntries(moods.map((mood) => [mood, { kind: "image", file: mood }])),
+			...Object.fromEntries(PET_STATES.map((state) => [state, { kind: "image", file: state }])),
 		},
 	},
-	urls: defaultSkin.states,
+	urls: {},
 };
 
 // Imported skins live in this browser's IndexedDB, never in backend files (boundary 1).
@@ -153,6 +154,7 @@ export function SkinView({
 	height: number;
 	className?: string;
 }) {
+	if (skin === builtinSkin) return <Argon state={state} width={width} height={height} className={className} />;
 	const animation = animationFor(skin.manifest, state);
 	const url = skin.urls[animation.file];
 	if (!url) return null;

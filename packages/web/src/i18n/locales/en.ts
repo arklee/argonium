@@ -2250,7 +2250,12 @@ export const en = {
 		title: "Pet",
 		description: "A small companion that shows what your agents are doing",
 		show: "Show pet",
-		showDescription: "Click to see sessions. Drag to either edge to tuck the pet away, or drag it back out.",
+		showDescription:
+			"Hover to preview sessions, click to pin or close, and right-click for options. Drag to either edge to tuck away or drag back out. The built-in pet follows your theme.",
+		pin: "Keep sessions open",
+		results: "Unseen results",
+		menu: "Pet menu",
+		showMain: "Open Argonium main window",
 		placement: "Show on",
 		placementDescription: "On the desktop it stays visible when Argonium is hidden or minimized.",
 		placements: { desktop: "Desktop", window: "Inside the window" },

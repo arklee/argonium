@@ -1,6 +1,6 @@
 import type { ActivitySession, GuiHost, GuiReminders, OverlayApi, Reminder, Text } from "@argonium/gui-sdk";
 import { cn } from "cn";
-import { Bell, CheckCircle2, CircleAlert, Loader2, Moon, X, XCircle } from "lucide-react";
+import { ArrowUpRight, Bell, CheckCircle2, CircleAlert, Ellipsis, Loader2, Moon, Pin, X, XCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { petLayout } from "./layout.ts";
 import { usePetMood } from "./mood.ts";
@@ -84,6 +84,8 @@ function basename(path: string) {
 
 /** Non-blocking reminders fold away after this long; ones that need the user stay. */
 const BUBBLE_MS = 8000;
+const PEEK_MS = 420;
+const LEAVE_MS = 300;
 
 function Pet({
 	host,
@@ -106,14 +108,23 @@ function Pet({
 	};
 	const { width, height } = dock ? { width: 36, height: 44 } : collapsed;
 	const mood = usePetMood(sessions);
-	// Tucking the pet away also closes any open panel. Clicking the tab can reopen it.
-	const [view, setView] = useState<"panel" | "menu">();
+	const [view, setView] = useState<"peek" | "panel" | "menu">();
+	const [poked, setPoked] = useState(false);
+	const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const cancelHover = useCallback(() => clearTimeout(hoverTimer.current), []);
+	useEffect(() => cancelHover, [cancelHover]);
+	useEffect(() => {
+		if (!poked) return;
+		const timer = setTimeout(() => setPoked(false), 600);
+		return () => clearTimeout(timer);
+	}, [poked]);
 	useLayoutEffect(() => {
-		if (dock) setView(undefined);
-	}, [dock]);
-	const open = view === "panel";
-	const setOpen = (next: boolean | ((was: boolean) => boolean)) =>
-		setView((was) => ((typeof next === "function" ? next(was === "panel") : next) ? "panel" : undefined));
+		if (dock || overlay.dragging) {
+			cancelHover();
+			setView(undefined);
+		}
+	}, [dock, overlay.dragging, cancelHover]);
+	const open = view === "panel" || view === "peek";
 	const root = useRef<HTMLDivElement>(null);
 	const above = useRef<HTMLDivElement>(null);
 	const awaiting = sessions.filter((x) => x.status === "awaiting").length;
@@ -136,15 +147,13 @@ function Pet({
 		const timer = setTimeout(() => onClose(bubble.key), BUBBLE_MS);
 		return () => clearTimeout(timer);
 	}, [bubble, onClose]);
-	const showBubble = !dock && !view && !!bubble && !dnd;
-	const openBest = () => {
-		setView(undefined);
-		const target =
-			sessions.find((x) => x.status === "awaiting") ??
-			sessions.find((x) => x.status === "completed" || x.status === "error");
-		if (target) overlay.openSession(target.id);
-		else overlay.showMain?.();
-	};
+	const showBubble = !dock && !view && !!bubble && !dnd && !overlay.dragging;
+	const canPeek = !dnd && (!bubble || !!dock) && !overlay.dragging && sessions.length > 0;
+	useEffect(() => {
+		if (canPeek) return;
+		cancelHover();
+		setView((was) => (was === "peek" ? undefined : was));
+	}, [canPeek, cancelHover]);
 
 	// Measure at the final width, not the old (possibly 36px) frame width.
 	const frameWidth = Math.min(
@@ -192,21 +201,40 @@ function Pet({
 	}, [view, overlay]);
 
 	const status = [
-		t(`pet.mood.${mood}`),
+		dnd && t("pet.dnd"),
 		awaiting ? t("pet.awaiting", { count: awaiting }) : "",
 		running ? t("pet.running", { count: running }) : "",
+		!awaiting && !running && !dnd && (sessions.length ? t("pet.results") : t(`pet.mood.${mood}`)),
 		dock && !dnd && bubble?.title,
 	]
 		.filter(Boolean)
 		.join(" · ");
 	const badge = awaiting || running;
 	const openSession = (id: string) => {
-		setOpen(false);
+		setView(undefined);
 		overlay.openSession(id);
 	};
+	const state = dnd ? "sleep" : mood;
+	const dragging = overlay.dragging && skin.manifest.states.drag;
+	const poke = poked && !dnd && skin.manifest.states.poke && (mood === "idle" || mood === "sleep");
 
 	return (
-		<div ref={root} className="pointer-events-none relative h-full w-full [&_[data-overlay-hit]]:pointer-events-auto">
+		<div
+			ref={root}
+			className="pointer-events-none relative h-full w-full [&_[data-overlay-hit]]:pointer-events-auto"
+			onPointerEnter={(event) => {
+				cancelHover();
+				if (event.pointerType !== "mouse" || event.buttons || view || !canPeek) return;
+				hoverTimer.current = setTimeout(() => setView((was) => was ?? "peek"), PEEK_MS);
+			}}
+			onPointerLeave={() => {
+				cancelHover();
+				// Leave enough time to cross the transparent gap between the ball and the list.
+				if (view === "peek" && !above.current?.contains(overlay.document.activeElement))
+					hoverTimer.current = setTimeout(() => setView((was) => (was === "peek" ? undefined : was)), LEAVE_MS);
+			}}
+			onPointerDownCapture={cancelHover}
+		>
 			{!dnd && host.gui.reminders && (
 				<ReminderChannel reminders={host.gui.reminders} onShow={onReminder} onClose={onClose} />
 			)}
@@ -215,16 +243,52 @@ function Pet({
 					ref={above}
 					style={panelStyle}
 					data-overlay-hit
+					role="dialog"
+					aria-label={t("pet.title")}
 					className="absolute inset-x-1 flex flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-md"
 				>
-					<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
-						<span className="truncate text-xs font-medium text-muted-foreground">{status}</span>
+					<div className="flex shrink-0 items-center gap-1 border-b py-1.5 pr-2 pl-3">
+						<span className="flex-1 truncate text-xs font-medium text-muted-foreground">{status}</span>
+						{view === "peek" && (
+							<button
+								type="button"
+								onClick={() => setView("panel")}
+								title={t("pet.pin")}
+								aria-label={t("pet.pin")}
+								className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+							>
+								<Pin className="size-3.5" />
+							</button>
+						)}
+						{overlay.showMain && (
+							<button
+								type="button"
+								onClick={() => {
+									setView(undefined);
+									overlay.showMain?.();
+								}}
+								title={t("pet.showMain")}
+								aria-label={t("pet.showMain")}
+								className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+							>
+								<ArrowUpRight className="size-4" />
+							</button>
+						)}
+						<button
+							type="button"
+							onClick={() => setView("menu")}
+							title={t("pet.menu")}
+							aria-label={t("pet.menu")}
+							className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+						>
+							<Ellipsis className="size-4" />
+						</button>
 						<button
 							type="button"
 							onClick={() => setView(undefined)}
 							title={t("pet.dismiss")}
 							aria-label={t("pet.dismiss")}
-							className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+							className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
 						>
 							<X className="size-3.5" />
 						</button>
@@ -248,7 +312,10 @@ function Pet({
 											</span>
 										</span>
 									</button>
-									{item.status === "awaiting" && ApprovalCard && <ApprovalCard sessionId={item.id} />}
+									{/* Mounting an approval card attaches to the session. Hover stays read-only. */}
+									{view === "panel" && item.status === "awaiting" && ApprovalCard && (
+										<ApprovalCard sessionId={item.id} />
+									)}
 								</li>
 							))}
 						</ul>
@@ -321,11 +388,11 @@ function Pet({
 						type="button"
 						onClick={() => {
 							onClose(bubble.key);
-							if (bubble.kind === "input") setOpen(true);
+							if (bubble.kind === "input") setView("panel");
 							else if (bubble.sessionId) overlay.openSession(bubble.sessionId);
 						}}
 						className={cn(
-							"w-full rounded-2xl border bg-popover px-3 py-2 text-left text-popover-foreground shadow-md hover:bg-accent",
+							"w-full rounded-2xl border bg-popover py-2 pr-8 pl-3 text-left text-popover-foreground shadow-md hover:bg-accent",
 							bubble.kind === "input" && "border-amber-400/70",
 							bubble.kind === "error" && "border-destructive/50",
 						)}
@@ -344,7 +411,7 @@ function Pet({
 						type="button"
 						onClick={() => onClose(bubble.key)}
 						aria-label={t("pet.dismiss")}
-						className="absolute top-1 right-1 rounded-full p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+						className="absolute top-1 right-1 rounded-full p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
 					>
 						<X className="size-3" />
 					</button>
@@ -361,17 +428,19 @@ function Pet({
 				type="button"
 				data-overlay-hit
 				data-overlay-drag
-				onClick={() => setOpen((v) => !v)}
-				onDoubleClick={openBest}
+				onClick={() => {
+					setPoked(true);
+					setView((was) => (was === "panel" || was === "menu" ? undefined : "panel"));
+				}}
 				onContextMenu={(event) => {
 					event.preventDefault();
 					setView((was) => (was === "menu" ? undefined : "menu"));
 				}}
-				aria-expanded={open}
+				aria-expanded={!!view}
 				aria-label={`${t("pet.title")}: ${status}`}
-				title={status}
+				title={view === "peek" ? t("pet.pin") : view ? t("pet.dismiss") : canPeek ? undefined : status}
 				className={cn(
-					"absolute flex -translate-x-1/2 touch-none cursor-grab items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
+					"group absolute flex -translate-x-1/2 touch-none cursor-grab items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing",
 					dock ? "border bg-popover/95 shadow-sm hover:bg-accent" : "rounded-full",
 					dock === "left" && "rounded-r-2xl border-l-0",
 					dock === "right" && "rounded-l-2xl border-r-0",
@@ -384,10 +453,16 @@ function Pet({
 			>
 				<SkinView
 					skin={skin}
-					state={dnd ? "sleep" : mood}
+					state={dragging ? "drag" : poke ? "poke" : state}
 					width={dock ? 30 : box.width}
 					height={dock ? 30 : box.height}
-					className={cn("pointer-events-none drop-shadow-sm", dnd && "opacity-60")}
+					className={cn(
+						"pointer-events-none drop-shadow-sm motion-safe:transition-transform",
+						overlay.dragging
+							? "motion-safe:-rotate-12"
+							: "motion-safe:group-hover:scale-105 motion-safe:group-active:scale-95",
+						dnd && "opacity-60",
+					)}
 				/>
 				{dnd && !dock && (
 					<span className="absolute bottom-1 left-1 flex size-5 items-center justify-center rounded-full bg-popover text-muted-foreground shadow">
@@ -397,11 +472,11 @@ function Pet({
 				{(badge > 0 || (dock && !dnd && bubble)) && (
 					<span
 						className={cn(
-							"absolute rounded-full text-white shadow",
+							"absolute rounded-full shadow",
 							dock
 								? "top-0.5 right-1 size-2"
 								: "top-1 right-1 flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-semibold",
-							awaiting ? "bg-amber-500" : "bg-primary",
+							awaiting ? "bg-amber-400 text-amber-950" : "bg-primary text-primary-foreground",
 						)}
 					>
 						{!dock && badge}
@@ -457,7 +532,7 @@ function StatusIcon({ status }: { status: ActivitySession["status"] }) {
 		case "awaiting":
 			return <CircleAlert className="size-4 shrink-0 text-amber-500" />;
 		case "running":
-			return <Loader2 className="size-4 shrink-0 animate-spin text-primary" />;
+			return <Loader2 className="size-4 shrink-0 text-primary motion-safe:animate-spin" />;
 		case "completed":
 			return <CheckCircle2 className="size-4 shrink-0 text-emerald-500" />;
 		case "error":

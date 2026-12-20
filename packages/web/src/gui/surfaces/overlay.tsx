@@ -141,7 +141,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 				y: (viewport.height - 120) / viewport.height,
 			},
 	);
-	const frame = useRef<HTMLDivElement>(null);
+	const [dragging, setDragging] = useState(false);
 	const drag = useRef<
 		| {
 				x: number;
@@ -197,6 +197,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 				kind,
 				window: win,
 				document: win.document,
+				dragging,
 				resize,
 				placement: { center, below, space, dock },
 				showMain: bridge?.showMain,
@@ -205,7 +206,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 					openListedSession(id);
 				},
 			}),
-		[kind, win, resize, center, below, space, dock, bridge],
+		[kind, win, dragging, resize, center, below, space, dock, bridge],
 	);
 
 	const info = useMemo<OverlayEntryInfo>(
@@ -266,7 +267,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 		if (!d.moved) {
 			if (Math.hypot(dx, dy) < DRAG_SLOP) return;
 			d.moved = true;
-			frame.current?.setAttribute("data-dragging", "");
+			setDragging(true);
 		}
 		move(event, false);
 	};
@@ -274,7 +275,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 		const d = drag.current;
 		if (!d || d.pointer !== event.pointerId) return;
 		if (d.moved) {
-			frame.current?.removeAttribute("data-dragging");
+			setDragging(false);
 			move(event, true);
 			swallowClick(win);
 		}
@@ -284,7 +285,7 @@ export function OverlayFrame({ entry, desktop }: { entry: SlotEntry<"overlay.win
 	const Component = entry.component;
 	return (
 		<div
-			ref={frame}
+			data-dragging={dragging ? "" : undefined}
 			data-overlay={entry.id}
 			className="absolute select-none"
 			style={{

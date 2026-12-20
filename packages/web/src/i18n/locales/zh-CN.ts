@@ -2208,7 +2208,12 @@ export const zhCN = {
 		title: "桌宠",
 		description: "一个小伙伴，随时显示 agent 在做什么",
 		show: "显示桌宠",
-		showDescription: "点击查看会话。拖到左边或右边可收成小挂签，拖离边缘即可恢复。",
+		showDescription:
+			"悬停预览会话，单击固定或收起，右键打开菜单。拖到左右边缘可收成挂签，拖出来即可恢复。内置小球跟随主题配色。",
+		pin: "固定会话列表",
+		results: "待查看的结果",
+		menu: "桌宠菜单",
+		showMain: "打开 Argonium 主窗口",
 		placement: "显示位置",
 		placementDescription: "放在桌面上时，Argonium 隐藏或最小化后仍然可见。",
 		placements: { desktop: "桌面", window: "窗口内" },

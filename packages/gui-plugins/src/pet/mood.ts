@@ -1,6 +1,6 @@
 import type { ActivitySession } from "@argonium/gui-sdk";
 import { useEffect, useRef, useState } from "react";
-import type { Mood } from "./skin.ts";
+import type { PetState } from "./package/index.ts";
 
 /** How long a celebration or a wince lasts before the pet settles. */
 export const REACTION_MS = 4000;
@@ -30,20 +30,24 @@ export function reaction(
 	return result;
 }
 
-export function usePetMood(items: readonly ActivitySession[]): Mood {
+export function usePetMood(items: readonly ActivitySession[]): PetState {
 	const base = baseMood(items);
-	const [react, setReact] = useState<"done" | "error">();
+	const [react, setReact] = useState<{ mood: "done" | "error" }>();
 	const [asleep, setAsleep] = useState(false);
 	const prev = useRef(items);
 
 	useEffect(() => {
 		const next = reaction(prev.current, items);
 		prev.current = items;
-		if (!next) return;
-		setReact(next);
+		if (next) setReact({ mood: next });
+	}, [items]);
+
+	// A subsequent list update (e.g. reading the result) must not cancel the reset.
+	useEffect(() => {
+		if (!react) return;
 		const timer = setTimeout(() => setReact(undefined), REACTION_MS);
 		return () => clearTimeout(timer);
-	}, [items]);
+	}, [react]);
 
 	// Any change in activity wakes it and restarts the countdown.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: items is the wake-up signal.
@@ -55,7 +59,7 @@ export function usePetMood(items: readonly ActivitySession[]): Mood {
 	}, [base, items]);
 
 	if (base === "attention") return "attention";
-	if (react) return react;
+	if (react) return react.mood;
 	if (base === "working") return "working";
 	return asleep ? "sleep" : "idle";
 }

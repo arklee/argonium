@@ -106,6 +106,8 @@ export interface OverlayApi {
 	/** The window and document the overlay renders into; use them instead of the globals. */
 	readonly window: Window;
 	readonly document: Document;
+	/** True only after the pointer crosses the host's drag threshold. */
+	readonly dragging?: boolean;
 	/** Optional fixed drag handle: let the rest of the frame grow around it, including at edges. */
 	resize(size: { width: number; height: number }, handle?: { width: number; height: number }): void;
 	/** Handle centre within the frame, panel direction and available vertical space in CSS pixels. */
