@@ -336,12 +336,14 @@ body {
 		overflow: clip;
 		/* Light surfaces: brighten the ink without washing it out completely. */
 		color: color-mix(in oklab, var(--foreground) 60%, var(--muted-foreground));
+		--shimmer-opacity: 0.6;
 		--shimmer-edge: transparent;
 		--shimmer-center: var(--background);
 	}
 	.dark .argon-shimmer {
 		/* Dark surfaces: reveal white ink, rather than painting a light bar over the gaps. */
 		color: white;
+		--shimmer-opacity: 0.33;
 		--shimmer-edge: var(--background);
 		--shimmer-center: transparent;
 	}
@@ -356,7 +358,7 @@ body {
 			var(--shimmer-center) 49% 51%,
 			var(--shimmer-edge) 61%
 		);
-		opacity: 0.33;
+		opacity: var(--shimmer-opacity);
 		animation: argon-shimmer 2s linear infinite;
 		animation-play-state: inherit;
 	}
