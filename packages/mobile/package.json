@@ -8,7 +8,7 @@
 		"android": "expo run:android",
 		"apk": "bun --no-env-file scripts/apk.mjs",
 		"ios": "expo run:ios",
-		"web": "expo start --web --localhost",
+		"web": "expo start --web --localhost --port 5173",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test": "bun --no-env-file --bun vitest run",
 		"verify": "bun --no-env-file scripts/verify.mjs",

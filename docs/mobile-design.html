@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argonium Mobile · 产品设计提案 01</title>
+<style>
+* { box-sizing: border-box }
+body {
+  --ink: #192520; --dim: #63706b; --quiet: #74807a; --paper: #fff; --wash: #f3f5f4;
+  --line: #e5e9e7; --green: #086b57; --mint: #e2f3ec; --active: #075f50; --on: #fff;
+  --amber: #94500d; --honey: #fff5e4; --red: #b13d42; --delete: #ffedef; --add: #eaf8ef;
+  --blue: #326aa4; --violet: #8052a6; --board: #edf0ed; --dot: #203e3112;
+  --mono: "SFMono-Regular", Menlo, Consolas, monospace;
+  margin: 0; color: var(--ink); background: var(--board);
+  background-image: radial-gradient(var(--dot) .85px, transparent 1px);
+  background-size: 16px 16px;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+body.dark {
+  --ink: #ebf0ed; --dim: #aab6b0; --quiet: #97a59f; --paper: #151b19; --wash: #202825;
+  --line: #303935; --green: #7cdbbd; --mint: #1c3930; --active: #8ce0c2; --on: #0a3126;
+  --amber: #fcbd72; --honey: #362a1c; --red: #ff9c9c; --delete: #402429; --add: #173329;
+  --blue: #8cbbff; --violet: #c4a4f8; --board: #0b100e; --dot: #b8ffdf12;
+}
+main > [hidden] { display: none }
+h1,h2,h3,p,figure,dl,dd { margin: 0 }
+svg { display: inline-block; width: 21px; height: 21px; vertical-align: middle; flex: none;
+  stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8 }
+svg.small { width: 16px; height: 16px }
+svg.big { width: 25px; height: 25px }
+svg.mark { width: 23px; height: 23px; color: var(--green); stroke: none }
+.row, .between { display: flex; align-items: center; gap: 8px }
+.between { justify-content: space-between }
+.fill { flex: 1; min-width: 0 }
+.sub { color: var(--dim) }
+.positive { color: var(--green) }
+.negative { color: var(--red) }
+.warn { color: var(--amber) }
+.bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 18px 3.2vw;
+  background: var(--paper); border-bottom: 1px solid var(--line) }
+.brand { font-size: 19px; letter-spacing: -.6px; font-weight: 660; gap: 10px }
+.brand .mark { width: 30px; height: 30px }
+.brand span { color: var(--dim); font-weight: 430 }
+.tools { justify-content: end; gap: 15px; font-size: 13px; color: var(--dim) }
+button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; border-radius: 9px }
+nav.row { padding: 4px; background: var(--wash); border: 1px solid var(--line); border-radius: 12px; gap: 3px }
+nav button { padding: 6px 18px; font-size: 14px; font-weight: 560; color: var(--dim) }
+button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px }
+nav button:hover { color: var(--green) }
+nav [aria-pressed=true] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #10271f20 }
+#theme { height: 36px; padding: 0 12px; background: var(--wash); color: var(--ink); font-size: 14px }
+.boards {
+  --width: min(390px, (100vw - 156px) / 3, max(300px, (100svh - 210px) * .462));
+  display: grid; justify-content: center; grid-template-columns: repeat(3, var(--width)); gap: clamp(24px, 3vw, 54px);
+  align-content: center; min-height: calc(100svh - 80px); padding: 30px 0 26px;
+}
+.device { width: 100%; aspect-ratio: 390/844; position: relative; border-radius: 11.55% / 5.33%;
+  box-shadow: 0 0 0 1px #152c231c, 0 0 0 5px #ffffff8c, 0 12px 36px -8px #1d38282b, 0 2px 5px #0c2a1914 }
+.dark .device { box-shadow: 0 0 0 1px #59655f, 0 0 0 5px #232c28, 0 18px 38px #0006 }
+.screen { position: absolute; inset: 0 auto auto 0; width: 390px; height: 844px; transform-origin: 0 0;
+  background: var(--paper); border-radius: 45px; overflow: hidden; font-size: 16px; line-height: 1.53;
+  display: flex; flex-direction: column; padding-bottom: 34px; pointer-events: none }
+.screen::after { content: ""; width: 126px; height: 5px; background: var(--ink); border-radius: 9px;
+  position: absolute; bottom: 9px; left: 132px; z-index: 3 }
+figcaption { margin: 23px 0 0; font-size: 13px; line-height: 1.6; color: var(--dim); text-align: center; text-wrap: balance }
+figcaption b { font-size: 16px; display: block; color: var(--ink); margin-bottom: 3px }
+figcaption em { font: 12px var(--mono); color: var(--green); margin-right: 9px; vertical-align: 1px }
+@media(max-width: 955px) {
+  .bar { grid-template-columns: 1fr auto; padding: 14px 20px; gap: 12px }
+  .tools { grid-area: 1 / 2 }
+  nav { grid-area: 2 / 1 / 3 / -1; justify-self: center }
+  .boards { grid-template-columns: min(390px, 90vw); gap: 42px }
+}
+@media(max-width: 540px) {
+  .tools span { display: none }
+  nav button { padding: 7px 12px }
+}
+/* 画板内以 390 × 844 排版，窗口只改变看稿比例。 */
+.status { height: 52px; padding: 0 30px 0 35px; font-size: 16px; font-weight: 650; letter-spacing: -.3px; flex: none }
+.status svg { width: 73px; height: 18px; stroke: none; fill: currentColor }
+.homehead { padding: 9px 22px 0; font-size: 19px; font-weight: 660; letter-spacing: -.4px }
+.computer { background: var(--wash); border-radius: 22px; padding: 8px 12px; font-size: 13px; font-weight: 520; gap: 7px }
+.dot { width: 7px; height: 7px; background: #15a476; border-radius: 50%; display: inline-block }
+.pagetitle { padding: 24px 22px 3px }
+.pagetitle h1 { font-size: 31px; letter-spacing: -.8px; font-weight: 680 }
+.quiet-btn { background: var(--wash); width: 39px; height: 39px; display: grid; place-items: center; border-radius: 50% }
+.inbox { padding: 0 18px }
+.group { margin: 18px 6px 6px; font-size: 14px; font-weight: 600; color: var(--dim); gap: 6px }
+.group small { font-size: 12px; font-weight: 550; color: var(--quiet) }
+.entry { gap: 14px; min-height: 69px; padding: 3px 7px }
+.entry + .entry { border-top: 1px solid var(--line) }
+.entry b { font-size: 16px; font-weight: 590 }
+.entry p { font-size: 13px; color: var(--dim); margin-top: 3px }
+.entry time { font-size: 12.5px; color: var(--quiet); align-self: flex-start; padding-top: 11px; font-variant-numeric: tabular-nums }
+.entry > svg { margin: 0 4px; color: var(--dim) }
+.entry.wait { background: var(--honey); border-radius: 17px; padding: 8px 14px 8px 12px; gap: 11px; height: 79px }
+.wait p, .wait > svg { color: var(--amber) }
+.wait .halo { background: var(--paper); width: 39px; height: 39px; display: grid; place-items: center; border-radius: 14px; color: var(--amber) }
+.work > svg { color: var(--green) }
+.dock { margin: auto 20px 8px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 15px; font-weight: 550 }
+.primary, .secondary { background: var(--active); color: var(--on); border-radius: 16px; height: 49px;
+  font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 18px }
+.secondary { background: var(--wash); color: var(--ink) }
+.dock .primary { border-radius: 28px; height: 50px; padding: 0 20px }
+.navbar { height: 65px; padding: 0 19px 8px; flex: none; border-bottom: 1px solid var(--line) }
+.navbar .mid { text-align: center; font-size: 17px; font-weight: 600 }
+.navbar p { font-size: 12.5px; font-weight: 450; color: var(--dim); margin-top: 1px }
+.conversation { padding: 0 20px }
+.moment { text-align: center; font-size: 12px; color: var(--quiet); margin: 20px 0 14px }
+.question { background: var(--mint); padding: 12px 16px; border-radius: 22px 22px 6px 22px; margin-left: 32px;
+  font-size: 16px; line-height: 25px }
+.author { margin: 25px 0 12px; font-weight: 640; letter-spacing: -.25px; font-size: 15px; gap: 7px }
+.author .mark { height: 20px; width: 20px }
+.steps { font-size: 13px; color: var(--dim); gap: 5px; margin: 0 0 12px }
+.answer { font-size: 17px; line-height: 28px; margin: 10px 0 }
+code { font: 14px/1.5 var(--mono); background: var(--wash); border-radius: 5px; padding: 2px 4px }
+.files { border: 1px solid var(--line); border-radius: 18px; margin-top: 18px; overflow: hidden }
+.files > div { padding: 0 15px; height: 46px; font-size: 14px }
+.files .head { background: var(--wash); font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--line) }
+.files .file + .file { border-top: 1px solid var(--line) }
+.ts { display: inline-block; color: var(--blue); font: bold 12px var(--mono) }
+.counts { font: 12.5px var(--mono); display: inline-flex; gap: 7px; letter-spacing: -.3px }
+.copy { margin-top: 14px; color: var(--dim); font-size: 13px }
+.composer { margin: auto 14px 6px; padding: 14px 12px 10px 16px; border: 1px solid var(--line); border-radius: 25px;
+  box-shadow: 0 3px 16px #152e2110; background: var(--paper) }
+.placeholder { padding-left: 2px; color: var(--quiet); font-size: 16px; line-height: 25px }
+.options { font-size: 13px; font-weight: 520; gap: 4px; margin-top: 13px; letter-spacing: -.15px }
+.options .row { gap: 4px }
+.send { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 50%; background: var(--active); color: var(--on) }
+.disabled { background: var(--wash); color: var(--quiet) }
+.summary { height: 52px; padding: 0 19px; font-size: 14px; color: var(--dim) }
+.summary .counts { font-size: 14px }
+.path { padding: 0 18px; background: var(--wash); border-block: 1px solid var(--line); height: 50px;
+  font-size: 14px; font-weight: 550; gap: 9px }
+.code { font: 13px/29px var(--mono); letter-spacing: -.32px; margin: 11px 0 14px }
+.code div { display: flex; white-space: pre; padding-left: 8px }
+.code span { width: 48px; user-select: none; color: var(--quiet); text-align: right; padding-right: 10px }
+.code .plus { background: var(--add) }
+.code .minus { background: var(--delete) }
+.code .plus span { color: var(--green) }
+.code .minus span { color: var(--red) }
+.code .selected { box-shadow: inset 3px 0 var(--green); background: var(--mint); color: var(--green); font-weight: 600 }
+.code b { font-weight: 530; color: var(--violet) }
+.code i { font-style: normal; color: var(--blue) }
+.note { margin: auto 16px 6px; border: 1px solid var(--line); border-radius: 22px; padding: 16px; box-shadow: 0 4px 20px #0f2d2010 }
+.note .row { font-size: 13px; color: var(--green); font-weight: 590 }
+.note p { margin: 11px 0 17px; font-size: 16px; line-height: 25px }
+.sheet { position: absolute; bottom: 0; left: 0; right: 0; padding: 12px 20px 45px; border-radius: 30px 30px 0 0;
+  background: var(--paper); box-shadow: 0 -8px 42px #0f1d1912 }
+.sheet h2 { margin: 16px 0; font-size: 22px; font-weight: 650; letter-spacing: -.5px }
+.handle { height: 5px; width: 38px; border-radius: 8px; background: var(--dim); opacity: .32; margin: 0 auto }
+.backdrop { position: absolute; inset: 0; background: #091c1966 }
+.search { padding: 0 13px; background: var(--wash); border-radius: 14px; height: 44px; font-size: 15px; color: var(--quiet) }
+.project { gap: 13px; padding: 14px 5px; min-height: 72px }
+.project + .project { border-top: 1px solid var(--line) }
+.project b { font-size: 16px; font-weight: 585 }
+.project p { color: var(--dim); font-size: 13px; margin-top: 2px }
+.project .tile { display: grid; place-items: center; width: 41px; height: 41px; border-radius: 13px; color: var(--green); background: var(--mint) }
+.project .tile.alt { color: var(--dim); background: var(--wash) }
+.project .tile.lilac { color: var(--violet); background: var(--wash) }
+.project .tile.blue { color: var(--blue); background: var(--wash) }
+.task { font-size: 21px; font-weight: 480; padding: 14px 24px; line-height: 33px }
+.chosen { margin: 23px 22px 0; display: inline-flex; align-self: flex-start; padding: 8px 12px; font-size: 14px;
+  font-weight: 550; background: var(--mint); color: var(--green); border-radius: 13px }
+.timeline { padding-top: 6px }
+.event { position: relative; padding: 0 0 21px 33px; font-size: 15px; color: var(--dim) }
+.event::before { position: absolute; content: ""; left: 10px; top: 27px; bottom: 4px; width: 1px; background: var(--line) }
+.event:last-child::before { display: none }
+.event svg { position: absolute; top: 1px; left: 0; color: var(--green) }
+.event p { font: 13px/1.6 var(--mono); margin-top: 3px; color: var(--dim) }
+.event b { font-weight: 580; color: var(--ink) }
+.live { margin: auto 22px 10px; color: var(--green); font-size: 14px; font-weight: 550 }
+.live + .composer { margin-top: 0 }
+.stop { padding: 7px 13px; height: 40px; border-radius: 22px; color: var(--ink); font-weight: 570; background: var(--wash) }
+.stop::before { content: ""; width: 11px; height: 11px; background: currentColor; border-radius: 2px }
+.request { padding: 22px 20px 43px; border-top: 1px solid var(--line) }
+.request .warn { font-size: 14px; font-weight: 560 }
+.request h2 { font-size: 21px; margin: 12px 0 15px }
+.cmd { background: var(--wash); padding: 14px; border-radius: 15px; margin-bottom: 14px }
+.cmd p { color: var(--dim); font: 13px/20px var(--mono); margin-bottom: 7px }
+.cmd code { padding: 0; font-size: 14px }
+.hint { font-size: 14px; line-height: 22px; color: var(--dim); margin-bottom: 20px }
+.notes { max-width: 900px; margin: 42px auto 72px; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 24px; padding: clamp(24px,5vw,70px); font-size: 16px; line-height: 1.85; text-wrap: pretty }
+.notes h1 { font-size: clamp(25px,3vw,34px); line-height: 1.4; margin: 9px 0 17px; letter-spacing: -.7px }
+.notes h2 { font-size: 21px; margin: 32px 0 9px; padding-top: 22px; border-top: 1px solid var(--line) }
+.notes small { color: var(--green); font-weight: 600; letter-spacing: 1px }
+.notes p, dd { color: var(--dim) }
+.notes b, dt { color: var(--ink); font-weight: 620 }
+.notes p + p, dt { margin-top: 14px }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+  <defs>
+    <symbol id="brand" viewBox="0 0 100 100" fill="currentColor">
+      <path opacity=".65" d="M44 28 61 26 74 54H54L46 37Z"/>
+      <path d="M16 75 39 26Q42.75 18 50 18T61 26L63 30.3Q56 27.4 51 39L34 76Q32 80 28 80H19Q13.65 80 16 75ZM41 77 46.6 65Q48 62 51 62H77.75L84 75Q86.35 80 81 80H43Q39.6 80 41 77Z"/>
+    </symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7" stroke-width="2.3"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.3"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M4 16a9 9 0 1 1 4 4l-5 1Z"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2q-4 3-8 3v6q0 7 8 11 8-4 8-11V5q-4 0-8-3ZM12 8v4m0 3h.1"/></symbol>
+    <symbol id="safe" viewBox="0 0 24 24"><path d="M12 2q-4 3-8 3v6q0 7 8 11 8-4 8-11V5q-4 0-8-3Zm-3 10 2 2 4-5"/></symbol>
+    <symbol id="ok" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="run" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" opacity=".2" stroke-width="2.6"/><path d="M12 3a9 9 0 0 1 9 9" stroke-width="2.6"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8q0 2 2 2"/></symbol>
+    <symbol id="stack" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7Zm-10 10 10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13.5A9 9 0 0 1 10.5 3a9 9 0 1 0 10.5 10.5Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"/></symbol>
+    <symbol id="signals" viewBox="0 0 73 18">
+      <rect x="1" y="10" width="3.5" height="5" rx="1"/><rect x="6" y="8" width="3.5" height="7" rx="1"/>
+      <rect x="11" y="5" width="3.5" height="10" rx="1"/><rect x="16" y="2" width="3.5" height="13" rx="1"/>
+      <path d="M24 6q9-8 18 0l-2 2q-7-6-14 0Zm3.5 3.5q5.5-5 11 0l-2 2q-3.5-3-7 0Zm3.5 3.5q2-2 4 0l-2 2.5Z"/>
+      <rect x="47" y="3" width="23" height="12" rx="3" fill="none" stroke="currentColor" opacity=".45"/>
+      <rect x="49" y="5" width="19" height="8" rx="1.5"/><rect x="71" y="7" width="1.7" height="4" rx="1" opacity=".6"/>
+    </symbol>
+  </defs>
+</svg>
+<header class="bar">
+  <div class="brand row"><svg aria-hidden="true" class="mark"><use href="#brand"/></svg><div>Argonium <span>Mobile</span></div></div>
+  <nav class="row" aria-label="设计稿分组">
+    <button type="button" aria-pressed="true" aria-controls="daily">会话与审阅</button>
+    <button type="button" aria-pressed="false" aria-controls="flow">新建与执行</button>
+    <button type="button" aria-pressed="false" aria-controls="principles">设计说明</button>
+  </nav>
+  <div class="tools row"><span>静态设计稿 · 01</span><button type="button" id="theme" class="row"><svg aria-hidden="true" class="small"><use href="#moon"/></svg><b>深色</b></button></div>
+</header>
+<main>
+<section id="daily" class="boards" aria-label="会话与审阅">
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="homehead between">
+        <div class="row"><svg aria-hidden="true" class="mark big"><use href="#brand"/></svg>Argonium</div>
+        <div class="computer row"><i class="dot"></i>MacBook Pro<svg aria-hidden="true" class="small"><use href="#down"/></svg></div>
+      </div>
+      <div class="pagetitle between"><h1>会话</h1><div class="quiet-btn"><svg role="img" aria-label="搜索"><use href="#search"/></svg></div></div>
+      <div class="inbox">
+        <div class="group row">等你处理 <small>1</small></div>
+        <div class="entry wait row">
+          <div class="halo"><svg aria-hidden="true"><use href="#shield"/></svg></div>
+          <div class="fill"><b>最近搜索去重</b><p>Atlas · 请求运行测试</p></div>
+          <svg aria-hidden="true" class="small"><use href="#right"/></svg>
+        </div>
+        <div class="group row">进行中 <small>2</small></div>
+        <div class="entry work row"><svg aria-hidden="true"><use href="#run"/></svg>
+          <div class="fill"><b>优化地图首屏加载</b><p>Atlas · <span class="positive">正在运行测试</span></p></div><time>2 分钟前</time></div>
+        <div class="entry work row"><svg aria-hidden="true"><use href="#run"/></svg>
+          <div class="fill"><b>导出 Markdown</b><p>Notebook · <span class="positive">正在修改文件</span></p></div><time>5 分钟前</time></div>
+        <div class="group row">最近</div>
+        <div class="entry row"><svg aria-hidden="true"><use href="#chat"/></svg>
+          <div class="fill"><b>离线地图缓存策略</b><p>Atlas · <span class="positive">草稿</span></p></div><time>09:12</time></div>
+        <div class="entry row"><svg aria-hidden="true"><use href="#chat"/></svg>
+          <div class="fill"><b>修复快捷键冲突</b><p>Notebook</p></div><time>昨天</time></div>
+        <div class="entry row"><svg aria-hidden="true"><use href="#chat"/></svg>
+          <div class="fill"><b>整理发布说明</b><p>Argonium</p></div><time>昨天</time></div>
+      </div>
+      <div class="dock between">
+        <div class="row"><svg aria-hidden="true"><use href="#folder"/></svg>全部项目<svg aria-hidden="true" class="small"><use href="#down"/></svg></div>
+        <div class="primary"><svg aria-hidden="true"><use href="#plus"/></svg>新会话</div>
+      </div>
+    </div></div>
+    <figcaption><b><em>01</em>打开会话</b>待确认的事放最前，不必逐个项目找。</figcaption>
+  </figure>
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="conversation" data-question>
+        <div class="steps row"><svg aria-hidden="true" class="small"><use href="#stack"/></svg>已完成 5 步 · 32 秒<svg aria-hidden="true" class="small"><use href="#right"/></svg></div>
+        <p class="answer">已修复最近搜索的重复问题。现在搜索 <code>Paris</code> 后再搜 <code>paris</code>，只保留最后输入的 <code>paris</code>。</p>
+        <p class="answer">列表最多保留 5 条。空白输入不会写入历史。<b>3 项测试全部通过。</b></p>
+        <div class="files">
+          <div class="head between"><span>本轮更改 · 2 个文件</span><div class="row">查看更改<svg aria-hidden="true" class="small"><use href="#right"/></svg></div></div>
+          <div class="file row"><span class="ts">TS</span>history.ts <span class="sub fill">src</span><span class="counts"><b class="positive">+7</b><b class="negative">−1</b></span></div>
+          <div class="file row"><span class="ts">TS</span>history.test.ts <span class="sub fill">src</span><span class="counts"><b class="positive">+9</b></span></div>
+        </div>
+        <div class="copy row"><svg aria-hidden="true" class="small"><use href="#copy"/></svg>复制回复</div>
+      </div>
+      <div class="composer" data-composer><p class="placeholder">继续追问，或交代下一步…</p></div>
+    </div></div>
+    <figcaption><b><em>02</em>看结果</b>正文回答问题，执行步骤收起，更改按轮次看。</figcaption>
+  </figure>
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="navbar between">
+        <svg class="big" role="img" aria-label="返回"><use href="#left"/></svg><div class="mid">本轮更改<p>Atlas · 最近搜索去重</p></div>
+        <svg role="img" aria-label="更多"><use href="#more"/></svg>
+      </div>
+      <div class="summary between">2 个文件<span class="counts"><b class="positive">+16</b><b class="negative">−1</b></span></div>
+      <div class="path row"><svg class="small" role="img" aria-label="已展开"><use href="#down"/></svg><span class="ts">TS</span><span class="fill">src/history.ts</span>
+        <span class="counts"><b class="positive">+7</b><b class="negative">−1</b></span></div>
+      <div class="code">
+        <div><span>6  </span>) {</div>
+        <div class="minus"><span>7 −</span>  return [raw, ...history];</div>
+        <div class="plus"><span>7 +</span>  <b>const</b> word = raw.<i>trim</i>();</div>
+        <div class="plus"><span>8 +</span>  <b>if</b> (!word) <b>return</b> history;</div>
+        <div class="plus"><span>9 +</span>  <b>const</b> key = word.<i>toLowerCase</i>();</div>
+        <div class="plus"><span>10 +</span>  <b>const</b> rest = history.<i>filter</i>(</div>
+        <div class="plus selected"><span>11 +</span>    x =&gt; x.toLowerCase() !== key</div>
+        <div class="plus"><span>12 +</span>  );</div>
+        <div class="plus"><span>13 +</span>  <b>return</b> [word, ...rest].<i>slice</i>(0, 5);</div>
+        <div><span>14  </span>}</div>
+      </div>
+      <div class="path row"><svg class="small" role="img" aria-label="已折叠"><use href="#right"/></svg><span class="ts">TS</span><span class="fill">src/history.test.ts</span>
+        <span class="counts"><b class="positive">+9</b></span></div>
+      <div class="note">
+        <div class="row"><svg class="small" aria-hidden="true"><use href="#chat"/></svg><span class="fill">history.ts · 第 11 行</span><svg class="small sub" role="img" aria-label="关闭"><use href="#x"/></svg></div>
+        <p>旧记录也可能有首尾空格。比较前也做一次 trim()，再补个回归测试。</p>
+        <div class="primary">带回对话</div>
+      </div>
+    </div></div>
+    <figcaption><b><em>03</em>指出问题</b>点一行写意见，带回原对话，确认后再发送。</figcaption>
+  </figure>
+</section>
+<section id="flow" class="boards" aria-label="新建与执行" hidden>
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="navbar between"><svg role="img" aria-label="关闭"><use href="#x"/></svg><div class="mid">新会话<p>MacBook Pro</p></div><svg role="img" aria-label="更多"><use href="#more"/></svg></div>
+      <div class="chosen row"><svg class="small" aria-hidden="true"><use href="#folder"/></svg>Atlas<svg class="small" aria-hidden="true"><use href="#down"/></svg></div>
+      <div class="task">最近搜索里 Paris 和 paris 重复了。忽略大小写和首尾空格，保留最近 5 条，补上测试。</div>
+      <div class="backdrop"></div>
+      <div class="sheet">
+        <div class="handle"></div>
+        <h2>在哪个项目里工作？</h2>
+        <div class="search row"><svg aria-hidden="true"><use href="#search"/></svg>搜索项目或目录</div>
+        <div class="group">最近使用</div>
+        <div class="project row"><div class="tile"><svg aria-hidden="true"><use href="#folder"/></svg></div>
+          <div class="fill"><b>Atlas</b><p>~/Code/atlas</p></div><svg class="positive" role="img" aria-label="已选"><use href="#ok"/></svg></div>
+        <div class="project row"><div class="tile lilac"><svg aria-hidden="true"><use href="#folder"/></svg></div>
+          <div class="fill"><b>Notebook</b><p>~/Code/notebook</p></div></div>
+        <div class="project row"><div class="tile blue"><svg aria-hidden="true"><use href="#folder"/></svg></div>
+          <div class="fill"><b>Argonium</b><p>~/Code/argonium</p></div></div>
+        <div class="project row"><div class="tile alt"><svg aria-hidden="true"><use href="#chat"/></svg></div>
+          <div class="fill"><b>无文件夹对话</b><p>使用独立目录，不在已有项目中工作</p></div></div>
+      </div>
+    </div></div>
+    <figcaption><b><em>04</em>选项目</b>动手前看清目录，切换项目不丢已写的任务。</figcaption>
+  </figure>
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="conversation" data-question>
+        <div class="timeline">
+          <div class="event"><svg aria-hidden="true"><use href="#done"/></svg>读取了 2 个文件<p>history.ts · history.test.ts</p></div>
+          <div class="event"><svg aria-hidden="true"><use href="#done"/></svg>已修改搜索逻辑<p>src/history.ts</p></div>
+          <div class="event"><svg aria-hidden="true"><use href="#run"/></svg><b>正在修改文件</b><p>src/history.test.ts</p></div>
+        </div>
+      </div>
+      <div class="live between"><div class="row"><svg class="small" aria-hidden="true"><use href="#run"/></svg>进行中 · 18 秒</div><div class="stop row">停止</div></div>
+      <div class="composer" data-composer><p>也检查一下旧版本留下的搜索记录。</p></div>
+    </div></div>
+    <figcaption><b><em>05</em>看进度</b>运行中能写草稿，停止和发送分开。</figcaption>
+  </figure>
+  <figure>
+    <div class="device"><div class="screen">
+      <div class="conversation" data-question>
+        <div class="timeline">
+          <div class="event"><svg aria-hidden="true"><use href="#done"/></svg>读取了 2 个文件</div>
+          <div class="event"><svg aria-hidden="true"><use href="#done"/></svg>修改了 2 个文件</div>
+          <div class="event"><svg aria-hidden="true" style="color:var(--amber)"><use href="#shield"/></svg><b>运行测试前需要你确认</b></div>
+        </div>
+      </div>
+      <div class="sheet request">
+        <div class="row warn"><svg aria-hidden="true"><use href="#shield"/></svg>等待确认 · Atlas</div>
+        <h2>允许在 MacBook Pro 上运行？</h2>
+        <div class="cmd"><p>/Users/lee/Code/atlas</p><code>bun test src/history.test.ts</code></div>
+        <p class="hint">命令会在电脑上执行。即使是测试也可能改动文件。授权仅对这一次有效。</p>
+        <div class="row"><div class="secondary fill">拒绝</div><div class="primary fill">允许一次</div></div>
+      </div>
+    </div></div>
+    <figcaption><b><em>06</em>做决定</b>先读完整命令和目录。返回列表不会默认同意。</figcaption>
+  </figure>
+</section>
+<article id="principles" class="notes" hidden>
+  <small>ARGONIUM MOBILE / 产品设计提案 01</small>
+  <h1>离开电脑，也能把一次修改跟到底。</h1>
+  <p>手机上可以从头交办一件事，也可以接手电脑上的同一轮工作。先让人知道<b>在哪个项目、正在做什么、下一步要不要我决定</b>。无需先学会网关、工具或会话权限的术语。</p>
+  <h2>一个首页，三层内容</h2>
+  <dl>
+    <dt>会话 → 对话 → 本轮更改</dt>
+    <dd>会话本身就是工作的载体，不再单独维护一份「任务」。项目是筛选条件。模型、项目选择用底部面板；长代码、差异独占一屏。返回恢复原来的筛选、滚动位置和草稿。</dd>
+    <dt>什么时候展示哪一页？</dt>
+    <dd>第一次打开只做配对：电脑地址、一次性码和「连接」，演示放进帮助。已连接后冷启动进会话；从后台回来留在原处。有其他请求时在返回入口标数量，不打断阅读。没有待办就收起分组；完全空白时直接给「新会话」。</dd>
+    <dt>设备和设置不占一栏</dt>
+    <dd>点首页右上角的电脑名查看连接、外观与设备管理。「忘记电脑」放到设备详情最下方，二次确认。它不是日常操作，不应该和新建会话一样醒目。</dd>
+  </dl>
+  <h2>围绕一轮真实工作</h2>
+  <dl>
+    <dt>发送前 · 先知道会改哪里</dt>
+    <dd>从项目内发起就沿用该项目；从「全部项目」发起时明确选择，不暗中套用上次目录。模型和权限与输入框放在一起。权限只展示不升级；完全访问用琥珀色和文字提示，计划模式、只读状态明确说明不能直接改项目。没有可用模型时提供配置指引，绝不自动进演示。</dd>
+    <dt>执行中 · 过程可以看，不强迫看</dt>
+    <dd>默认显示最近一步，展开才有图 05 的时间线。只写已知的动作，不编造进度百分比。上翻时停止自动跟随。可继续写草稿，任务结束后手动发送；停止只停止后续工作，不承诺回滚已落盘的改动。</dd>
+    <dt>等待确认 · 可以暂时不决定</dt>
+    <dd>图 06 是需要单独批准的短命令，并非每次测试都会询问。请求替换输入区但保留草稿。看不全、需提权或涉及复杂授权时只提示回电脑处理。其他设备已处理或请求过期，撤掉按钮，说明结果。</dd>
+    <dt>完成后 · 结论和证据分开</dt>
+    <dd>模型的回答保留在正文。只用网关确认的差异做更改卡；无可靠汇总时逐次列出，绝不把多次修改相加冒充净变更。点行写意见，携带路径、行号和片段回到草稿，不能自动发送。文件已变时提示重新核对。</dd>
+  </dl>
+  <h2>中断时，保护正在做的事</h2>
+  <p><b>正在同步：</b>保留已读内容和可编辑草稿，禁用发送与授权。断开不等于任务停止。<br>
+  <b>发送结果未知：</b>先核对对话，不自动重发。明确失败才给重试。<br>
+  <b>任务失败：</b>说明停在哪一步，已确认的改动仍可查看；测试没跑完不能显示通过。</p>
+  <h2>视觉与手感</h2>
+  <p>正文优先，用系统字体、20 点左右边距、16–17 点正文和 25–28 点行距，代码等宽。松绿标主操作，琥珀标等待和风险，红色留给错误与删除。状态不能只靠颜色；差异保留行号与正负号。轻触区域至少 44 点，长标题允许折行，键盘弹起时输入区跟随键盘，阅读位置不跳。</p>
+  <h2>先评哪几件事？</h2>
+  <p>打开后能否立刻找到需要回应的会话？发出前能否说清工作目录、模型和权限？返回后能否看懂这轮改了什么、测试是否有结果，并准确指出一行继续追问？这三件事顺了，再讨论通知、多机和语音。完整文件管理、终端与供应商配置先留给电脑。</p>
+  <p>本页是静态设计提案，示例来自同一个虚构项目。跨会话实时动作、按轮汇总和行级反馈是设计目标，不表示现有客户端已经支持。画板不连接网关，不使用真实会话。</p>
+</article>
+</main>
+<template id="status">
+  <div class="status between">9:41<svg aria-hidden="true"><use href="#signals"/></svg></div>
+</template>
+<template id="thread">
+  <div class="navbar between"><svg class="big" role="img" aria-label="返回"><use href="#left"/></svg>
+    <div class="mid">最近搜索去重<p>Atlas · MacBook Pro</p></div><svg class="big" role="img" aria-label="更多"><use href="#more"/></svg></div>
+</template>
+<template id="question">
+  <div class="moment">今天 09:40</div>
+  <div class="question">最近搜索里 Paris 和 paris 重复了。忽略大小写和首尾空格，保留最近 5 条，补上测试。</div>
+  <div class="author row"><svg class="mark" aria-hidden="true"><use href="#brand"/></svg>Argonium</div>
+</template>
+<template id="options">
+  <div class="options between">
+    <div class="row">GPT-6.3 Astra<svg class="small" aria-hidden="true"><use href="#down"/></svg></div>
+    <div class="row sub"><svg class="small" aria-hidden="true"><use href="#safe"/></svg>项目内可写</div>
+    <div class="send disabled"><svg role="img" aria-label="发送不可用"><use href="#send"/></svg></div>
+  </div>
+</template>
+<script>
+// Only the design board has controls. The depicted phones never send requests.
+const fragment = id => document.getElementById(id).content.cloneNode(true);
+for (const box of document.querySelectorAll("[data-question]")) {
+  box.before(fragment("thread"));
+  box.prepend(fragment("question"));
+}
+for (const box of document.querySelectorAll("[data-composer]")) box.append(fragment("options"));
+const fit = new ResizeObserver(entries => {
+  for (const {target, contentRect} of entries) {
+    if (contentRect.width) target.firstElementChild.style.transform = `scale(${contentRect.width / 390})`;
+  }
+});
+for (const device of document.querySelectorAll(".device")) {
+  device.firstElementChild.prepend(fragment("status"));
+  fit.observe(device);
+}
+const tabs = document.querySelectorAll("nav button");
+for (const tab of tabs) tab.onclick = () => {
+  for (const other of tabs) {
+    other.setAttribute("aria-pressed", String(tab === other));
+    document.getElementById(other.getAttribute("aria-controls")).hidden = tab !== other;
+  }
+};
+const theme = document.getElementById("theme");
+theme.onclick = () => {
+  const dark = document.body.classList.toggle("dark");
+  theme.querySelector("b").textContent = dark ? "浅色" : "深色";
+  theme.querySelector("use").setAttribute("href", dark ? "#sun" : "#moon");
+};
+</script>
+</body>
+</html>

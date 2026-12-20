@@ -20,8 +20,9 @@ import {
 	View,
 } from "react-native";
 import type { Demo } from "./demo";
-import { Bubble } from "./Message";
-import { Remote } from "./remote";
+import { Bubble, Code } from "./Message";
+import { ModelPicker } from "./ModelPicker";
+import { findModel, Remote } from "./remote";
 import { IconButton, Mark, ui, usePalette } from "./theme";
 import { basename, commandFor, type Message, messages, progress } from "./thread";
 import { ProgressCard, WorkProgress } from "./WorkProgress";
@@ -61,6 +62,8 @@ export function Chat({
 	const command = prompt && commandFor(prompt);
 	const activity = session && progress(session);
 	const ready = !!session && (!remote || source.ready(id));
+	const model = remote ? findModel(source.models, session?.model) : undefined;
+	const canSend = !remote || !!model;
 	const write = (value: string) => {
 		if (value) source.drafts.set(id, value);
 		else source.drafts.delete(id);
@@ -88,7 +91,7 @@ export function Chat({
 	};
 	const send = (text: string) =>
 		run(async () => {
-			if (!text.trim() || running || prompt) return;
+			if (!canSend || !text.trim() || running || prompt) return;
 			bottom();
 			if (remote) await source.send(id, text.trim(), randomUUID());
 			else source.send(id, text.trim());
@@ -158,6 +161,10 @@ export function Chat({
 						<View style={{ marginBottom: 16 }}>
 							<ProgressCard todo={item.todo} live={item.live} defaultExpanded={item.defaultExpanded} />
 						</View>
+					) : item.role === "change" ? (
+						<View style={{ marginBottom: 16 }}>
+							<Code text={item.text} language={item.path} closed change />
+						</View>
 					) : (
 						<Bubble role={item.role} text={item.text} streaming={running && index === rows.length - 1} />
 					)
@@ -175,7 +182,10 @@ export function Chat({
 					</Text>
 				)}
 				{remote && session && !prompt && (
-					<WorkProgress key={id} session={session} draft={ready && !busy && !running && !draft ? write : undefined} />
+					<>
+						<WorkProgress key={id} session={session} draft={ready && !busy && !running && !draft ? write : undefined} />
+						<ModelPicker source={source} session={session} current={model} disabled={!ready || busy || running} />
+					</>
 				)}
 				{prompt ? (
 					<View style={{ gap: 10, padding: 14, borderRadius: 18, backgroundColor: c.subtle }}>
@@ -271,7 +281,7 @@ export function Chat({
 								ui.grow,
 								{ maxHeight: 132, minHeight: 44, fontSize: 16, lineHeight: 22, paddingVertical: 11, color: c.ink },
 							]}
-							placeholder={remote ? "发消息…" : "试试演示对话…"}
+							placeholder={!remote ? "试试演示对话…" : canSend ? "发消息…" : "请先选择可用的编程模型"}
 							placeholderTextColor={c.muted}
 							value={draft}
 							multiline
@@ -284,7 +294,7 @@ export function Chat({
 							label={running ? "停止" : "发送"}
 							icon={running ? Square : ArrowUp}
 							filled
-							disabled={!ready || busy || (!running && !draft.trim())}
+							disabled={!ready || busy || (!running && (!draft.trim() || !canSend))}
 							press={() => {
 								Keyboard.dismiss();
 								if (running) void run(() => source.stop(id));

@@ -57,7 +57,11 @@ export function ProgressCard({
 	const Chevron = expanded ? ChevronDown : ChevronRight;
 	const raise = goal && (goal.status === "budget_limited" || (goal.budget !== undefined && goal.tokens >= goal.budget));
 	return (
-		<View style={{ backgroundColor: c.subtle, borderRadius: 16, paddingHorizontal: 12 }}>
+		<View
+			style={
+				todo && !live && !expanded ? undefined : { backgroundColor: c.subtle, borderRadius: 16, paddingHorizontal: 12 }
+			}
+		>
 			<Pressable
 				accessibilityRole="button"
 				accessibilityState={{ expanded }}
@@ -66,9 +70,7 @@ export function ProgressCard({
 			>
 				{goal && <Text style={[ui.fine, { color: c.brand }]}>{goals[goal.status]}</Text>}
 				{todo && plan && (
-					<Text style={[ui.fine, { color: c.ink }]}>
-						待办 {plan.done}/{todo.items.length}
-					</Text>
+					<Text style={[ui.fine, { color: c.ink }]}>步骤{plan.total ? ` ${plan.done}/${plan.total}` : ""}</Text>
 				)}
 				<Text numberOfLines={1} style={[ui.grow, ui.fine, { color: c.muted }]}>
 					{plan?.summary ?? goal?.objective}

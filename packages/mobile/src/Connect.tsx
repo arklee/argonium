@@ -22,7 +22,9 @@ const native = Platform.OS !== "web";
 
 export function Connect({ done, notice }: { done: (source: Demo | Remote) => void; notice: string }) {
 	const c = usePalette();
-	const [url, setUrl] = useState("");
+	const [url, setUrl] = useState(() =>
+		!native && ["127.0.0.1", "localhost"].includes(window.location.hostname) ? "http://127.0.0.1:7980" : "",
+	);
 	const [code, setCode] = useState("");
 	const [error, setError] = useState(notice);
 	const [busy, setBusy] = useState(false);
@@ -121,7 +123,7 @@ export function Connect({ done, notice }: { done: (source: Demo | Remote) => voi
 			) : (
 				<>
 					<Text style={[ui.body, { color: c.muted }]}>
-						在电脑的「设置 → 设备」生成配对码。连接后，消息会交给电脑执行。
+						在电脑的「设置 → 设备」生成配对码。连接后可选择项目和模型，助手会按会话权限修改电脑上的文件。
 					</Text>
 					<TextInput
 						accessibilityLabel="网关地址"

@@ -1,7 +1,7 @@
-import { createEmptySessionState, type Interaction } from "@argonium/shared";
+import { type AgentClient, createEmptySessionState, type Interaction } from "@argonium/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Demo } from "../src/demo";
-import { address, pair, visibleProjects } from "../src/remote";
+import { address, findModel, pair, Remote, visibleProjects } from "../src/remote";
 import { blocks, commandFor, messages, progress, sections, todoWindow } from "../src/thread";
 
 describe("mobile navigation", () => {
@@ -28,6 +28,53 @@ describe("mobile navigation", () => {
 });
 
 describe("phone transcript", () => {
+	it("counts skipped and failed steps without marking a failure complete or active", () => {
+		const items = [
+			{ step: "检查", status: "completed" as const },
+			{ step: "构建", status: "skipped" as const },
+		];
+		expect(todoWindow(items, false, false)).toMatchObject({
+			done: 1,
+			total: 1,
+			finished: true,
+			rows: [{ label: "已完成" }, { label: "已跳过" }],
+		});
+		const plan = todoWindow([...items, { step: "部署", status: "failed" }], true, false);
+		expect(plan).toMatchObject({ done: 1, total: 2, finished: false, summary: "失败 · 部署" });
+		expect(plan.rows[2]).toMatchObject({ label: "失败", highlight: false });
+	});
+
+	it("moves only explicitly carried lists across interruptions, even without retained tool rows", () => {
+		const state = createEmptySessionState({ sessionId: "s", cwd: "/test" });
+		const snapshot = { listId: "l", runId: "r", items: [{ step: "检查", status: "pending" as const }] };
+		const todoCarry = { callId: "a", snapshot };
+		const user = { kind: "user", timestamp: 1, text: "补充", imageCount: 0 } as const;
+		const assistant = { kind: "assistant", timestamp: 2, streaming: false } as const;
+		const call = { type: "toolCall", toolCallId: "a", name: "update_plan", args: {} } as const;
+		state.status = "running";
+		state.items = [
+			{ ...assistant, id: "plan", blocks: [call] },
+			{ ...user, id: "u1", todoCarry },
+			{ ...user, id: "u2", todoCarry },
+			{ ...assistant, id: "answer", blocks: [{ type: "text", text: "结果" }] },
+		];
+		const current = { ...snapshot, callId: "a", items: [{ step: "测试", status: "in_progress" }] };
+		state.extensionStates = { "builtin:todo": current };
+		expect(messages(state)).toMatchObject([
+			{ id: "u1" },
+			{ id: "u2" },
+			{ role: "todo", todo: current, live: true, defaultExpanded: true },
+			{ id: "answer" },
+		]);
+		state.extensionStates = { "builtin:todo": { ...current, callId: "other" } };
+		state.items.push({ ...user, id: "next" });
+		expect(messages(state).slice(-3)).toMatchObject([
+			{ role: "todo", todo: snapshot, live: false, defaultExpanded: false },
+			{ id: "answer" },
+			{ id: "next" },
+		]);
+	});
+
 	it("focuses long plans on active work, then pending work, without reviving stopped steps", () => {
 		const items = Array.from({ length: 10 }, (_, i) => ({
 			step: String(i + 1),
@@ -67,7 +114,7 @@ describe("phone transcript", () => {
 			{ role: "todo", todo: plan, defaultExpanded: false },
 			{ role: "assistant" },
 			{ role: "user" },
-			{ role: "todo", todo: current, defaultExpanded: false },
+			{ role: "todo", todo: current, live: true, defaultExpanded: true },
 			{ role: "assistant" },
 		]);
 		state.extensionStates = { "builtin:todo": { callId: "c", ...plan } };
@@ -83,7 +130,10 @@ describe("phone transcript", () => {
 		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
 		state.extensionStates = { "builtin:todo": current };
 		state.status = "idle";
-		expect(messages(state).slice(3)).toMatchObject([{ role: "todo", todo: current }, { role: "assistant" }]);
+		expect(messages(state).slice(3)).toMatchObject([
+			{ role: "todo", todo: current, live: false, defaultExpanded: false },
+			{ role: "assistant" },
+		]);
 		state.extensionStates = { "builtin:todo": { items: [] } };
 		expect(messages(state).slice(3)).toMatchObject([{ role: "assistant" }]);
 		state.extensionStates = {};
@@ -99,6 +149,31 @@ describe("phone transcript", () => {
 			{ role: "assistant" },
 			{ role: "user" },
 		]);
+	});
+
+	it("shows only completed edit diffs, including nested edits, without treating previews or undos as changes", () => {
+		const state = createEmptySessionState({ sessionId: "s", cwd: "/test" });
+		state.items = [
+			{
+				kind: "assistant",
+				id: "a",
+				timestamp: 1,
+				streaming: false,
+				blocks: [{ type: "toolCall", name: "script", toolCallId: "t", args: {} }],
+			},
+		];
+		const edit = {
+			parentToolCallId: "t",
+			name: "edit",
+			args: {},
+			diffs: [{ path: "src/add.ts", diff: "+1 return a + b;" }],
+		};
+		for (const status of ["running", "blocked", "error", "done"] as const) {
+			state.tools[status] = { ...edit, status, toolCallId: status };
+		}
+		expect(messages(state)).toMatchObject([{ role: "change", path: "src/add.ts", text: "+1 return a + b;" }]);
+		state.tools.done!.diffs![0]!.undone = true;
+		expect(messages(state)).toEqual([]);
 	});
 
 	it("keeps the answer after the last tool and never surfaces reasoning, arguments or raw logs", () => {
@@ -214,6 +289,51 @@ describe("local conversation", () => {
 });
 
 describe("direct connection and decisions", () => {
+	it("filters out the scripted model and switches only the active session, preserving provider identity", async () => {
+		const model = { provider: "account", id: "coder", name: "Coder", reasoning: true };
+		const other = { ...model, provider: "second" };
+		const faux = { ...model, provider: "faux" };
+		const state = createEmptySessionState({ sessionId: "s", cwd: "/test" });
+		const request = vi.fn(async (method: string) => {
+			switch (method) {
+				case "models.list":
+					return { models: [model, other, faux] };
+				case "projects.list":
+					return { projects: [{ cwd: state.cwd }] };
+				case "sessions.list":
+					return { sessions: [] };
+				case "sessions.create":
+					return { state, seq: 0 };
+				default:
+					return {};
+			}
+		});
+		const subscribe = () => () => {};
+		const phone = new Remote({
+			connection: { status: "connected" },
+			hasCapability: () => false,
+			onSessionEvent: subscribe,
+			onGlobalEvent: subscribe,
+			onConnectionChange: subscribe,
+			request,
+			close: vi.fn(),
+		} as unknown as AgentClient);
+		await phone.refresh();
+		await phone.create({ cwd: state.cwd });
+		expect(phone.models).toEqual([model, other]);
+		expect(findModel(phone.models, other)).toBe(other);
+		await expect(phone.setModel("s", faux)).rejects.toThrow();
+		await expect(phone.setModel("inactive", other)).rejects.toThrow();
+		await phone.setModel("s", other);
+		expect(request).toHaveBeenCalledWith("sessions.setModel", {
+			sessionId: "s",
+			model: { provider: "second", id: "coder" },
+			sessionOnly: true,
+		});
+		phone.dispose();
+		expect(phone.models).toBeUndefined();
+	});
+
 	it("validates the origin and short code before contacting the gateway, and accepts only device tokens", async () => {
 		const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ token: "owner-secret" }) });
 		vi.stubGlobal("fetch", send);

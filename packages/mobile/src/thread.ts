@@ -1,25 +1,35 @@
-import type { Interaction, SessionState, TodoSnapshot, ToolDisplay } from "@argonium/shared";
+import {
+	type Interaction,
+	type SessionState,
+	type TodoSnapshot,
+	type ToolDisplay,
+	todoProgress,
+} from "@argonium/shared";
 
-const steps = { pending: "待办", in_progress: "进行中", completed: "已完成" };
+const steps = { pending: "待办", in_progress: "进行中", completed: "已完成", skipped: "已跳过", failed: "失败" };
 
 export function todoWindow(items: TodoSnapshot["items"], live: boolean, all: boolean) {
-	const done = items.filter((item) => item.status === "completed").length;
+	const counts = todoProgress(items);
 	const active = items.findIndex((item) => item.status === "in_progress");
-	const focus = active >= 0 ? active : items.findIndex((item) => item.status === "pending");
+	const pending = items.findIndex((item) => item.status === "pending");
+	const focus = active >= 0 ? active : pending >= 0 ? pending : items.findIndex((item) => item.status === "failed");
 	const size = 3;
 	const start = all ? 0 : Math.max(0, Math.min(focus < 0 ? items.length : focus - 1, items.length - size));
 	const visible = items.slice(start, all ? undefined : start + size);
-	const prefix = !live ? "未完成" : active >= 0 ? "进行中" : "下一项";
+	const failed = items[focus]?.status === "failed";
+	const prefix = failed ? "失败" : !live ? "未完成" : active >= 0 ? "进行中" : "下一项";
+	const finished = counts.skipped ? `已跳过 ${counts.skipped} 项` : "全部完成";
+	const summary = counts.finished ? finished : `${prefix} · ${items[focus]?.step}`;
 	return {
-		done,
-		summary: focus < 0 ? "全部完成" : `${prefix} · ${items[focus]?.step}`,
+		...counts,
+		summary: counts.failed && !failed ? `${counts.failed} 项失败 · ${summary}` : summary,
 		overflow: items.length > size,
 		rows: visible.map(({ step, status, description }, i) => ({
 			number: start + i + 1,
 			step,
 			description,
 			completed: status === "completed",
-			highlight: live && start + i === focus,
+			highlight: live && !failed && start + i === focus,
 			label: !live && status === "in_progress" ? "未完成" : steps[status],
 		})),
 	};
@@ -43,7 +53,8 @@ function readTodo(value: unknown) {
 
 export type Message =
 	| { id: string; role: "todo"; todo: TodoSnapshot; live: boolean; defaultExpanded: boolean }
-	| { id: string; role: "user" | "assistant" | "error"; text: string };
+	| { id: string; role: "user" | "assistant" | "error"; text: string }
+	| { id: string; role: "change"; path: string; text: string };
 export type Thread = { id: string; title: string; project: string; waiting?: boolean; running?: boolean };
 export const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 
@@ -73,43 +84,60 @@ export function messages(
 ) {
 	const rows: Message[] = [];
 	const current = readTodo(state.extensionStates?.["builtin:todo"]);
-	const legacy =
-		current && !current.callId
-			? state.items.findLast(
-					(item) =>
-						item.kind === "assistant" &&
-						item.blocks.some(
-							(block) =>
-								block.type === "toolCall" &&
-								block.name === "update_plan" &&
-								(state.tools?.[block.toolCallId]?.status ?? "done") === "done",
-						),
-				)
-			: undefined;
-	const plans = new Map<string, TodoSnapshot>();
+	let currentId = current?.callId;
+	if (current && !currentId) {
+		// Old recordings only stored extension state for the last successful plan update.
+		for (const item of state.items) {
+			if (item.kind !== "assistant") continue;
+			for (const block of item.blocks) {
+				if (block.type !== "toolCall" || block.name !== "update_plan") continue;
+				if ((state.tools?.[block.toolCallId]?.status ?? "done") === "done") currentId = block.toolCallId;
+			}
+		}
+	}
+	type Plan = { callId: string; snapshot: TodoSnapshot };
+	const plans = new Map<string, Plan>();
+	const changes = new Map<string, Message[]>();
 	for (const tool of Object.values(state.tools ?? {})) {
 		const id = tool.parentToolCallId ?? tool.toolCallId;
-		if (current?.callId === tool.toolCallId) plans.set(id, current);
-		else if (tool.status === "done" && tool.todo) plans.set(id, tool.todo);
+		const snapshot = current?.callId === tool.toolCallId ? current : tool.status === "done" && tool.todo;
+		if (snapshot) plans.set(id, { callId: tool.toolCallId, snapshot });
+		if (tool.status !== "done" || !tool.diffs?.length) continue;
+		const files = changes.get(id) ?? [];
+		for (const { path, diff, undone } of tool.diffs) {
+			if (!undone && diff) files.push({ id: `diff:${id}:${files.length}`, role: "change", path, text: diff });
+		}
+		changes.set(id, files);
 	}
 	let answer: Extract<Message, { text: string }> | undefined;
 	let turn = "initial";
-	let todo: TodoSnapshot | undefined;
+	let todo: Plan | undefined;
 	function finishTurn(latest = false) {
-		const snapshot = todo;
+		const snapshot = todo?.snapshot;
 		todo = undefined;
 		if (!snapshot?.items.length) return;
 		let index = rows.length;
 		while (rows[index - 1]?.role === "error") index--;
 		const live = latest && state.status === "running" && index === rows.length;
-		const defaultExpanded = live && snapshot.items.some((item) => item.status !== "completed");
 		if (rows[index - 1]?.role === "assistant") index--;
-		const id = `todo:${turn}:${defaultExpanded ? "active" : "history"}`;
-		rows.splice(index, 0, { id, role: "todo", todo: snapshot, live, defaultExpanded });
+		const id = `todo:${turn}:${live ? "active" : "history"}`;
+		rows.splice(index, 0, { id, role: "todo", todo: snapshot, live, defaultExpanded: live });
 	}
 	for (const item of state.items) {
 		if (item.kind === "user") {
+			const carry = item.todoCarry;
+			const snapshot = carry && readTodo(current?.callId === carry.callId ? current : carry.snapshot);
+			if (
+				carry &&
+				snapshot &&
+				todo &&
+				(todo.callId === carry.callId ||
+					(snapshot.listId && todo.snapshot.listId === snapshot.listId && todo.snapshot.runId === snapshot.runId))
+			) {
+				todo = undefined;
+			}
 			finishTurn();
+			if (carry && snapshot) todo = { callId: carry.callId, snapshot };
 			turn = item.id;
 			answer = undefined;
 			rows.push({ id: item.id, role: "user", text: item.text || (item.imageCount ? "图片消息" : "") });
@@ -119,17 +147,25 @@ export function messages(
 				answer = undefined;
 			}
 		} else {
+			if (item.todoResume) {
+				finishTurn();
+				turn = item.id;
+				answer = undefined;
+				todo = item.todoResume;
+			}
 			let text = "";
 			for (const block of item.blocks) {
 				if (block.type === "toolCall") {
 					if (answer) rows.pop();
 					answer = undefined;
 					text = "";
-					const snapshot = current?.callId === block.toolCallId ? current : plans.get(block.toolCallId);
-					if (snapshot) todo = readTodo(snapshot);
+					const callId = block.toolCallId;
+					const plan = current && currentId === callId ? { callId, snapshot: current } : plans.get(callId);
+					if (plan) todo = readTodo(plan.snapshot) ? plan : undefined;
+					const files = changes.get(block.toolCallId);
+					if (files) rows.push(...files);
 				} else if (block.type === "text") text += block.text;
 			}
-			if (item === legacy) todo = current;
 			if (text.trim()) {
 				if (answer) answer.text += `\n\n${text}`;
 				else {

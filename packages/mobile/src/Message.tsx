@@ -39,7 +39,17 @@ function CopyButton({ text }: { text: string }) {
 	);
 }
 
-function Code({ text, language, closed }: { text: string; language: string; closed: boolean }) {
+export function Code({
+	text,
+	language,
+	closed,
+	change,
+}: {
+	text: string;
+	language: string;
+	closed: boolean;
+	change?: boolean;
+}) {
 	const c = usePalette();
 	const [open, setOpen] = useState(false);
 	const title = language || "代码片段";
@@ -47,18 +57,18 @@ function Code({ text, language, closed }: { text: string; language: string; clos
 		<>
 			<Pressable
 				accessibilityRole="button"
-				accessibilityLabel="只读查看代码"
+				accessibilityLabel={change ? `查看更改：${title}` : "只读查看代码"}
 				disabled={!closed}
 				onPress={() => setOpen(true)}
 				style={[ui.row, { padding: 14, gap: 12, backgroundColor: c.subtle, borderRadius: 15 }]}
 			>
 				<FileCode2 color={c.brand} size={22} />
 				<View style={ui.grow}>
-					<Text numberOfLines={1} style={{ fontSize: 15, fontWeight: "600", color: c.ink }}>
+					<Text numberOfLines={1} ellipsizeMode="middle" style={{ fontSize: 15, fontWeight: "600", color: c.ink }}>
 						{title}
 					</Text>
 					<Text style={[ui.fine, { color: c.muted }]}>
-						{closed ? `${text.split("\n").length} 行 · 只读` : "正在生成代码…"}
+						{change ? "查看更改 · 只读" : closed ? `${text.split("\n").length} 行 · 只读` : "正在生成代码…"}
 					</Text>
 				</View>
 				{closed && <ChevronRight size={18} color={c.muted} />}
@@ -76,6 +86,11 @@ function Code({ text, language, closed }: { text: string; language: string; clos
 									<CopyButton text={text} />
 								</View>
 								<ScrollView contentContainerStyle={{ padding: 18 }}>
+									{change && (
+										<Text selectable style={[ui.fine, { color: c.muted, marginBottom: 12 }]}>
+											{title}
+										</Text>
+									)}
 									<Text selectable style={{ fontFamily: mono, color: c.ink, fontSize: 14, lineHeight: 23 }}>
 										{text}
 									</Text>
