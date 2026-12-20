@@ -20,17 +20,19 @@ export function useSettingsDraft(section: "prompt" | "general", dirty: boolean) 
 	}, [section, dirty]);
 }
 
-/** A titled run of settings: rows separated by hairlines, with no box around them. */
+/** Settings share one lightly tinted surface per group. */
 export function Group({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
 	return (
 		<section className="mb-8 last:mb-0">
 			{(title || actions) && (
-				<div className="flex min-h-7 items-center justify-between gap-3 border-b border-foreground/[0.08] pb-2">
-					<h3 className="text-[13px] font-medium text-muted-foreground">{title}</h3>
+				<div className="flex min-h-7 items-center justify-between gap-3 px-1 pb-2">
+					<h3 className="text-sm font-semibold">{title}</h3>
 					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
 				</div>
 			)}
-			<div className="divide-y divide-foreground/[0.06] empty:hidden">{children}</div>
+			<div className="divide-y divide-foreground/[0.07] rounded-xl bg-foreground/[0.03] px-3 empty:hidden @md/settings:px-4">
+				{children}
+			</div>
 		</section>
 	);
 }
@@ -52,18 +54,16 @@ export function Row({
 			className={
 				responsive
 					? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3 @sm:gap-x-6"
-					: "flex items-center justify-between gap-8 py-3"
+					: "flex flex-wrap items-center justify-between gap-x-5 gap-y-2 py-3"
 			}
 		>
-			<div className={cn("min-w-0", responsive && "@max-sm:contents")}>
-				<div className="text-[13.5px] leading-5 font-medium text-foreground">{label}</div>
+			<div className={cn("min-w-0", responsive ? "@max-sm:contents" : description && "flex-[1_1_14rem]")}>
+				<div className="text-sm leading-5 font-medium text-foreground">{label}</div>
 				{description && (
-					<div className="col-span-2 mt-0.5 max-w-[54ch] text-[12.5px] leading-[1.45] text-muted-foreground">
-						{description}
-					</div>
+					<div className="col-span-2 mt-1 max-w-[54ch] text-xs leading-5 text-muted-foreground">{description}</div>
 				)}
 			</div>
-			<div className={cn("flex shrink-0 items-center", responsive && "col-start-2 row-start-1 max-w-[60cqi]")}>
+			<div className={cn("flex max-w-full items-center", responsive && "col-start-2 row-start-1 max-w-[60cqi]")}>
 				{children}
 			</div>
 		</div>

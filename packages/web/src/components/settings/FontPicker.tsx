@@ -79,7 +79,7 @@ export function FontPicker({
 		>
 			<PopoverTrigger
 				aria-label={ariaLabel}
-				className="flex h-8 w-44 items-center gap-1.5 rounded-lg bg-foreground/[0.05] px-2.5 text-[13.5px] outline-none hover:bg-foreground/[0.08] focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:bg-muted dark:bg-input/30"
+				className="flex h-8 w-44 min-w-0 items-center gap-1.5 rounded-lg bg-foreground/[0.05] px-2.5 text-sm outline-none hover:bg-foreground/[0.08] focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:bg-muted dark:bg-input/30"
 			>
 				<span
 					className={cn("min-w-0 flex-1 truncate text-left", !value && "text-muted-foreground")}
@@ -164,7 +164,7 @@ export function FontInput({ role }: { role: FontRole }) {
 		if (size !== pref.size) apply({ ...pref, size });
 	};
 	return (
-		<div className="flex items-center gap-1.5">
+		<div className="flex min-w-0 items-center gap-1.5">
 			<FontPicker
 				role={role}
 				value={pref.family}
@@ -189,7 +189,7 @@ export function FontInput({ role }: { role: FontRole }) {
 				onKeyDown={(e) => {
 					if (e.key === "Enter" && !e.nativeEvent.isComposing) commitSize();
 				}}
-				className="h-8 w-20 text-right tabular-nums"
+				className="h-8 w-20 shrink-0 text-right tabular-nums"
 			/>
 			<span className="text-sm text-muted-foreground">px</span>
 		</div>

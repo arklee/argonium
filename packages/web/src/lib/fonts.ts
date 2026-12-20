@@ -25,7 +25,7 @@ const MONO =
 	'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace';
 
 export const DEFAULT_FAMILY: Record<FontRole, string> = { text: SANS, code: MONO };
-export const DEFAULT_SIZE: Record<FontRole, number> = { text: 14, code: 13 };
+export const DEFAULT_SIZE: Record<FontRole, number> = { text: 15, code: 13 };
 
 /** Families offered in the settings list (any installed font can still be typed). */
 export const FONT_SUGGESTIONS: Record<FontRole, string[]> = {

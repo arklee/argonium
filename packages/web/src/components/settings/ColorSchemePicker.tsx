@@ -32,8 +32,8 @@ import { cn } from "@/lib/utils";
 
 function SchemeSwatch({ scheme }: { scheme: ColorScheme }) {
 	const [bg, sidebar, primary, fg] = scheme.preview;
-	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#2a2a2d" : "#e5e5e7");
-	const card = scheme.tokens?.card ?? (scheme.polarity === "dark" ? "#202020" : "#ffffff");
+	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#343937" : "#e2e6e2");
+	const card = scheme.tokens?.card ?? (scheme.polarity === "dark" ? "#232626" : "#ffffff");
 	const accent = scheme.tokens?.ring ?? primary;
 	return (
 		<div className="flex h-11 w-full overflow-hidden rounded-md border" style={{ borderColor: border }}>
@@ -83,7 +83,7 @@ function PolarityGrid({
 					)}
 				</div>
 			)}
-			<div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+			<div className="grid grid-cols-2 gap-2 @md/settings:grid-cols-3">
 				{schemes.map((scheme) => {
 					const selected = scheme.id === selectedId;
 					const label =
@@ -98,7 +98,7 @@ function PolarityGrid({
 								onClick={() => setSchemePreference(polarity, scheme.id)}
 								className={cn(
 									"flex w-full flex-col rounded-xl p-2 text-left outline-none ring-1 transition-shadow ring-inset hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/60",
-									selected ? "bg-foreground/[0.05] ring-2 ring-foreground/70" : "ring-foreground/[0.08]",
+									selected ? "bg-primary/5 ring-2 ring-primary/75" : "ring-foreground/[0.08]",
 								)}
 							>
 								<SchemeSwatch scheme={scheme} />
@@ -139,8 +139,8 @@ export function ColorSchemeGroup() {
 
 	return (
 		<section className="mb-8 last:mb-0">
-			<div className="flex min-h-7 items-center justify-between gap-3 border-b border-foreground/[0.08] pb-2">
-				<h3 className="text-[13px] font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
+			<div className="flex min-h-7 items-center justify-between gap-3 px-1">
+				<h3 className="text-sm font-semibold">{t("settings.general.colorScheme")}</h3>
 				<Button variant="ghost" size="xs" onClick={() => setImportOpen(true)}>
 					<Plus />
 					{t("settings.general.importScheme")}

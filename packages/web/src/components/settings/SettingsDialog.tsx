@@ -199,12 +199,12 @@ export function SettingsContent() {
 
 	return (
 		<>
-			<nav className="flex w-13 shrink-0 flex-col overflow-y-auto border-r border-border/70 bg-sidebar/85 px-2 py-3.5 sm:w-[224px] sm:px-3">
-				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-2 text-[14px] font-semibold tracking-tight text-foreground">
+			<nav className="flex w-13 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border/70 bg-sidebar px-2 py-4 sm:w-[224px] sm:px-3">
+				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-3 text-[16px] font-semibold text-sidebar-foreground">
 					{t("settings.title")}
 				</div>
-				<div className="relative mb-2 px-1 max-sm:hidden">
-					<Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground/75" />
+				<div className="relative mb-3 max-sm:hidden">
+					<Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
 					<input
 						type="text"
 						value={filter}
@@ -220,7 +220,7 @@ export function SettingsContent() {
 						}}
 						placeholder={t("settings.filterPlaceholder")}
 						aria-label={t("settings.filterPlaceholder")}
-						className="h-7.5 w-full rounded-lg bg-foreground/[0.045] pr-6 pl-7 text-[12.5px] text-foreground ring-1 ring-inset ring-foreground/[0.06] outline-none transition-colors placeholder:text-muted-foreground/70 hover:bg-foreground/[0.065] focus:bg-background focus:ring-foreground/20"
+						className="nav-search"
 					/>
 					{filter && (
 						<button
@@ -243,7 +243,7 @@ export function SettingsContent() {
 					.map(({ group, items }, groupIndex) => (
 						<div key={group} className={cn("flex flex-col gap-0.5", groupIndex === 0 ? "mt-1" : "mt-3.5")}>
 							{groupIndex > 0 && <div className="mx-2 my-1 border-t border-border/60 sm:hidden" />}
-							<div className="max-sm:hidden px-2.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/75">
+							<div className="max-sm:hidden px-2.5 pb-1 text-xs font-medium text-muted-foreground">
 								{t(`settings.groups.${group}`)}
 							</div>
 							{items.map(({ id, icon: Icon, title }) => {
@@ -256,16 +256,18 @@ export function SettingsContent() {
 										onClick={() => setSection(id)}
 										aria-current={active ? "page" : undefined}
 										className={cn(
-											"group/nav flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+											"group/nav flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-sidebar-ring",
 											active
-												? "bg-foreground/[0.08] font-medium text-foreground hover:bg-foreground/[0.08] dark:bg-white/[0.1]"
-												: "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground",
+												? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+												: "text-sidebar-foreground/80 hover:bg-sidebar-foreground/5 hover:text-sidebar-foreground",
 										)}
 									>
 										<Icon
 											className={cn(
 												"size-4 shrink-0 transition-colors",
-												active ? "text-foreground" : "text-muted-foreground/80 group-hover/nav:text-foreground",
+												active
+													? "text-sidebar-primary"
+													: "text-muted-foreground group-hover/nav:text-sidebar-foreground",
 											)}
 										/>
 										<span className="flex-1 truncate max-sm:sr-only">{title}</span>
@@ -283,10 +285,10 @@ export function SettingsContent() {
 			</nav>
 			<div className="flex min-w-0 flex-1 flex-col">
 				<div key={current?.id} className="min-h-0 flex-1 overflow-y-auto">
-					<div className="mx-auto max-w-[660px] px-5 pt-8 pb-12 sm:px-9">
-						<header className="mb-6 border-b border-border/60 pr-8 pb-4">
-							<h2 className="text-[19px] leading-6 font-semibold tracking-tight">{current?.title}</h2>
-							<DialogDescription className="mt-1 text-[13px] leading-5">{current?.description}</DialogDescription>
+					<div className="@container/settings mx-auto max-w-[680px] px-5 pt-8 pb-12 sm:px-9">
+						<header className="mb-6 pr-8">
+							<h2 className="text-[22px] leading-7 font-semibold">{current?.title}</h2>
+							<DialogDescription className="mt-1.5 text-sm leading-5">{current?.description}</DialogDescription>
 						</header>
 						{Content && <Content />}
 					</div>
@@ -444,7 +446,7 @@ function AppearanceSection() {
 
 	return (
 		<>
-			<Group title={t("settings.general.appearance")}>
+			<Group>
 				<Row label={t("settings.general.language")}>
 					<Choice<LanguagePreference>
 						ariaLabel={t("settings.general.language")}

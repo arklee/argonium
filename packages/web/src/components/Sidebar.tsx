@@ -285,10 +285,11 @@ const SessionRow = memo(function SessionRow({
 							}}
 							title={[title, showProject && session.cwd, relativeTime(session.modifiedAt)].filter(Boolean).join("\n")}
 							className={cn(
-								"flex w-full min-w-0 items-center gap-2 rounded-lg py-1.5 pr-9 text-left text-[13px] text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent/60",
+								"flex w-full min-w-0 items-center gap-2 rounded-lg py-2 pr-9 text-left text-sm leading-5 text-sidebar-foreground/80 transition-colors hover:bg-sidebar-foreground/5 hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent/60",
 								// Rows under a project line up with its name, past the folder icon.
 								showProject ? "pl-2" : "pl-7.5",
-								active && "bg-sidebar-accent font-medium text-sidebar-foreground hover:bg-sidebar-accent",
+								active &&
+									"bg-sidebar-accent font-medium text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 							)}
 						>
 							<span className="min-w-0 flex-1 truncate">{title}</span>
@@ -579,13 +580,13 @@ export function Sidebar() {
 						data-tauri-drag-region="deep"
 						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
 					>
-						<Mark className="size-4 text-foreground/85 @max-[248px]/sidebar:hidden" />
-						<span className="text-[14.5px] font-semibold tracking-tight text-sidebar-foreground/90">Argonium</span>
+						<Mark className="size-4.5 text-sidebar-primary @max-[248px]/sidebar:hidden" />
+						<span className="text-[15px] font-semibold tracking-tight">Argonium</span>
 					</div>
-					<div className="space-y-1.5 px-3 pt-1 pb-2.5">
+					<div className="space-y-2 px-3 pt-1 pb-3.5">
 						<button
 							type="button"
-							className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] font-medium text-sidebar-foreground/90 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
+							className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-sm font-medium transition-colors hover:bg-sidebar-foreground/5 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
 							aria-label={t("common.newSession")}
 							title={t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
 							onClick={() => {
@@ -594,7 +595,7 @@ export function Sidebar() {
 							}}
 							disabled={!environment}
 						>
-							<SquarePen className="size-3.5 text-muted-foreground" />
+							<SquarePen className="size-4 text-sidebar-primary" />
 							{t("common.newSession")}
 							<kbd className="ml-auto text-[11px] font-normal text-muted-foreground/75">
 								{shortcutLabels.newSession}
@@ -611,7 +612,7 @@ export function Sidebar() {
 								onKeyDown={(e) => {
 									if (!e.nativeEvent.isComposing && e.key === "Escape") useApp.setState({ search: "" });
 								}}
-								className="h-8 w-full rounded-lg bg-foreground/[0.04] py-1 pr-7 pl-8 text-[13px] text-sidebar-foreground ring-1 ring-inset ring-foreground/[0.06] outline-none transition-colors placeholder:text-muted-foreground/75 hover:bg-foreground/[0.06] focus:bg-background focus:ring-foreground/20"
+								className="nav-search"
 							/>
 							{search && (
 								<button
@@ -774,7 +775,7 @@ export function Sidebar() {
 															}}
 															onDragEnd={endDrag}
 															className={cn(
-																"flex min-w-0 flex-1 items-center gap-2 text-left text-[12.5px] font-medium text-muted-foreground transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+																"flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-muted-foreground transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
 																(canMoveUp || canMoveDown) && "cursor-grab",
 															)}
 															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
@@ -961,7 +962,7 @@ export function Sidebar() {
 						<EnvironmentSwitcher />
 						<Button
 							variant="ghost"
-							size="icon-xs"
+							size="icon-sm"
 							aria-label={t("settings.title")}
 							title={t("sidebar.settingsShortcut", { shortcut: shortcutLabels.settings })}
 							disabled={!environment}
