@@ -12,7 +12,7 @@
     },
     "packages/desktop-tauri": {
       "name": "@argonium/desktop-tauri",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "devDependencies": {
         "@argonium/shared": "*",
         "@tauri-apps/api": "2.13.0",
@@ -21,7 +21,7 @@
     },
     "packages/gateway": {
       "name": "@argonium/gateway",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "bin": {
         "argonium": "./bin/argonium.mjs",
       },

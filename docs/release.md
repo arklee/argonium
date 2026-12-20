@@ -26,13 +26,13 @@ Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 
 
 GitHub Actions 仓库 Secrets 沿用 Argon 的名称。证书续期或密钥轮换时，需分别更新两个仓库。
 
-| Secret | 内容 |
-| --- | --- |
-| `CSC_LINK` | 含私钥的 Developer ID Application P12 文件的 Base64 |
-| `CSC_KEY_PASSWORD` | P12 导出密码 |
-| `APPLE_API_KEY_B64` | App Store Connect 团队 API 密钥 P8 文件的 Base64 |
-| `APPLE_API_KEY_ID` | API Key ID |
-| `APPLE_API_ISSUER` | Issuer ID |
+| Secret              | 内容                                                |
+| ------------------- | --------------------------------------------------- |
+| `CSC_LINK`          | 含私钥的 Developer ID Application P12 文件的 Base64 |
+| `CSC_KEY_PASSWORD`  | P12 导出密码                                        |
+| `APPLE_API_KEY_B64` | App Store Connect 团队 API 密钥 P8 文件的 Base64    |
+| `APPLE_API_KEY_ID`  | API Key ID                                          |
+| `APPLE_API_ISSUER`  | Issuer ID                                           |
 
 签名机器需要安装匹配的 [Apple 中间证书](https://www.apple.com/certificateauthority/)（当前为 Developer ID G2）。私钥只导入临时钥匙串。发布前先在 `main` 手动构建，下载两个 DMG，分别用 `xcrun stapler validate <文件.dmg>` 检查票据并在 Finder 试装。
 

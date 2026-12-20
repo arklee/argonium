@@ -1,7 +1,7 @@
 {
 	"name": "argonium",
 	"private": true,
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"license": "MIT",
 	"description": "Argonium — an always-on agent gateway on Pi Durable, with desktop and mobile clients",
 	"type": "module",

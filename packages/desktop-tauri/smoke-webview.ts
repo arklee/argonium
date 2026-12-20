@@ -28,9 +28,9 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 			if (!view) return;
 			pet = view.popup;
 			const { setBounds } = view;
-			view.setBounds = (monitor, next) => {
+			view.setBounds = async (monitor, next) => {
+				await setBounds(monitor, next);
 				bounds = next;
-				return setBounds(monitor, next);
 			};
 			return view;
 		};
@@ -49,28 +49,51 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 	const deadline = performance.now() + 16_000;
 	async function report() {
 		const button = pet?.document.querySelector<HTMLElement>('[data-overlay="pet"] [data-overlay-drag]');
+		// The portal can mount before its stylesheet and native frame are ready.
+		const ready =
+			pet &&
+			button &&
+			bounds &&
+			pet.innerWidth === bounds.width &&
+			pet.getComputedStyle(button).pointerEvents === "auto" &&
+			button.getBoundingClientRect().width > 0;
 		if (
 			performance.now() < deadline &&
-			(!document.querySelector("#root > *") || (expectConnection && (!connected || (host.overlays && !button))))
+			(!document.querySelector("#root > *") || (expectConnection && (!connected || (host.overlays && !ready))))
 		) {
 			setTimeout(report, 250);
 			return;
 		}
 		const chrome = document.documentElement.dataset.windowChrome;
 		let overlay = !host.overlays && chrome === "linux";
-		if (host.overlays && expectConnection && button && bounds && pet) {
+		let overlayProbe: object = {
+			popup: !!pet,
+			root: !!pet?.document.getElementById("overlay-root"),
+			button: !!button,
+			fallback: !!document.querySelector('[data-overlay="pet"]'),
+			bounds,
+		};
+		if (host.overlays && expectConnection && ready && button && bounds && pet) {
 			const before = button.getBoundingClientRect();
 			const x = bounds.x + before.left;
 			const y = bounds.y + before.top;
 			button.click();
-			await new Promise((resolve) => setTimeout(resolve, 300));
+			// Wait for both the native resize and the WebView layout, not a fixed delay.
+			const resizeDeadline = performance.now() + 4000;
+			while (
+				(bounds.width !== 300 || pet.innerWidth !== 300 || button.getAttribute("aria-expanded") !== "true") &&
+				performance.now() < resizeDeadline
+			) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
 			const after = button.getBoundingClientRect();
-			overlay =
-				button.getAttribute("aria-expanded") === "true" &&
-				pet.innerWidth === 300 &&
-				pet.getComputedStyle(button).pointerEvents === "auto" &&
-				Math.abs(bounds.x + after.left - x) < 1 &&
-				Math.abs(bounds.y + after.top - y) < 1;
+			const expanded = button.getAttribute("aria-expanded");
+			const width = pet.innerWidth;
+			const pointerEvents = pet.getComputedStyle(button).pointerEvents;
+			const dx = Math.abs(bounds.x + after.left - x);
+			const dy = Math.abs(bounds.y + after.top - y);
+			overlayProbe = { expanded, width, pointerEvents, dx, dy };
+			overlay = expanded === "true" && width === 300 && pointerEvents === "auto" && dx < 1 && dy < 1;
 		} else if (host.overlays && !expectConnection) {
 			const view = host.overlays.open();
 			if (view) {
@@ -104,6 +127,7 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 				saveDialog,
 				browser,
 				overlay,
+				overlayProbe: overlay ? undefined : overlayProbe,
 				microphone:
 					!!host.requestMicrophone === (chrome === "linux") &&
 					window.isSecureContext &&
