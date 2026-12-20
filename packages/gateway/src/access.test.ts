@@ -49,6 +49,7 @@ test("members use the shared transcript API, including inside their assigned pro
 
 test("only the creator manages identities, gateway policy, and provider credentials", () => {
 	for (const method of [
+		"git.write",
 		"users.update",
 		"users.remove",
 		"settings.update",

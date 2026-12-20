@@ -49,8 +49,9 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   hides Quick Open.
  * - "fs.write": fs.writeFile (decisions D42, docs/editor.md) and `FileContent.hash`. Without it the side
  *   panel's editor is read-only.
- * - "git": the read-only git.* methods and `git_changed` (decisions D26, docs/git.md P1). Absent when
+ * - "git": read-only Git methods and `git_changed`. Absent when
  *   git is not installed on the backend machine.
+ * - "git.write": owner-only local staging and commits, guarded by the last status revision.
  * - "terminal": terminal.* methods and `terminal_event` frames (decisions D26). Absent when the PTY
  *   module cannot load on the backend machine.
  * - "terminal.startDir": terminal.create accepts `startDir` (declared together with "terminal").
@@ -122,6 +123,7 @@ export type Capability =
 	| "fs.search"
 	| "fs.inlineImage"
 	| "git"
+	| "git.write"
 	| "git.commitDiff"
 	| "git.commitFiles"
 	| "terminal"
@@ -1690,7 +1692,7 @@ export interface FileUnchanged {
 }
 
 // ---------------------------------------------------------------------------
-// Git (read only, decisions D26 / docs/git.md P1)
+// Git
 // ---------------------------------------------------------------------------
 
 /** A repository found at or under a cwd (git.repositories). */
@@ -1724,6 +1726,8 @@ export interface GitFileStatus {
 
 export interface GitStatus {
 	root: string;
+	/** Opaque status token for local writes. Older gateways omit this. */
+	revision?: string;
 	/** Current branch; undefined when HEAD is detached. */
 	branch?: string;
 	/** Abbreviated HEAD commit; undefined on an unborn branch (no commits yet). */
@@ -2020,6 +2024,13 @@ export interface Methods {
 	};
 	/** not_found when `repoRoot` is no longer a repository. */
 	"git.status": { params: { repoRoot: string }; result: GitStatus };
+	"git.write": {
+		params: { sessionId: string; repoRoot: string; revision: string } & (
+			| { action: "stage" | "unstage"; paths: string[] }
+			| { action: "commit"; message: string }
+		);
+		result: { head?: string };
+	};
 	/**
 	 * Unified diffs (`git diff` text with headers, not the display format of transcript FileDiffs): of
 	 * the working tree against the index (default) or of the index against HEAD

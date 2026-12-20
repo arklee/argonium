@@ -29,6 +29,7 @@ import { VList, type VListHandle } from "virtua";
 import { shallow } from "zustand/vanilla/shallow";
 import { type DiffReview, DiffView, diffStats } from "@/components/DiffView";
 import { FileIcon } from "@/components/FileIcon";
+import { CommitDock, StageButton, useGitWrites } from "@/components/GitActions";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -190,9 +191,8 @@ type Select = (items: DiffTarget[], index: number) => void;
 const selectedDiff = new WeakMap<NonNullable<WorkspaceTab["review"]>, Selection>();
 
 /**
- * The Git tab of the side panel (decisions D26, docs/git.md P1): read-only status, diffs and recent
- * commits of the repositories at and below the session cwd. Like VS Code, the list stays compact and a
- * file's diff opens in its own full-height view; the list stays mounted (expansion, scroll) meanwhile.
+ * Local changes and commit history. A file's diff opens in its own full-height view;
+ * the list stays mounted (expansion, scroll) meanwhile.
  */
 export function GitTab({ cwd }: { cwd: string }) {
 	const connection = useApp((s) => s.connection);
@@ -510,7 +510,7 @@ function RepoList({
 	refreshKey: number;
 }) {
 	const { t } = useTranslation();
-	const { request } = useGit();
+	const { request, client } = useGit();
 	const collapsed = useGitWorkspace((s) => s.byCwd[cwd]?.gitCollapsed ?? EMPTY_COLLAPSED);
 	const setCollapsed = useGitWorkspace((s) => s.setGitCollapsed);
 	const files = useFileNavigation(cwd);
@@ -519,11 +519,11 @@ function RepoList({
 	const lightweight = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("git.commitFiles"),
 	);
-	const [changes, setChanges] = useState(true);
 	const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({});
-	const [history, setHistory] = useState(true);
+	const [history, setHistory] = useState(false);
 	const [opened, setOpened] = useState<Record<string, boolean>>({});
 	const [states, setStates] = useState<Record<string, RepoRuntime>>({});
+	const writes = useGitWrites(cwd, client, (root) => void states[root]?.refresh());
 	const [expanded, setExpanded] = useState<Record<string, Expanded | undefined>>({});
 	const update = useCallback((key: string, next: RepoRuntime) => setStates((prev) => ({ ...prev, [key]: next })), []);
 	const single = repositories.length === 1;
@@ -565,7 +565,7 @@ function RepoList({
 		}
 	};
 	const rows: Row[] = [];
-	const fileRow = (target: DiffTarget, targets: DiffTarget[], index: number) => {
+	const fileRow = (target: DiffTarget, targets: DiffTarget[], index: number, action?: ReactNode) => {
 		const work = target.source === "work";
 		const path = work ? target.file.path : target.path;
 		const { repoRoot } = target;
@@ -581,7 +581,8 @@ function RepoList({
 				conflicted={work && target.file.conflicted}
 				stats={work ? undefined : target.stats}
 				active={target.key === lastKey}
-				indent={work ? "pl-7" : "pl-10"}
+				indent={work ? "pl-4" : "pl-10"}
+				action={action}
 				onSelect={select}
 				menu={
 					<ContextMenuContent>
@@ -624,7 +625,7 @@ function RepoList({
 	};
 	const header = (repo: GitRepositoryRef, section: string, open: boolean, onToggle: () => void) => {
 		const value = statusOf(repo.root);
-		add(section + repo.root, () => (
+		return (
 			<ContextMenu>
 				<ContextMenuTrigger asChild>
 					{single ? (
@@ -655,9 +656,9 @@ function RepoList({
 				</ContextMenuTrigger>
 				<RepoHeaderMenu repoRoot={repo.root} status={value} onRefresh={() => states[repo.root]?.refresh()} />
 			</ContextMenu>
-		));
+		);
 	};
-	if (single) header(repositories[0]!, "work", true, () => {});
+	let dock: ReactNode;
 	const work = useMemo(() => {
 		const result = new Map<string, ReturnType<typeof workTargets>>();
 		for (const repo of repositories) {
@@ -667,16 +668,11 @@ function RepoList({
 		}
 		return result;
 	}, [repositories, states, single, collapsed]);
-	const total = single
-		? (work.get(repositories[0]!.root)?.targets.length ?? 0)
-		: repositories.reduce((n, r) => n + (statusOf(r.root)?.files.length ?? 0), 0);
-	add("changes", () => (
-		<SectionHeader title={t("git.changes")} count={total} open={changes} onToggle={() => setChanges(!changes)} />
-	));
-	if (changes)
+	const total = repositories.reduce((n, r) => n + (statusOf(r.root)?.files.length ?? 0), 0);
+	if (!history)
 		for (const repo of repositories) {
 			const open = single || !collapsed.includes(repo.root);
-			if (!single) header(repo, "work", open, () => setCollapsed(cwd, repo.root, open));
+			if (!single) add(`work${repo.root}`, () => header(repo, "work", open, () => setCollapsed(cwd, repo.root, open)));
 			if (!open) continue;
 			const state = states[repo.root]?.status;
 			const status = statusOf(repo.root);
@@ -687,40 +683,63 @@ function RepoList({
 				continue;
 			}
 			const { groups, targets } = work.get(repo.root)!;
+			const controls = writes.actions(status);
+			if (writes.enabled && !controls && groups.length && !status.truncated)
+				add(`blocked${repo.root}`, () => <Note>{t("git.writeBlocked")}</Note>);
 			if (!groups.length) add(`clean${repo.root}`, () => <Note>{t("git.clean")}</Note>);
 			for (const group of groups) {
-				if (groups.length > 1) {
-					const key = JSON.stringify([repo.root, group.id]);
-					const closed = !!closedGroups[key];
-					add(key, () => (
+				const key = JSON.stringify([repo.root, group.id]);
+				const closed = !!closedGroups[key];
+				add(key, () => (
+					<div className="flex h-9 items-center gap-1 pr-2 pl-3 text-xs text-muted-foreground">
 						<button
 							type="button"
 							aria-expanded={!closed}
 							onClick={() => setClosedGroups((prev) => ({ ...prev, [key]: !closed }))}
-							className="flex w-full h-7 items-center gap-1.5 pr-3 pl-3 text-left text-xs text-muted-foreground hover:bg-muted"
+							className="flex h-full flex-1 items-center gap-1.5 text-left hover:text-foreground"
 						>
 							<ChevronRight className={cn("size-3", !closed && "rotate-90")} />
-							<span className="flex-1">{t(`git.group.${group.id}`)}</span>
-							{group.count}
+							<span>{t(`git.group.${group.id}`)}</span>
+							<span className="rounded-full bg-muted px-1.5 tabular-nums">{group.count}</span>
 						</button>
-					));
-					if (closed) continue;
-				}
+						{controls && group.count > 1 && (
+							<StageButton
+								actions={controls}
+								staged={group.id === "staged"}
+								group
+								paths={targets.slice(group.start, group.start + group.count).map((target) => target.file.path)}
+							/>
+						)}
+					</div>
+				));
+				if (closed) continue;
 				for (let index = group.start; index < group.start + group.count; index++) {
 					const target = targets[index]!;
-					add(target.key, () => fileRow(target, targets, index));
+					add(target.key, () =>
+						fileRow(
+							target,
+							targets,
+							index,
+							controls && <StageButton actions={controls} staged={target.staged} paths={[target.file.path]} />,
+						),
+					);
 				}
 			}
 			if (status.truncated) add(`truncated${repo.root}`, () => <Note>{t("git.truncated")}</Note>);
+			if (controls && groups.length) {
+				const composer = <CommitDock cwd={cwd} status={status} actions={controls} />;
+				if (single) dock = composer;
+				else add(`commit${repo.root}`, () => composer);
+			}
 		}
-	add("history", () => (
-		<SectionHeader title={t("git.recentCommits")} open={history} onToggle={() => setHistory(!history)} />
-	));
 	if (history)
 		for (const repo of repositories) {
 			const repoRoot = repo.root;
 			const open = single || !!opened[repoRoot];
-			if (!single) header(repo, "log", open, () => setOpened((prev) => ({ ...prev, [repoRoot]: !open })));
+			if (!single)
+				add(`log${repoRoot}`, () =>
+					header(repo, "log", open, () => setOpened((prev) => ({ ...prev, [repoRoot]: !open }))),
+				);
 			if (!open) continue;
 			const runtime = states[repoRoot];
 			const page = runtime?.history;
@@ -818,9 +837,28 @@ function RepoList({
 					onUpdate={update}
 				/>
 			))}
-			<VList ref={ref} data={rows} className="flex-1">
+			{single && header(repositories[0]!, "work", true, () => {})}
+			<div className="flex h-9 shrink-0 items-stretch gap-5 border-b px-4">
+				{[false, true].map((showHistory) => (
+					<button
+						type="button"
+						key={String(showHistory)}
+						aria-pressed={showHistory === history}
+						onClick={() => setHistory(showHistory)}
+						className="flex items-center gap-1.5 border-b-2 border-transparent text-sm text-muted-foreground hover:text-foreground aria-pressed:border-foreground aria-pressed:font-medium aria-pressed:text-foreground"
+					>
+						{showHistory ? t("git.history") : t("git.changes")}
+						{!showHistory && total > 0 && (
+							<span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{total}</span>
+						)}
+					</button>
+				))}
+			</div>
+			<VList key={String(history)} ref={ref} data={rows} className="flex-1">
 				{(row) => <div key={row.key}>{row.render()}</div>}
 			</VList>
+			{dock}
+			{writes.dialog}
 		</>
 	);
 }
@@ -869,32 +907,6 @@ function BranchSummary({ status, compact }: { status: GitStatus; compact?: boole
 	);
 }
 
-/** A collapsible view heading inside a repository, VS Code style. */
-function SectionHeader({
-	title,
-	count,
-	open,
-	onToggle,
-}: {
-	title: string;
-	count?: number;
-	open: boolean;
-	onToggle: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			aria-expanded={open}
-			onClick={onToggle}
-			className="mt-1 flex h-6 w-full items-center gap-1 pr-3 pl-1.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
-		>
-			<ChevronRight className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
-			<span className="flex-1">{title}</span>
-			{count !== undefined && <span className="tabular-nums">{count}</span>}
-		</button>
-	);
-}
-
 const KIND_LETTER: Record<ChangeKind, string> = {
 	added: "A",
 	modified: "M",
@@ -931,6 +943,7 @@ function KindLetter({ kind, conflicted }: { kind: ChangeKind | undefined; confli
 /** One changed file: the same row for working-tree changes and for files of a commit. */
 function FileRow({
 	path,
+	action,
 	origPath,
 	kind,
 	conflicted,
@@ -941,6 +954,7 @@ function FileRow({
 	menu,
 }: {
 	path: string;
+	action?: ReactNode;
 	origPath?: string;
 	kind: ChangeKind | undefined;
 	conflicted?: boolean;
@@ -958,7 +972,8 @@ function FileRow({
 			aria-current={active || undefined}
 			title={origPath ? `${origPath} → ${path}` : path}
 			className={cn(
-				"flex h-6 w-full items-center gap-1.5 pr-3 text-left text-sm hover:bg-muted data-[state=open]:bg-muted",
+				"flex h-7 w-full min-w-0 items-center gap-1.5 pr-3 text-left text-sm hover:bg-muted data-[state=open]:bg-muted",
+				action && "h-8 flex-1 pr-1",
 				indent,
 				active && "bg-sidebar-accent text-primary shadow-[inset_2px_0_0_var(--primary)]",
 			)}
@@ -980,12 +995,21 @@ function FileRow({
 			<KindLetter kind={kind} conflicted={conflicted} />
 		</button>
 	);
-	if (!menu) return row;
-	return (
+	const content = menu ? (
 		<ContextMenu>
 			<ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
 			{menu}
 		</ContextMenu>
+	) : (
+		row
+	);
+	return action ? (
+		<div className="flex items-center pr-2 hover:bg-muted">
+			{content}
+			{action}
+		</div>
+	) : (
+		content
 	);
 }
 

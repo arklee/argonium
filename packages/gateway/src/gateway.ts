@@ -128,6 +128,14 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 	});
 	const workspace = createWorkspace({
 		home: config.home,
+		canWriteGit: (sessionId, repoRoot) => {
+			const record = engine.sessions()[sessionId];
+			if (!record || record.deleted || record.parent || record.folderless) return false;
+			return [...new Set([record.cwd, repoRoot])].every((path) => {
+				const { status } = engine.resources.trust(path);
+				return status === "trusted" || status === "not_required";
+			});
+		},
 		broadcast: (event) => server?.broadcastGlobalEvent(event),
 		sessionCwd: async (sessionId) => {
 			const record = engine.sessions()[sessionId];

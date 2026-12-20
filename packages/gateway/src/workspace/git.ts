@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
-import { access, readdir, realpath, stat } from "node:fs/promises";
+import { access, lstat, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import type {
 	FileDiff,
@@ -26,13 +27,16 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
 		"GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"GIT_NAMESPACE",
+		"GIT_ICASE_PATHSPECS",
+		"GIT_GLOB_PATHSPECS",
+		"GIT_NOGLOB_PATHSPECS",
 	])
 		delete (env as NodeJS.ProcessEnv)[key];
 	return env;
 }
 
 /** A single bounded, shell-free Git invocation. Only diffs may return partial output. */
-function runGit(
+export function runGit(
 	root: string,
 	args: string[],
 	options: { input?: string; diff?: boolean; allowOne?: boolean; maxBuffer?: number } = {},
@@ -103,7 +107,7 @@ async function exists(path: string): Promise<boolean> {
 async function topLevel(path: string): Promise<string> {
 	return realpath((await runGit(path, ["rev-parse", "--show-toplevel"])).stdout.replace(/\r?\n$/, ""));
 }
-async function validateRoot(root: string): Promise<string> {
+export async function validateRoot(root: string): Promise<string> {
 	try {
 		const canonical = await realpath(root);
 		if (!(await stat(canonical)).isDirectory() || (await topLevel(canonical)) !== canonical) throw new Error();
@@ -112,7 +116,7 @@ async function validateRoot(root: string): Promise<string> {
 		throw new RequestError("not_found", `Not a repository root: ${root}`);
 	}
 }
-function validatePath(path: string | undefined): void {
+export function validatePath(path: string | undefined): void {
 	if (
 		path !== undefined &&
 		(!path || path.includes("\0") || isAbsolute(path) || win32.isAbsolute(path) || path.split(/[\\/]/).includes(".."))
@@ -208,24 +212,31 @@ export function parseGitStatus(root: string, output: string): GitStatus {
 				if (kinds[xy[0] ?? ""]) file.staged = kinds[xy[0] ?? ""];
 				if (kinds[xy[1] ?? ""]) file.unstaged = kinds[xy[1] ?? ""];
 			}
-			if (fields[2]?.startsWith("S")) file.submodule = true;
+			if (fields[2]?.startsWith("S") || fields.slice(3, 6).includes("160000")) file.submodule = true;
 			if (type === "2") file.origPath = records[++i];
 			result.files.push(file);
 		}
 	}
 	return result;
 }
-async function gitDirs(root: string): Promise<{ dir: string; common: string }> {
+export async function gitDirs(root: string): Promise<{ dir: string; common: string }> {
 	const { stdout } = await runGit(root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-	const [dir, common] = stdout.trimEnd().split("\n");
-	if (!dir || !common) throw new Error("Cannot locate git directory");
+	const [dir, common, extra] = stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+	if (!dir || !common || extra !== undefined) throw new Error("Cannot locate git directory");
 	return { dir, common };
 }
-async function readStatus(root: string): Promise<GitStatus> {
-	const result = parseGitStatus(
-		root,
-		(await runGit(root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"])).stdout,
-	);
+async function readStatus(root: string, hash?: ReturnType<typeof createHash>): Promise<GitStatus> {
+	const { stdout } = await runGit(root, [
+		"status",
+		"--porcelain=v2",
+		"-z",
+		"--branch",
+		"--untracked-files=all",
+		"--ignore-submodules=none",
+	]);
+	// Includes full HEAD and index object IDs, unlike the display model.
+	hash?.update(stdout);
+	const result = parseGitStatus(root, stdout);
 	result.files = (
 		await Promise.all(
 			result.files.map(async (file) =>
@@ -238,7 +249,8 @@ async function readStatus(root: string): Promise<GitStatus> {
 }
 export async function gitStatus({ repoRoot }: MethodParams<"git.status">, watcher?: GitWatcher): Promise<GitStatus> {
 	const root = await validateRoot(repoRoot);
-	const [result, { dir, common }] = await Promise.all([readStatus(root), gitDirs(root)]);
+	const hash = createHash("sha256");
+	const [result, { dir, common }] = await Promise.all([readStatus(root, hash), gitDirs(root)]);
 	if (resolve(dir) !== resolve(common) && basename(common) === ".git") result.worktreeOf = dirname(common);
 	const operations = [
 		["rebase-merge", "rebase"],
@@ -247,15 +259,38 @@ export async function gitStatus({ repoRoot }: MethodParams<"git.status">, watche
 		["CHERRY_PICK_HEAD", "cherry-pick"],
 		["REVERT_HEAD", "revert"],
 		["BISECT_LOG", "bisect"],
+		["sequencer", "cherry-pick"],
+		["REBASE_HEAD", "rebase"],
 	] as const;
 	for (const [name, operation] of operations)
 		if (await exists(join(dir, name))) {
 			result.operation = operation;
+			hash.update(name);
 			break;
 		}
 	if (result.files.length > 2000) {
 		result.files = result.files.slice(0, 2000);
 		result.truncated = true;
+	} else {
+		// Porcelain only describes the index version. Catch further edits to already
+		// dirty files without scanning their contents on every background refresh.
+		hash.update(JSON.stringify([root, dir, common]));
+		const dirty = result.files.filter((file) => (file.untracked || file.unstaged) && file.unstaged !== "deleted");
+		let complete = true;
+		for (let i = 0; i < dirty.length; i += 32) {
+			const stamps = await Promise.all(
+				dirty.slice(i, i + 32).map(async (file) => {
+					const entry = await lstat(join(root, file.path), { bigint: true }).catch(() => undefined);
+					return entry && `${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`;
+				}),
+			);
+			if (stamps.includes(undefined)) {
+				complete = false;
+				break;
+			}
+			hash.update(JSON.stringify(stamps));
+		}
+		if (complete) result.revision = hash.digest("hex");
 	}
 	watcher?.refresh(root, dir, common);
 	return result;

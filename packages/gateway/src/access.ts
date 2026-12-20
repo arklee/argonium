@@ -52,6 +52,7 @@ export function accessTo(
 	if (method === "devices.createPairing")
 		return params.newUser === undefined && (params.userId === undefined || params.userId === user.id) ? allow : owner;
 	if (!isAdmin(user)) return member;
+	if (method === "git.write") return owner;
 	if (method === "sessions.revokePermission" && params.scope === "gateway") return owner;
 	if (
 		method === "interactions.respond" &&

@@ -1,7 +1,8 @@
 import type { AgentClient, GitStatus, MethodName, MethodParams, MethodResult } from "@argonium/shared";
 import { coalescer } from "./file-tree-refresh";
 
-type GitMethod = Extract<MethodName, `git.${string}`>;
+// Only reads can be coalesced, paused while hidden or retried on refresh.
+type GitMethod = Exclude<Extract<MethodName, `git.${string}`>, "git.write">;
 export class GitRefreshPaused extends Error {}
 
 export function gitQueue(client: Pick<AgentClient, "request">, connected = () => true, visible = () => true) {

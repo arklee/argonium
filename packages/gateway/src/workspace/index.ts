@@ -1,5 +1,5 @@
 /**
- * The workspace side of the protocol: browsing, reading and changing files, read-only git, uploads and terminals.
+ * The workspace side of the protocol: browsing, reading and changing files, Git, uploads and terminals.
  * None of it is conversation state; everything here acts on the gateway machine's own file system and processes.
  */
 
@@ -37,6 +37,7 @@ import {
 	gitRepositories,
 	gitStatus,
 } from "./git.ts";
+import { gitWrite } from "./git-write.ts";
 import { loadTerminalSpawn, TerminalManager, type TerminalSpawn } from "./terminals.ts";
 
 export interface WorkspaceDeps {
@@ -45,6 +46,7 @@ export interface WorkspaceDeps {
 	broadcast(event: GlobalEvent): void;
 	/** cwd of a session id, or undefined when the session does not exist. */
 	sessionCwd(sessionId: string): Promise<string | undefined>;
+	canWriteGit?(sessionId: string, repoRoot: string): boolean;
 	/** Replaces the PTY module; for tests. */
 	terminalSpawn?: TerminalSpawn;
 }
@@ -200,6 +202,25 @@ export function createWorkspace(deps: WorkspaceDeps): {
 		// ---- git --------------------------------------------------------------------------------------------------
 		"git.repositories": (params) => gitRepositories(params),
 		"git.status": (params) => gitStatus(params, gitWatcher),
+		"git.write": async (params, client) => {
+			const { sessionId, repoRoot } = params;
+			const cwd = client.attached.has(sessionId) && (await deps.sessionCwd(sessionId));
+			if (!cwd || typeof repoRoot !== "string")
+				throw new RequestError("forbidden", "Git writes require an attached project session.");
+			const { repositories } = await gitRepositories({ cwd });
+			const available = repositories.length
+				? repositories
+				: (await gitRepositories({ cwd, scanSubdirs: true })).repositories;
+			const allowed = () => client.attached.has(sessionId) && deps.canWriteGit?.(sessionId, repoRoot) === true;
+			if (!available.some((repo) => repo.root === repoRoot) || !allowed())
+				throw new RequestError("forbidden", "This repository is not trusted or outside the current project.");
+			try {
+				return await gitWrite(params, allowed);
+			} finally {
+				// Even a rejected commit hook can change the index.
+				deps.broadcast({ type: "git_changed", repoRoot });
+			}
+		},
 		"git.diff": (params) => gitDiff(params),
 		"git.log": (params) => gitLog(params),
 		"git.commitFiles": (params) => gitCommitFiles(params),
@@ -252,7 +273,9 @@ export function createWorkspace(deps: WorkspaceDeps): {
 			...(findRipgrep(home) ? ["fs.search"] : []),
 			"fs.manage",
 			"fs.write",
-			...(gitInstalled() ? ["git", "git.commitDiff", "git.commitFiles"] : []),
+			...(gitInstalled()
+				? ["git", "git.commitDiff", "git.commitFiles", ...(deps.canWriteGit ? ["git.write"] : [])]
+				: []),
 			...(terminals.available ? ["terminal", "terminal.startDir", "terminal.rename"] : []),
 		],
 		turnEnded: (cwd) => void gitWatcher.turnEnded(cwd).catch(() => undefined),

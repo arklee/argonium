@@ -212,6 +212,38 @@ it.skipIf(!gitInstalled())("reads status, diffs and history of a repository", as
 	await expect(call("git.status", { repoRoot: join(repo, "missing") })).rejects.toMatchObject({ code: "not_found" });
 });
 
+it.skipIf(!gitInstalled())("restricts local Git writes to an attached, trusted session repository", async () => {
+	const repo = temp("argonium-session-git-");
+	const unrelated = temp("argonium-other-git-");
+	for (const root of [repo, unrelated]) {
+		execFileSync("git", ["-C", root, "init", "-q", "-b", "main"]);
+		writeFileSync(join(root, "a.txt"), "one\n");
+	}
+	let trusted = false;
+	const { workspace, call, events } = setup({
+		sessionCwd: async (id) => (id === "s" ? repo : undefined),
+		canWriteGit: () => trusted,
+	});
+	expect(workspace.capabilities).toContain("git.write");
+	const { client } = connect();
+	const stage = async (repoRoot: string) => {
+		const { revision } = await call("git.status", { repoRoot });
+		return call(
+			"git.write",
+			{ sessionId: "s", repoRoot, revision: revision!, action: "stage", paths: ["a.txt"] },
+			client,
+		);
+	};
+	await expect(stage(repo)).rejects.toMatchObject({ code: "forbidden" });
+	client.attached.add("s");
+	await expect(stage(repo)).rejects.toMatchObject({ code: "forbidden" });
+	trusted = true;
+	await expect(stage(unrelated)).rejects.toMatchObject({ code: "forbidden" });
+	await stage(repo);
+	expect(events).toContainEqual({ type: "git_changed", repoRoot: repo });
+	expect((await call("git.status", { repoRoot: repo })).files[0]?.staged).toBe("added");
+});
+
 it("routes terminal subscriptions per connection and keeps PTYs alive after disconnect", async () => {
 	let data = (_data: string) => {};
 	let exit = (_event: { exitCode: number }) => {};

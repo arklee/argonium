@@ -2,10 +2,12 @@ import { createWorkspaceStore, under } from "./workspace";
 
 interface GitWorkspace {
 	gitCollapsed: string[];
+	commitDrafts?: Record<string, string>;
 	fileHistory?: { path: string; repoRoot?: string; repoPath?: string; nonce: number };
 }
 
 interface GitActions {
+	setCommitDraft(cwd: string, key: string, message: string): void;
 	setGitCollapsed(cwd: string, repoRoot: string, collapsed: boolean): void;
 	openFileHistory(cwd: string, path: string, options?: { repoRoot?: string; repoPath?: string }): void;
 	clearFileHistory(cwd: string): void;
@@ -16,6 +18,14 @@ interface GitActions {
 let nonce = 0;
 
 export const useGitWorkspace = createWorkspaceStore<GitWorkspace, GitActions>({ gitCollapsed: [] }, (patch) => ({
+	setCommitDraft(cwd, key, message) {
+		patch(cwd, ({ commitDrafts }) => {
+			const next = { ...commitDrafts };
+			if (message) next[key] = message;
+			else delete next[key];
+			return { commitDrafts: next };
+		});
+	},
 	setGitCollapsed(cwd, repoRoot, collapsed) {
 		patch(cwd, ({ gitCollapsed }) => {
 			if (gitCollapsed.includes(repoRoot) === collapsed) return {};
