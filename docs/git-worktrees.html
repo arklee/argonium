@@ -1,0 +1,2640 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argonium · 更改与工作树交互原型</title>
+<style>
+:root {
+  --bg: #fafaf9;
+  --sidebar: #f3f3f0;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #f2f2ef;
+  --accent: #ecece8;
+  --border: #e6e6e1;
+  --border-strong: #d5d5ce;
+  --ink: #1c1c1a;
+  --ink-2: #5c5c58;
+  --ink-3: #8a8a84;
+  --primary: #18181b;
+  --primary-fg: #fafafa;
+  --link: #2563eb;
+  --green: #15803d;
+  --green-bg: #ecfdf3;
+  --green-line: #bbf7d0;
+  --red: #b91c1c;
+  --red-bg: #fef2f2;
+  --red-line: #fecaca;
+  --amber: #b45309;
+  --amber-bg: #fffbeb;
+  --amber-line: #fde68a;
+  --blue: #1d4ed8;
+  --blue-bg: #eff6ff;
+  --blue-line: #bfdbfe;
+  --diff-add-bg: rgba(22, 163, 74, 0.09);
+  --diff-add-gutter: rgba(22, 163, 74, 0.16);
+  --diff-del-bg: rgba(220, 38, 38, 0.08);
+  --diff-del-gutter: rgba(220, 38, 38, 0.15);
+  --diff-hunk-bg: #f4f4f1;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 6px 20px -4px rgba(0, 0, 0, 0.08), 0 2px 6px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 18px 44px -10px rgba(0, 0, 0, 0.16), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --mono-font: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  --right-w: 396px;
+}
+
+.dark {
+  --bg: #141415;
+  --sidebar: #0f0f10;
+  --card: #1b1b1d;
+  --popover: #202023;
+  --muted: #222225;
+  --accent: #2a2a2e;
+  --border: #29292d;
+  --border-strong: #3a3a40;
+  --ink: #f2f2f0;
+  --ink-2: #a0a0a6;
+  --ink-3: #6e6e75;
+  --primary: #f4f4f5;
+  --primary-fg: #141415;
+  --link: #60a5fa;
+  --green: #4ade80;
+  --green-bg: rgba(34, 197, 94, 0.12);
+  --green-line: rgba(74, 222, 128, 0.25);
+  --red: #f87171;
+  --red-bg: rgba(248, 113, 113, 0.12);
+  --red-line: rgba(248, 113, 113, 0.26);
+  --amber: #fbbf24;
+  --amber-bg: rgba(251, 191, 36, 0.11);
+  --amber-line: rgba(251, 191, 36, 0.28);
+  --blue: #93c5fd;
+  --blue-bg: rgba(59, 130, 246, 0.13);
+  --blue-line: rgba(147, 197, 253, 0.25);
+  --diff-add-bg: rgba(34, 197, 94, 0.12);
+  --diff-add-gutter: rgba(34, 197, 94, 0.22);
+  --diff-del-bg: rgba(248, 113, 113, 0.12);
+  --diff-del-gutter: rgba(248, 113, 113, 0.22);
+  --diff-hunk-bg: #1f1f22;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 10px 26px -4px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.65);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body {
+  font-family: var(--ui-font);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+code, pre, .mono { font-family: var(--mono-font); font-variant-numeric: tabular-nums; }
+.select-text, pre, code, input, textarea { user-select: text; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: none; border: none; padding: 0; cursor: pointer; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
+.ico {
+  width: 14px; height: 14px; flex: none; display: inline-block; vertical-align: -2px;
+  stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.ico-sm { width: 12px; height: 12px; }
+.ico-md { width: 15px; height: 15px; }
+.nums { font-variant-numeric: tabular-nums; }
+
+/* App frame */
+.app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+.topbar {
+  height: 38px; flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px; background: var(--sidebar); border-bottom: 1px solid var(--border);
+  gap: 10px; font-size: 12px;
+}
+.topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.traffic { display: flex; gap: 6px; margin-right: 4px; opacity: 0.72; }
+.traffic i { width: 10px; height: 10px; border-radius: 50%; display: block; background: var(--border-strong); }
+.app-brand { font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 6px; }
+.app-brand-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--primary); }
+.sep-slash { color: var(--ink-3); }
+.crumb { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.proto-group {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  background: var(--muted); border: 1px solid var(--border); border-radius: 7px;
+}
+.proto-btn {
+  height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 4px; transition: background .12s, color .12s;
+}
+.proto-btn:hover { color: var(--ink); background: var(--accent); }
+.proto-btn.active { background: var(--card); color: var(--ink); font-weight: 500; box-shadow: var(--shadow-sm); }
+.top-icon-btn {
+  height: 26px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent;
+}
+.top-icon-btn:hover { background: var(--accent); color: var(--ink); }
+
+/* Workspace columns */
+.workspace { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
+
+/* Slim project/session rail */
+.rail {
+  width: 214px; flex: none; background: var(--sidebar); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; min-height: 0;
+}
+@media (max-width: 940px) { .rail { display: none; } }
+.rail-head {
+  padding: 10px 12px 6px; display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; font-weight: 600; color: var(--ink-3); letter-spacing: 0.02em;
+}
+.rail-list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+.rail-item {
+  width: 100%; text-align: left; padding: 7px 8px; border-radius: 7px;
+  display: flex; flex-direction: column; gap: 3px; transition: background .12s;
+}
+.rail-item:hover { background: var(--accent); }
+.rail-item.active { background: var(--card); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border); }
+.rail-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.rail-title { font-size: 12.5px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail-meta { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink-2); min-width: 0; }
+.rail-branch { font-family: var(--mono-font); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rail-divider { margin: 10px 6px 4px; font-size: 10.5px; color: var(--ink-3); font-weight: 600; }
+.status-pill {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 99px; flex: none; font-weight: 500;
+  line-height: 1.45;
+}
+.pill-review { background: var(--blue-bg); color: var(--blue); }
+.pill-run { background: var(--green-bg); color: var(--green); }
+.pill-dirty { background: var(--amber-bg); color: var(--amber); }
+.pill-muted { background: var(--muted); color: var(--ink-2); }
+.pill-done { background: var(--green-bg); color: var(--green); }
+
+/* Chat column */
+.chat-col {
+  flex: 1; min-width: 280px; display: flex; flex-direction: column; min-height: 0; background: var(--bg);
+}
+.workspace.expanded .chat-col,
+.workspace.expanded .rail,
+.workspace.expanded .resizer { display: none; }
+.workspace.expanded .right-col { width: 100% !important; max-width: none; border-left: none; }
+
+.chat-header {
+  height: 44px; flex: none; padding: 0 18px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.chat-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wt-tag {
+  display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono-font);
+  font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--muted);
+  border: 1px solid var(--border); color: var(--ink-2); flex: none;
+}
+.wt-tag.isolated { background: var(--blue-bg); border-color: var(--blue-line); color: var(--blue); }
+.chat-sub { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.chat-scroll { flex: 1; overflow-y: auto; padding: 20px 0 28px; }
+.chat-inner { width: 100%; max-width: 720px; margin: 0 auto; padding: 0 22px; display: flex; flex-direction: column; gap: 18px; }
+.msg-user {
+  align-self: flex-end; max-width: 84%; background: var(--muted); border: 1px solid var(--border);
+  padding: 9px 14px; border-radius: 14px 14px 4px 14px; font-size: 14px; line-height: 1.55;
+}
+.msg-ai { display: flex; flex-direction: column; gap: 9px; font-size: 14px; line-height: 1.62; color: var(--ink); }
+.msg-ai p { margin: 0; }
+.inline-file {
+  color: var(--link); font-family: var(--mono-font); font-size: 12.5px;
+  padding: 1px 4px; border-radius: 4px; cursor: pointer; text-decoration: none;
+  background: color-mix(in srgb, var(--link) 8%, transparent);
+}
+.inline-file:hover { text-decoration: underline; }
+
+/* Turn summary card inside chat */
+.turn-card {
+  border: 1px solid var(--border); background: var(--card); border-radius: 10px;
+  overflow: hidden; box-shadow: var(--shadow-sm);
+}
+.turn-card-head {
+  padding: 8px 12px; display: flex; align-items: center; justify-content: space-between;
+  border-bottom: 1px solid var(--border); font-size: 12px; gap: 8px;
+}
+.turn-card-title { font-weight: 550; display: flex; align-items: center; gap: 6px; }
+.turn-card-rows { display: flex; flex-direction: column; }
+.turn-card-row {
+  padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12.5px; text-align: left; width: 100%; transition: background .1s;
+}
+.turn-card-row:hover { background: var(--muted); }
+.turn-card-row + .turn-card-row { border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+.turn-card-foot {
+  padding: 7px 12px; background: var(--bg); border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.link-btn {
+  font-size: 12px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 7px; border-radius: 6px;
+}
+.link-btn:hover { background: var(--accent); color: var(--ink); }
+.link-btn.primary-link { color: var(--ink); font-weight: 500; }
+
+/* Banner in local chat for non-intrusive background task */
+.passive-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--border);
+  font-size: 12.5px; box-shadow: var(--shadow-sm);
+}
+.passive-notice-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* Composer */
+.composer-area { flex: none; padding: 0 22px 16px; }
+.composer-wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+
+/* New worktree preview card anchored above composer */
+.wt-preview {
+  background: var(--card); border: 1px solid var(--border-strong); border-radius: 12px;
+  padding: 11px 13px; box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 9px;
+}
+.wt-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wt-preview-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.wt-preview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 700px) { .wt-preview-grid { grid-template-columns: 1fr; } }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 11px; color: var(--ink-2); font-weight: 500; }
+.field input, .field select {
+  height: 30px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: var(--bg); font-size: 12px; width: 100%;
+}
+.wt-preview-summary {
+  padding: 8px 10px; border-radius: 8px; background: var(--muted); font-size: 12px;
+  color: var(--ink-2); display: flex; flex-direction: column; gap: 4px;
+}
+.wt-preview-summary strong { color: var(--ink); font-weight: 550; }
+.wt-guard-note { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; color: var(--amber); }
+
+.composer-box {
+  background: var(--card); border: 1px solid var(--border-strong); border-radius: 16px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04), 0 10px 26px -12px rgba(0, 0, 0, 0.08);
+  padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px;
+}
+.composer-box textarea {
+  width: 100%; border: none; background: transparent; resize: none; outline: none;
+  font-size: 14px; line-height: 1.5; min-height: 40px; max-height: 110px;
+}
+.composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.composer-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chip-btn {
+  height: 27px; padding: 0 9px; border-radius: 8px; font-size: 12px; color: var(--ink-2);
+  border: 1px solid var(--border); background: var(--bg);
+  display: inline-flex; align-items: center; gap: 5px; transition: background .12s, border-color .12s;
+}
+.chip-btn:hover { background: var(--accent); color: var(--ink); }
+.chip-btn.highlight { background: var(--blue-bg); border-color: var(--blue-line); color: var(--blue); font-weight: 500; }
+.send-btn {
+  height: 29px; padding: 0 12px; border-radius: 8px; background: var(--primary); color: var(--primary-fg);
+  font-size: 12px; font-weight: 550; display: inline-flex; align-items: center; gap: 5px;
+}
+.send-btn:hover { opacity: 0.9; }
+
+/* Resizer */
+.resizer {
+  width: 5px; flex: none; cursor: col-resize; position: relative;
+  background: transparent; transition: background .15s;
+}
+.resizer::after {
+  content: ""; position: absolute; inset: 0 2px; background: var(--border); transition: background .15s;
+}
+.resizer:hover::after, .resizer.dragging::after { background: var(--link); }
+.resize-badge {
+  position: fixed; top: 46px; padding: 2px 7px; border-radius: 5px; font-size: 11px;
+  font-family: var(--mono-font); background: var(--primary); color: var(--primary-fg);
+  pointer-events: none; z-index: 90; display: none;
+}
+
+/* Right panel */
+.right-col {
+  width: var(--right-w); min-width: 320px; max-width: 68vw; flex: none;
+  background: var(--card); display: flex; flex-direction: column; min-height: 0;
+  position: relative; container-type: inline-size; container-name: panel;
+}
+
+/* ReviewToolbar (matches ReviewToolbar.tsx) */
+.review-toolbar {
+  height: 44px; flex: none; padding: 0 8px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 6px;
+}
+.seg-pill {
+  display: inline-flex; align-items: center; padding: 2px; border-radius: 8px;
+  background: var(--muted); gap: 2px;
+}
+.seg-btn {
+  height: 26px; padding: 0 9px; border-radius: 6px; font-size: 12px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+}
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.active {
+  background: var(--card); color: var(--ink); font-weight: 550;
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border);
+}
+.toolbar-spacer { flex: 1; }
+.icon-btn {
+  height: 27px; min-width: 27px; padding: 0 7px; border-radius: 6px; color: var(--ink-2);
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px;
+}
+.icon-btn:hover { background: var(--muted); color: var(--ink); }
+.icon-btn.active { background: var(--accent); color: var(--ink); }
+
+/* Location strip */
+.loc-bar {
+  padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--bg);
+  display: flex; align-items: center; gap: 6px; min-width: 0; flex: none;
+}
+.loc-trigger {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 7px;
+  display: inline-flex; align-items: center; gap: 5px; text-align: left;
+  border: 1px solid transparent; transition: background .12s, border-color .12s;
+}
+.loc-trigger:hover { background: var(--accent); border-color: var(--border); }
+.loc-repo { color: var(--ink-3); font-size: 12px; flex: none; }
+.loc-branch {
+  font-family: var(--mono-font); font-size: 12px; font-weight: 600; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sync-btn {
+  height: 26px; padding: 0 7px; border-radius: 6px; font-family: var(--mono-font);
+  font-size: 11.5px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--border); background: var(--card); flex: none;
+}
+.sync-btn:hover { background: var(--accent); color: var(--ink); }
+.sync-btn .up { color: var(--ink); font-weight: 600; }
+
+/* Hide repo prefix cleanly at narrow 320px width */
+@container panel (max-width: 355px) {
+  .loc-repo, .loc-slash, .expand-label { display: none; }
+  .seg-btn { padding: 0 7px; }
+}
+
+/* Sub-tabs: 更改 / 相对 main / 历史 */
+.subtabs {
+  display: flex; align-items: center; padding: 0 10px; gap: 2px;
+  border-bottom: 1px solid var(--border); background: var(--card); flex: none;
+}
+.subtab {
+  position: relative; height: 34px; padding: 0 9px; font-size: 12.5px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+}
+.subtab:hover { color: var(--ink); }
+.subtab.active { color: var(--ink); font-weight: 600; }
+.subtab.active::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px;
+  background: var(--primary); border-radius: 2px 2px 0 0;
+}
+.count-badge {
+  font-size: 11px; font-family: var(--mono-font); padding: 0 5px; border-radius: 99px;
+  background: var(--muted); color: var(--ink-2); line-height: 1.5;
+}
+.subtab.active .count-badge { background: var(--accent); color: var(--ink); }
+
+/* Right panel main body (supports single-pane drilldown OR expanded split) */
+.panel-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.list-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.list-scroll { flex: 1; overflow-y: auto; padding: 6px 0 12px; }
+
+/* Expanded split view when right panel is expanded */
+.workspace.expanded .list-pane { width: 320px; flex: none; border-right: 1px solid var(--border); }
+.diff-pane {
+  flex: 1; min-width: 0; display: none; flex-direction: column; min-height: 0; background: var(--card);
+}
+.panel-body.show-diff .list-pane { display: none; }
+.panel-body.show-diff .diff-pane { display: flex; }
+.workspace.expanded .panel-body.show-diff .list-pane { display: flex; }
+.workspace.expanded .panel-body .diff-pane { display: flex; }
+
+/* File groups & rows */
+.group-head {
+  padding: 7px 10px 5px; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; font-size: 11.5px; font-weight: 600; color: var(--ink-2);
+}
+.group-title { display: inline-flex; align-items: center; gap: 6px; }
+.group-action {
+  font-size: 11.5px; font-weight: 500; color: var(--ink-2); padding: 2px 6px; border-radius: 5px;
+}
+.group-action:hover { background: var(--muted); color: var(--ink); }
+
+.file-row {
+  display: flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; min-height: 36px;
+  transition: background .1s; border-left: 2px solid transparent;
+}
+.file-row:hover { background: var(--muted); }
+.file-row.selected { background: var(--muted); border-left-color: var(--primary); }
+.file-main {
+  flex: 1; min-width: 0; padding: 6px 0; text-align: left;
+  display: flex; align-items: center; gap: 7px;
+}
+.file-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.dot-m { background: var(--amber); }
+.dot-a { background: var(--green); }
+.dot-d { background: var(--red); }
+.file-names { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.file-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.file-name { font-size: 12.5px; font-weight: 550; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-state-tag {
+  font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 4px; flex: none;
+  background: var(--green-bg); color: var(--green);
+}
+.file-dir { font-size: 11px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-stat {
+  font-family: var(--mono-font); font-size: 11.5px; display: inline-flex; gap: 4px;
+  flex: none; white-space: nowrap;
+}
+.stat-add { color: var(--green); }
+.stat-del { color: var(--red); }
+.row-act {
+  width: 28px; height: 28px; flex: none; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink-2); border: 1px solid transparent;
+}
+.row-act:hover { background: var(--card); border-color: var(--border-strong); color: var(--ink); }
+
+/* Empty / clean state card */
+.clean-box {
+  margin: 12px 10px; padding: 14px 12px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); display: flex; flex-direction: column; gap: 8px;
+}
+.clean-box h4 { margin: 0; font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.clean-box p { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+
+/* Compare summary & uncommitted box */
+.compare-banner {
+  margin: 8px 10px 6px; padding: 9px 10px; border-radius: 9px;
+  background: var(--bg); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+}
+.compare-banner-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; }
+.uncommitted-callout {
+  margin: 10px 10px 4px; padding: 9px 10px; border-radius: 9px;
+  background: var(--amber-bg); border: 1px dashed var(--amber-line);
+  display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+}
+.uncommitted-callout-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--amber); font-weight: 600; }
+
+/* History commits */
+.commit-card {
+  border-bottom: 1px solid var(--border); padding: 8px 10px;
+}
+.commit-head {
+  width: 100%; text-align: left; display: flex; flex-direction: column; gap: 3px;
+}
+.commit-head:hover .commit-msg { color: var(--link); }
+.commit-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.commit-msg { font-size: 12.5px; font-weight: 550; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-sha { font-family: var(--mono-font); font-size: 11px; color: var(--ink-3); flex: none; }
+.commit-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-3); }
+.ref-tag {
+  font-family: var(--mono-font); font-size: 10.5px; padding: 0 5px; border-radius: 4px;
+  background: var(--muted); border: 1px solid var(--border); color: var(--ink-2);
+}
+.commit-files { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border); display: flex; flex-direction: column; }
+
+/* Bottom sticky action dock (Commit OR Merge) */
+.panel-dock {
+  flex: none; padding: 9px 10px 10px; border-top: 1px solid var(--border);
+  background: var(--bg); display: flex; flex-direction: column; gap: 7px;
+}
+.commit-input-wrap {
+  position: relative; background: var(--card); border: 1px solid var(--border-strong);
+  border-radius: 8px; display: flex; align-items: flex-start;
+}
+.commit-input-wrap:focus-within { border-color: var(--ink-3); }
+.commit-input {
+  flex: 1; min-width: 0; border: none; background: transparent; outline: none;
+  padding: 7px 34px 7px 9px; font-size: 12.5px; line-height: 1.4; resize: none; min-height: 36px; max-height: 82px;
+}
+.ai-msg-btn {
+  position: absolute; right: 5px; top: 5px; width: 25px; height: 25px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--ink-2);
+}
+.ai-msg-btn:hover { background: var(--muted); color: var(--ink); }
+.dock-btn {
+  width: 100%; height: 32px; border-radius: 8px; font-size: 12.5px; font-weight: 550;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: opacity .12s, background .12s;
+}
+.dock-btn.primary { background: var(--primary); color: var(--primary-fg); }
+.dock-btn.primary:hover { opacity: 0.9; }
+.dock-btn.disabled {
+  background: var(--muted); color: var(--ink-3); border: 1px solid var(--border); cursor: not-allowed;
+}
+.dock-btn.secondary { background: var(--card); color: var(--ink); border: 1px solid var(--border-strong); }
+.dock-btn.secondary:hover { background: var(--accent); }
+.dock-hint {
+  font-size: 11px; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.dock-inline-link { color: var(--link); font-weight: 500; }
+.dock-inline-link:hover { text-decoration: underline; }
+
+/* Diff Pane */
+.diff-head {
+  padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--bg);
+  display: flex; align-items: center; gap: 6px; flex: none; min-width: 0;
+}
+.diff-head-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.diff-head-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-scope-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.scope-pill {
+  font-size: 10.5px; padding: 0 6px; border-radius: 4px; font-weight: 550; white-space: nowrap;
+  background: var(--muted); color: var(--ink-2); border: 1px solid var(--border);
+}
+.scope-pill.staged { background: var(--green-bg); color: var(--green); border-color: var(--green-line); }
+.scope-pill.unstaged { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-line); }
+.scope-pill.compare { background: var(--blue-bg); color: var(--blue); border-color: var(--blue-line); }
+
+.diff-scroll { flex: 1; overflow: auto; background: var(--card); }
+.diff-table {
+  width: 100%; border-collapse: collapse; font-family: var(--mono-font);
+  font-size: 12px; line-height: 1.58; table-layout: auto;
+}
+.diff-table tr.hunk td {
+  background: var(--diff-hunk-bg); color: var(--ink-3); font-size: 11px;
+  padding: 4px 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.diff-table tr.add td { background: var(--diff-add-bg); }
+.diff-table tr.add td.ln { background: var(--diff-add-gutter); color: var(--green); }
+.diff-table tr.del td { background: var(--diff-del-bg); }
+.diff-table tr.del td.ln { background: var(--diff-del-gutter); color: var(--red); }
+.diff-table td.ln {
+  width: 34px; min-width: 34px; padding: 0 6px; text-align: right; color: var(--ink-3);
+  user-select: none; vertical-align: top; border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  position: relative;
+}
+.diff-table td.sign {
+  width: 16px; min-width: 16px; padding: 0 2px 0 5px; text-align: center;
+  user-select: none; color: var(--ink-3); vertical-align: top;
+}
+.diff-table tr.add td.sign { color: var(--green); font-weight: 700; }
+.diff-table tr.del td.sign { color: var(--red); font-weight: 700; }
+.diff-table td.code {
+  padding: 0 12px 0 4px; white-space: pre; color: var(--ink); vertical-align: top;
+}
+.comment-trigger {
+  position: absolute; left: 2px; top: 1px; width: 16px; height: 16px; border-radius: 4px;
+  background: var(--primary); color: var(--primary-fg); font-size: 11px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; opacity: 0;
+  transition: opacity .1s;
+}
+.diff-table tr:hover .comment-trigger, .comment-trigger:focus-visible { opacity: 1; }
+.diff-comment-row td {
+  background: var(--bg); padding: 8px 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  font-family: var(--ui-font);
+}
+.diff-comment-box {
+  background: var(--card); border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.diff-comment-box textarea {
+  width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+  font-size: 12px; background: var(--bg); resize: none; min-height: 46px;
+}
+.diff-empty {
+  flex: 1; display: grid; place-items: center; color: var(--ink-3); font-size: 12.5px; padding: 24px; text-align: center;
+}
+
+/* Popover menus */
+.popover-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: none;
+}
+.popover-backdrop.open { display: block; }
+.popover {
+  position: fixed; z-index: 65; min-width: 252px; max-width: min(320px, calc(100vw - 24px));
+  background: var(--popover); border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: var(--shadow-lg); padding: 5px; display: none; flex-direction: column; gap: 2px;
+}
+.popover.open { display: flex; }
+.pop-label {
+  padding: 5px 8px 3px; font-size: 10.5px; font-weight: 600; color: var(--ink-3);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.pop-item {
+  width: 100%; text-align: left; padding: 7px 8px; border-radius: 7px;
+  display: flex; align-items: flex-start; gap: 8px; transition: background .1s;
+}
+.pop-item:hover { background: var(--muted); }
+.pop-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pop-item-title { font-size: 12.5px; font-weight: 550; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pop-item-sub { font-size: 11px; color: var(--ink-2); line-height: 1.38; }
+.pop-sep { height: 1px; background: var(--border); margin: 4px 2px; }
+.pop-note {
+  padding: 6px 8px; font-size: 11px; color: var(--ink-3); line-height: 1.45;
+  background: var(--bg); border-radius: 6px; margin-top: 2px;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.38);
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal {
+  width: 100%; max-width: 476px; background: var(--card); border: 1px solid var(--border-strong);
+  border-radius: 14px; box-shadow: var(--shadow-lg); overflow: hidden;
+  display: flex; flex-direction: column; max-height: 88vh;
+}
+.modal-head {
+  padding: 13px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.modal-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+.modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.modal-foot {
+  padding: 11px 16px; border-top: 1px solid var(--border); background: var(--bg);
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+}
+.route-card {
+  padding: 10px 12px; border-radius: 9px; background: var(--bg); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 5px; font-size: 12px;
+}
+.route-flow { display: flex; align-items: center; gap: 6px; font-family: var(--mono-font); font-weight: 600; font-size: 12.5px; flex-wrap: wrap; }
+.check-list { display: flex; flex-direction: column; gap: 8px; }
+.check-item {
+  padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+  display: flex; align-items: flex-start; gap: 9px; font-size: 12px;
+}
+.check-item.block { background: var(--red-bg); border-color: var(--red-line); }
+.check-item.warn { background: var(--amber-bg); border-color: var(--amber-line); }
+.check-item.pass { background: var(--green-bg); border-color: var(--green-line); }
+.check-item h5 { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; }
+.check-item.block h5, .check-item.block .chk-ico { color: var(--red); }
+.check-item.warn h5, .check-item.warn .chk-ico { color: var(--amber); }
+.check-item.pass h5, .check-item.pass .chk-ico { color: var(--green); }
+.check-item p { margin: 0; color: var(--ink-2); line-height: 1.45; }
+.check-actions { margin-top: 7px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.btn {
+  height: 30px; padding: 0 11px; border-radius: 7px; font-size: 12px; font-weight: 550;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  border: 1px solid var(--border-strong); background: var(--card); color: var(--ink);
+}
+.btn:hover { background: var(--accent); }
+.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.btn.primary:hover { opacity: 0.9; }
+.btn.disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
+.btn.sm { height: 25px; padding: 0 8px; font-size: 11.5px; }
+
+/* Demo simulator toggle bar inside merge modal */
+.sim-box {
+  padding: 8px 10px; border-radius: 8px; background: var(--muted); border: 1px dashed var(--border-strong);
+  display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--ink-2);
+}
+.sim-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sim-toggle {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-size: 11.5px; color: var(--ink);
+}
+
+/* Toast */
+.toast {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(10px);
+  background: var(--primary); color: var(--primary-fg); padding: 8px 13px; border-radius: 9px;
+  font-size: 12.5px; box-shadow: var(--shadow-lg); z-index: 120; opacity: 0; pointer-events: none;
+  transition: opacity .18s, transform .18s; max-width: min(440px, 90vw); text-align: center;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Desktop window topbar + subtle width/theme controls for reviewing -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="app-brand"><span class="app-brand-dot"></span>Argonium · 离线演示</div>
+      <span class="sep-slash">/</span>
+      <span class="crumb" id="topCrumb">argonium · ⑂ search</span>
+    </div>
+    <div class="topbar-right">
+      <fieldset class="proto-group" aria-label="右栏宽度预览">
+        <button type="button" class="proto-btn" data-width="320" title="测试 320px 极窄右栏">320px</button>
+        <button type="button" class="proto-btn active" data-width="396" title="标准右栏宽度">396px</button>
+        <button type="button" class="proto-btn" data-width="expand" title="展开右栏为宽屏并排审阅">展开</button>
+      </fieldset>
+      <button type="button" class="top-icon-btn" id="themeBtn" title="切换明暗主题"></button>
+      <button type="button" class="top-icon-btn" id="resetBtn" title="重置所有演示数据">重置</button>
+    </div>
+  </header>
+
+  <div class="workspace" id="workspace">
+    <!-- Left project & worktree session list -->
+    <aside class="rail" aria-label="项目与工作树会话">
+      <div class="rail-head">
+        <span>ARGONIUM</span>
+        <button type="button" class="group-action" id="railNewWtBtn" title="新建工作树会话">＋ 新工作树</button>
+      </div>
+      <div class="rail-list" id="railList"></div>
+    </aside>
+
+    <!-- Conversation pane -->
+    <main class="chat-col">
+      <div class="chat-header">
+        <div class="chat-title-wrap">
+          <span class="chat-title" id="chatTitle"></span>
+          <span class="wt-tag" id="chatWtTag"></span>
+        </div>
+        <span class="chat-sub mono" id="chatPath"></span>
+      </div>
+      <div class="chat-scroll" id="chatScroll">
+        <div class="chat-inner" id="chatMessages"></div>
+      </div>
+      <div class="composer-area">
+        <div class="composer-wrap">
+          <div id="wtPreviewSlot"></div>
+          <div class="composer-box">
+            <textarea id="chatInput" rows="2" placeholder="继续对话，或输入指令…"></textarea>
+            <div class="composer-bar">
+              <div class="composer-tools">
+                <button type="button" class="chip-btn" id="composerLocBtn" title="选择本次任务的执行目录与工作树"></button>
+                <button type="button" class="chip-btn" id="composerOpenChangesBtn">工作区更改</button>
+              </div>
+              <button type="button" class="send-btn" id="sendBtn"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Drag resizer -->
+    <div class="resizer" id="resizer" title="拖动调整右栏宽度（最窄 320px）"></div>
+    <div class="resize-badge" id="resizeBadge">396px</div>
+
+    <!-- Right panel: ReviewToolbar + Workspace Changes / Diff -->
+    <aside class="right-col" id="rightCol" aria-label="工作区更改与审阅">
+      <div class="review-toolbar">
+        <div class="seg-pill" role="tablist">
+          <button type="button" class="seg-btn" id="modeTurnBtn" role="tab">本轮</button>
+          <button type="button" class="seg-btn active" id="modeGitBtn" role="tab">工作区更改</button>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <button type="button" class="icon-btn" id="expandBtn" title="展开审阅"></button>
+      </div>
+
+      <!-- Location bar (Git mode) -->
+      <div class="loc-bar" id="locBar">
+        <button type="button" class="loc-trigger" id="locMenuBtn" title="切换工作树会话或新建工作树"></button>
+        <button type="button" class="sync-btn nums" id="syncMenuBtn" title="远端推送与获取"></button>
+        <button type="button" class="icon-btn" id="moreMenuBtn" title="更多 Git 与工作树操作"></button>
+      </div>
+
+      <!-- Subtabs: 更改 / 相对 main / 历史 -->
+      <div class="subtabs" id="subtabs"></div>
+
+      <!-- Body: list pane + diff pane -->
+      <div class="panel-body" id="panelBody">
+        <section class="list-pane" id="listPane">
+          <div class="list-scroll" id="listScroll"></div>
+          <div id="panelDockSlot"></div>
+        </section>
+        <section class="diff-pane" id="diffPane"></section>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- Popover overlay -->
+<div class="popover-backdrop" id="popBackdrop"></div>
+<div class="popover" id="popover" role="menu"></div>
+
+<!-- Modal overlay -->
+<div class="modal-backdrop" id="modalBackdrop">
+  <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  /* ---------------- Inline SVG Icons ---------------- */
+  const I = {
+    branch: `<svg class="ico" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+    fork: `<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>`,
+    folder: `<svg class="ico" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
+    chevDown: `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>`,
+    chevRight: `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`,
+    back: `<svg class="ico" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
+    plus: `<svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
+    minus: `<svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>`,
+    check: `<svg class="ico" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>`,
+    more: `<svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>`,
+    expand: `<svg class="ico" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
+    shrink: `<svg class="ico" viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
+    spark: `<svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>`,
+    shield: `<svg class="ico" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+    alert: `<svg class="ico" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
+    merge: `<svg class="ico" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>`,
+    send: `<svg class="ico" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>`,
+    close: `<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+    sun: `<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+    moon: `<svg class="ico" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+    upload: `<svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+    archive: `<svg class="ico" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`
+  };
+
+  /* ---------------- Mock Data Factory ---------------- */
+  function createInitialState() {
+    return {
+      dark: false,
+      rightWidth: 396,
+      expanded: false,
+      activeSessionId: 'wt-search',
+      panelMode: 'git',       // 'git' | 'turn'
+      gitTab: 'changes',      // 'changes' | 'compare' | 'history'
+      selectedDiff: null,     // { source, id, file, dir, scopeLabel, scopeKind, stagedKey?, lines, added, removed }
+      expandedCommits: { '2f9c41a': true },
+      commitDrafts: { 'wt-search': '', 'local': '', 'wt-mobile': '' },
+      newWtPreview: null,     // null | { name, base, sourceNote }
+      commentEditor: null,    // null | { diffId, lineIndex, text }
+      comments: {},           // diffId -> [{ line, text }]
+      mergeSim: {
+        mainMoved: false     // 演示非快进阻塞
+      },
+      mainHead: 'a13b920',
+      sessions: [
+        {
+          id: 'local',
+          kind: 'local',
+          title: '桌面设置页与主题细节',
+          shortLabel: '本地',
+          branch: 'main',
+          path: '~/Code/argonium',
+          baseSha: 'a13b920',
+          statusText: '8 个改动',
+          statusKind: 'dirty',
+          ahead: 0,
+          behind: 0,
+          archived: false,
+          messages: [
+            { role: 'user', text: '先帮我收紧侧栏卡片的字距和边框对比度，别动搜索相关的文件，我准备另开工作树试搜索优化。' },
+            { role: 'ai', text: '已完成侧栏与主题变量的微调，共涉及本地 8 处改动。当前仍停留在本地 main 分支，未做暂存或提交。',
+              turnFiles: [
+                { file: 'Sidebar.tsx', dir: 'src/ui', add: 14, del: 6 },
+                { file: 'theme.css', dir: 'src/styles', add: 9, del: 5 }
+              ]
+            }
+          ],
+          staged: [],
+          unstaged: [
+            { id: 'loc-1', file: 'Sidebar.tsx', dir: 'src/ui', kind: 'M', add: 14, del: 6, diff: [
+              { t: 'h', text: '@@ -28,7 +28,9 @@ export function Sidebar() {' },
+              { t: 'c', ln: 28, text: '  return (' },
+              { t: 'd', ln: 29, text: '    <aside className="border-r border-border bg-sidebar px-3">' },
+              { t: 'a', ln: 29, text: '    <aside className="border-r border-border/80 bg-sidebar px-2.5">' },
+              { t: 'a', ln: 30, text: '      <div className="tracking-[-0.01em] text-xs font-medium">' },
+              { t: 'c', ln: 31, text: '        {project.name}' }
+            ]},
+            { id: 'loc-2', file: 'theme.css', dir: 'src/styles', kind: 'M', add: 9, del: 5, diff: [
+              { t: 'h', text: '@@ -12,5 +12,6 @@ :root {' },
+              { t: 'd', ln: 12, text: '  --border: #e2e2dd;' },
+              { t: 'a', ln: 12, text: '  --border: #e7e7e3;' },
+              { t: 'a', ln: 13, text: '  --border-subtle: #efefeb;' }
+            ]},
+            { id: 'loc-3', file: 'SettingsModal.tsx', dir: 'src/ui', kind: 'M', add: 18, del: 4, diff: sampleSimpleDiff('SettingsModal.tsx', 'compactDensity', 'true') },
+            { id: 'loc-4', file: 'TopBar.tsx', dir: 'src/ui', kind: 'M', add: 5, del: 2, diff: sampleSimpleDiff('TopBar.tsx', 'height', '38px') },
+            { id: 'loc-5', file: 'AppShell.tsx', dir: 'src/ui', kind: 'M', add: 7, del: 3, diff: sampleSimpleDiff('AppShell.tsx', 'minSideWidth', '320') },
+            { id: 'loc-6', file: 'tokens.ts', dir: 'src/lib', kind: 'M', add: 6, del: 1, diff: sampleSimpleDiff('tokens.ts', 'radiusMd', '8') },
+            { id: 'loc-7', file: 'zh-CN.json', dir: 'src/i18n', kind: 'M', add: 4, del: 2, diff: sampleSimpleDiff('zh-CN.json', 'worktreeNew', '新工作树') },
+            { id: 'loc-8', file: 'notes.draft.md', dir: 'docs', kind: 'A', add: 12, del: 0, diff: [
+              { t: 'h', text: '@@ -0,0 +1,4 @@ 新文件' },
+              { t: 'a', ln: 1, text: '# 本地调色笔记（草稿）' },
+              { t: 'a', ln: 2, text: '- 亮色底色维持暖灰 #fafaf9' },
+              { t: 'a', ln: 3, text: '- 未提交，不希望带入隔离任务' }
+            ]}
+          ],
+          compareFiles: [],
+          commits: [
+            { sha: 'a13b920', msg: 'feat(review): 统一轮次与工作区审阅工具栏', time: '2 小时前', author: 'arkli', ref: 'main', files: [
+              { file: 'ReviewToolbar.tsx', dir: 'src/components', add: 42, del: 19, diff: sampleSimpleDiff('ReviewToolbar.tsx', 'reviewSource', 'workspace') }
+            ]},
+            { sha: '9d01f44', msg: 'fix(diff): 超过 400 行时按需继续加载', time: '昨天', author: 'arkli', ref: 'origin/main', files: [
+              { file: 'DiffView.tsx', dir: 'src/components', add: 24, del: 8, diff: sampleSimpleDiff('DiffView.tsx', 'PAGE_LINES', '400') }
+            ]}
+          ]
+        },
+        {
+          id: 'wt-search',
+          kind: 'worktree',
+          title: '搜索分词与排序优化',
+          shortLabel: 'search',
+          branch: 'argonium/search',
+          path: '.argonium/worktrees/search',
+          baseBranch: 'main',
+          baseSha: 'a13b920',
+          statusText: '待审阅',
+          statusKind: 'review',
+          ahead: 2,
+          behind: 0,
+          pushed: false,
+          merged: false,
+          archived: false,
+          messages: [
+            { role: 'user', text: '在独立工作树里优化全局搜索：加入中文前缀分词、150ms 防抖，并补上排序单测。不要动我本地 main 的未提交改动。' },
+            { role: 'ai', text: '我在独立工作树 argonium/search 里完成了前两个提交。高亮边界修复和单测还没提交，你可以在右栏核对。原目录的 8 个改动都还在。',
+              turnFiles: [
+                { file: 'Search.tsx', dir: 'src/ui', add: 15, del: 5 },
+                { file: 'query.test.ts', dir: 'src/lib', add: 8, del: 0 }
+              ],
+              canForkHere: true
+            }
+          ],
+          staged: [
+            {
+              id: 's-search-staged',
+              file: 'Search.tsx',
+              dir: 'src/ui',
+              kind: 'M',
+              add: 12,
+              del: 4,
+              diff: [
+                { t: 'h', text: '@@ -38,10 +38,18 @@ export function SearchBox({ projectId }: Props) {' },
+                { t: 'c', ln: 38, text: '  const [raw, setRaw] = useState("");' },
+                { t: 'd', ln: 39, text: '  const hits = useMemo(() => matchSimple(raw), [raw]);' },
+                { t: 'a', ln: 39, text: '  const query = useDebouncedValue(raw, 150);' },
+                { t: 'a', ln: 40, text: '  const tokens = useMemo(() => tokenizeQuery(query), [query]);' },
+                { t: 'a', ln: 41, text: '  const hits = useMemo(() => rankEntries(tokens, projectId), [tokens, projectId]);' },
+                { t: 'c', ln: 42, text: '' },
+                { t: 'd', ln: 43, text: '  if (!raw.trim()) return null;' },
+                { t: 'a', ln: 44, text: '  if (tokens.length === 0) return <EmptyHint />;' },
+                { t: 'a', ln: 45, text: '  return <ResultList items={hits.slice(0, 24)} tokens={tokens} />;' },
+                { t: 'c', ln: 46, text: '}' }
+              ]
+            }
+          ],
+          unstaged: [
+            {
+              id: 'u-search-unstaged',
+              file: 'Search.tsx',
+              dir: 'src/ui',
+              kind: 'M',
+              add: 3,
+              del: 1,
+              diff: [
+                { t: 'h', text: '@@ -44,4 +44,6 @@ export function SearchBox({ projectId }: Props) {' },
+                { t: 'c', ln: 44, text: '  if (tokens.length === 0) return <EmptyHint />;' },
+                { t: 'd', ln: 45, text: '  return <ResultList items={hits.slice(0, 24)} tokens={tokens} />;' },
+                { t: 'a', ln: 45, text: '  // 防止宽字符高亮越界导致光标跳动' },
+                { t: 'a', ln: 46, text: '  const safeTokens = tokens.filter((t) => t.length <= 32);' },
+                { t: 'a', ln: 47, text: '  return <ResultList items={hits.slice(0, 24)} tokens={safeTokens} />;' },
+                { t: 'c', ln: 48, text: '}' }
+              ]
+            },
+            {
+              id: 'u-query-test',
+              file: 'query.test.ts',
+              dir: 'src/lib',
+              kind: 'A',
+              add: 8,
+              del: 0,
+              diff: [
+                { t: 'h', text: '@@ -0,0 +1,8 @@ 新文件 · src/lib/query.test.ts' },
+                { t: 'a', ln: 1, text: 'import { expect, test } from "bun:test";' },
+                { t: 'a', ln: 2, text: 'import { tokenizeQuery, rankEntries } from "./ranker";' },
+                { t: 'a', ln: 3, text: '' },
+                { t: 'a', ln: 4, text: 'test("中英文混合查询按前缀权重排序", () => {' },
+                { t: 'a', ln: 5, text: '  const tokens = tokenizeQuery("工作树 diff");' },
+                { t: 'a', ln: 6, text: '  expect(tokens).toEqual(["工作树", "diff"]);' },
+                { t: 'a', ln: 7, text: '  expect(rankEntries(tokens)[0]?.score).toBeGreaterThan(0.8);' },
+                { t: 'a', ln: 8, text: '});' }
+              ]
+            }
+          ],
+          compareFiles: [
+            {
+              id: 'cmp-ranker',
+              file: 'ranker.ts',
+              dir: 'src/lib',
+              kind: 'A',
+              add: 46,
+              del: 0,
+              diff: [
+                { t: 'h', text: '@@ -0,0 +1,10 @@ 相对 main (a13b920..HEAD) 净差异' },
+                { t: 'a', ln: 1, text: 'export function tokenizeQuery(input: string): string[] {' },
+                { t: 'a', ln: 2, text: '  return input.trim().toLowerCase().split(/[\\s/]+/).filter(Boolean);' },
+                { t: 'a', ln: 3, text: '}' },
+                { t: 'a', ln: 4, text: '' },
+                { t: 'a', ln: 5, text: 'export function rankEntries(tokens: string[], scope?: string) {' },
+                { t: 'a', ln: 6, text: '  // 文件名精确前缀 > 路径命中 > 模糊子序列' },
+                { t: 'a', ln: 7, text: '  return indexCache.search(tokens, { scope, boostBasename: 2.4 });' },
+                { t: 'a', ln: 8, text: '}' }
+              ]
+            },
+            {
+              id: 'cmp-search',
+              file: 'Search.tsx',
+              dir: 'src/ui',
+              kind: 'M',
+              add: 21,
+              del: 9,
+              diff: [
+                { t: 'h', text: '@@ -16,7 +16,12 @@ import { useMemo, useState } from "react";' },
+                { t: 'd', ln: 16, text: 'import { matchSimple } from "@/lib/search";' },
+                { t: 'a', ln: 16, text: 'import { rankEntries, tokenizeQuery } from "@/lib/ranker";' },
+                { t: 'a', ln: 17, text: 'import { useDebouncedValue } from "@/lib/useDebounce";' },
+                { t: 'c', ln: 18, text: '' },
+                { t: 'd', ln: 22, text: '  placeholder="搜索文件…"' },
+                { t: 'a', ln: 23, text: '  placeholder="搜索文件、符号或工作树…"' }
+              ]
+            },
+            {
+              id: 'cmp-debounce',
+              file: 'useDebounce.ts',
+              dir: 'src/lib',
+              kind: 'A',
+              add: 14,
+              del: 0,
+              diff: [
+                { t: 'h', text: '@@ -0,0 +1,6 @@ 相对 main 净差异' },
+                { t: 'a', ln: 1, text: 'export function useDebouncedValue<T>(value: T, ms = 150): T {' },
+                { t: 'a', ln: 2, text: '  const [debounced, setDebounced] = useState(value);' },
+                { t: 'a', ln: 3, text: '  useEffect(() => { const t = setTimeout(() => setDebounced(value), ms); return () => clearTimeout(t); }, [value, ms]);' },
+                { t: 'a', ln: 4, text: '  return debounced;' },
+                { t: 'a', ln: 5, text: '}' }
+              ]
+            }
+          ],
+          commits: [
+            {
+              sha: '2f9c41a',
+              msg: 'feat(search): 接入防抖与前缀加权排序',
+              time: '6 分钟前',
+              author: 'AI · search',
+              ref: 'HEAD',
+              files: [
+                { file: 'Search.tsx', dir: 'src/ui', add: 21, del: 9, diff: sampleSimpleDiff('Search.tsx', 'useDebouncedValue', '150') },
+                { file: 'useDebounce.ts', dir: 'src/lib', add: 14, del: 0, diff: sampleSimpleDiff('useDebounce.ts', 'ms', '150') }
+              ]
+            },
+            {
+              sha: '8c4e10b',
+              msg: 'feat(search): 提取中英文混合查询分词器',
+              time: '14 分钟前',
+              author: 'AI · search',
+              files: [
+                { file: 'ranker.ts', dir: 'src/lib', add: 46, del: 0, diff: sampleSimpleDiff('ranker.ts', 'boostBasename', '2.4') }
+              ]
+            },
+            {
+              sha: 'a13b920',
+              msg: 'feat(review): 统一轮次与工作区审阅工具栏',
+              time: '2 小时前',
+              author: 'arkli',
+              ref: 'main',
+              isBase: true,
+              files: [
+                { file: 'ReviewToolbar.tsx', dir: 'src/components', add: 42, del: 19, diff: sampleSimpleDiff('ReviewToolbar.tsx', 'reviewSource', 'workspace') }
+              ]
+            }
+          ]
+        },
+        {
+          id: 'wt-mobile',
+          kind: 'worktree',
+          title: '移动端底部安全区适配',
+          shortLabel: 'mobile-nav',
+          branch: 'argonium/mobile-nav',
+          path: '.argonium/worktrees/mobile-nav',
+          baseBranch: 'main',
+          baseSha: 'a13b920',
+          statusText: '运行中',
+          statusKind: 'run',
+          ahead: 1,
+          behind: 0,
+          archived: false,
+          messages: [
+            { role: 'user', text: '排查 iOS PWA 底部输入框被 Home Indicator 遮挡的问题，跑完样式检查再通知我。' },
+            { role: 'ai', text: '正在独立工作树 argonium/mobile-nav 中调整 viewport-fit 与 safe-area-inset-bottom，完成后会以「待审阅」提示你，不会切走你当前会话。' }
+          ],
+          staged: [],
+          unstaged: [
+            { id: 'mob-1', file: 'MobileSheet.tsx', dir: 'src/ui', kind: 'M', add: 11, del: 3, diff: sampleSimpleDiff('MobileSheet.tsx', 'paddingBottom', 'env(safe-area-inset-bottom)') }
+          ],
+          compareFiles: [
+            { id: 'mob-cmp-1', file: 'viewport.css', dir: 'src/styles', kind: 'M', add: 6, del: 2, diff: sampleSimpleDiff('viewport.css', 'height', '100dvh') }
+          ],
+          commits: [
+            { sha: '4e7a09c', msg: 'fix(mobile): 使用 100dvh 修复键盘弹出抖动', time: '9 分钟前', author: 'AI · mobile-nav', ref: 'HEAD', files: [
+              { file: 'viewport.css', dir: 'src/styles', add: 6, del: 2, diff: sampleSimpleDiff('viewport.css', 'height', '100dvh') }
+            ]},
+            { sha: 'a13b920', msg: 'feat(review): 统一轮次与工作区审阅工具栏', time: '2 小时前', author: 'arkli', ref: 'main', isBase: true, files: [] }
+          ]
+        }
+      ]
+    };
+  }
+
+  function sampleSimpleDiff(file, key, val) {
+    return [
+      { t: 'h', text: `@@ -14,4 +14,5 @@ ${file}` },
+      { t: 'c', ln: 14, text: `export const config = {` },
+      { t: 'd', ln: 15, text: `  ${key}: "legacy",` },
+      { t: 'a', ln: 15, text: `  ${key}: "${val}",` },
+      { t: 'c', ln: 16, text: `};` }
+    ];
+  }
+
+  let state = createInitialState();
+
+  /* ---------------- Helpers ---------------- */
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const activeSession = () => state.sessions.find((s) => s.id === state.activeSessionId) || state.sessions[0];
+  const localSession = () => state.sessions.find((s) => s.kind === 'local');
+  const totalChanges = (s) => new Set([...s.staged, ...s.unstaged].map(f => `${f.dir}/${f.file}`)).size;
+  const localDirtyCount = () => {
+    const loc = localSession();
+    return loc ? totalChanges(loc) : 0;
+  };
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  function closePopover() {
+    $('popover').classList.remove('open');
+    $('popBackdrop').classList.remove('open');
+  }
+
+  function openPopover(anchorEl, html, alignRight = false) {
+    const pop = $('popover');
+    pop.innerHTML = html;
+    pop.classList.add('open');
+    $('popBackdrop').classList.add('open');
+    const r = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth || 270;
+    const ph = pop.offsetHeight || 220;
+    let left = alignRight ? r.right - pw : r.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
+    let top = r.bottom + 6;
+    if (top + ph > window.innerHeight - 10) {
+      top = Math.max(8, r.top - ph - 6);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function closeModal() {
+    $('modalBackdrop').classList.remove('open');
+    $('modal').innerHTML = '';
+  }
+
+  function openModal(html) {
+    $('modal').innerHTML = html;
+    $('modalBackdrop').classList.add('open');
+  }
+
+  /* ---------------- Git Mock Operations ---------------- */
+  function stageItem(itemId) {
+    const s = activeSession();
+    const idx = s.unstaged.findIndex((f) => f.id === itemId);
+    if (idx === -1) return;
+    const [item] = s.unstaged.splice(idx, 1);
+    const existing = s.staged.find((f) => f.file === item.file && f.dir === item.dir);
+    if (existing) {
+      existing.add += item.add;
+      existing.del += item.del;
+      existing.diff = [...existing.diff, ...item.diff];
+    } else {
+      s.staged.push({ ...item, id: 'st-' + item.id });
+    }
+    if (state.selectedDiff && state.selectedDiff.itemId === itemId) {
+      state.selectedDiff = null;
+    }
+    showToast(`已暂存 ${item.file}`);
+    render();
+  }
+
+  function unstageItem(itemId) {
+    const s = activeSession();
+    const idx = s.staged.findIndex((f) => f.id === itemId);
+    if (idx === -1) return;
+    const [item] = s.staged.splice(idx, 1);
+    const existing = s.unstaged.find((f) => f.file === item.file && f.dir === item.dir);
+    if (existing) {
+      existing.add += item.add;
+      existing.del += item.del;
+      existing.diff = [...existing.diff, ...item.diff];
+    } else {
+      s.unstaged.push({ ...item, id: 'un-' + item.id });
+    }
+    if (state.selectedDiff && state.selectedDiff.itemId === itemId) {
+      state.selectedDiff = null;
+    }
+    showToast(`已取消暂存 ${item.file}`);
+    render();
+  }
+
+  function stageAll() {
+    const s = activeSession();
+    if (!s.unstaged.length) return;
+    const count = s.unstaged.length;
+    while (s.unstaged.length) {
+      const item = s.unstaged.shift();
+      const existing = s.staged.find((f) => f.file === item.file && f.dir === item.dir);
+      if (existing) {
+        existing.add += item.add;
+        existing.del += item.del;
+        existing.diff = [...existing.diff, ...item.diff];
+      } else {
+        s.staged.push({ ...item, id: 'st-' + item.id });
+      }
+    }
+    state.selectedDiff = null;
+    showToast(`已暂存全部 ${count} 个文件`);
+    render();
+  }
+
+  function unstageAll() {
+    const s = activeSession();
+    if (!s.staged.length) return;
+    const count = s.staged.length;
+    while (s.staged.length) {
+      const item = s.staged.shift();
+      const existing = s.unstaged.find((f) => f.file === item.file && f.dir === item.dir);
+      if (existing) {
+        existing.add += item.add;
+        existing.del += item.del;
+        existing.diff = [...existing.diff, ...item.diff];
+      } else {
+        s.unstaged.push({ ...item, id: 'un-' + item.id });
+      }
+    }
+    state.selectedDiff = null;
+    showToast(`已取消暂存 ${count} 个文件`);
+    render();
+  }
+
+  function generateAiCommitMessage() {
+    const s = activeSession();
+    if (!s.staged.length) {
+      showToast('仅依据「已暂存」差异生成说明，请先暂存文件');
+      return;
+    }
+    const names = s.staged.map((f) => f.file);
+    let msg = '';
+    if (names.includes('Search.tsx') && names.includes('query.test.ts')) {
+      msg = 'fix(search): 修复宽字符高亮越界并补充混合分词单测';
+    } else if (names.includes('Search.tsx')) {
+      msg = 'feat(search): 接入防抖查询与空状态结果列表';
+    } else if (names.includes('query.test.ts')) {
+      msg = 'test(search): 补充中英文混合查询权重排序测试';
+    } else {
+      msg = `chore(${s.shortLabel}): 更新 ${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 个文件` : ''}`;
+    }
+    state.commitDrafts[s.id] = msg;
+    renderDock();
+    const ta = document.getElementById('commitInput');
+    if (ta) { ta.focus(); ta.setSelectionRange(msg.length, msg.length); }
+    showToast(`已基于 ${s.staged.length} 个已暂存文件生成说明（可编辑，未自动提交）`);
+  }
+
+  function performCommit() {
+    const s = activeSession();
+    if (!s.staged.length) return;
+    const msg = (state.commitDrafts[s.id] || '').trim();
+    if (!msg) {
+      showToast('请填写提交说明，或点击右侧 ✧ 基于已暂存差异生成');
+      const ta = document.getElementById('commitInput');
+      if (ta) ta.focus();
+      return;
+    }
+    const sha = Math.random().toString(16).slice(2, 9);
+    const committedFiles = s.staged.map((f) => ({
+      file: f.file, dir: f.dir, add: f.add, del: f.del, diff: f.diff, kind: f.kind
+    }));
+    // Update compareFiles if worktree
+    if (s.kind === 'worktree') {
+      committedFiles.forEach((cf) => {
+        const hit = s.compareFiles.find((x) => x.file === cf.file && x.dir === cf.dir);
+        if (hit) {
+          hit.add += cf.add; hit.del += cf.del;
+          hit.diff = [...hit.diff, ...cf.diff];
+        } else {
+          s.compareFiles.unshift({ id: 'cmp-' + sha + '-' + cf.file, ...cf });
+        }
+      });
+    }
+    // Clear old HEAD tag
+    s.commits.forEach((c) => { if (c.ref === 'HEAD') delete c.ref; });
+    s.commits.unshift({
+      sha, msg, time: '刚刚', author: 'arkli', ref: 'HEAD', files: committedFiles
+    });
+    state.expandedCommits[sha] = true;
+    s.staged = [];
+    s.ahead += 1;
+    if (s.kind === 'local') state.mainHead = sha;
+    state.commitDrafts[s.id] = '';
+    if (s.kind === 'local' && totalChanges(s) === 0) {
+      s.statusText = '工作区干净';
+      s.statusKind = 'done';
+    }
+    state.selectedDiff = null;
+    showToast(`已提交 ${sha}（${committedFiles.length} 个已暂存文件）`);
+    render();
+  }
+
+  function selectSession(id) {
+    state.activeSessionId = id;
+    state.selectedDiff = null;
+    state.newWtPreview = null;
+    state.commentEditor = null;
+    const s = activeSession();
+    if (s.kind === 'local' && state.gitTab === 'compare') {
+      state.gitTab = 'changes';
+    }
+    closePopover();
+    render();
+  }
+
+  function openNewWorktreePreview(sourceNote = '') {
+    closePopover();
+    const loc = localSession();
+    state.newWtPreview = {
+      name: sourceNote ? 'search-alt' : 'search-v2',
+      base: `main · ${state.mainHead}`,
+      sourceNote,
+      localDirty: loc ? totalChanges(loc) : 0
+    };
+    renderNewWtPreview();
+    renderComposerControls();
+    const input = $('chatInput');
+    if (input) {
+      if (!input.value.trim()) {
+        input.placeholder = '描述新工作树里要尝试的任务（发送时才会创建分支与目录）…';
+      }
+      input.focus();
+    }
+  }
+
+  function createWorktreeFromComposer() {
+    const pv = state.newWtPreview;
+    const prompt = $('chatInput').value.trim();
+    if (!pv) return;
+    if (!prompt) {
+      showToast('请输入任务说明，发送时才会创建新工作树');
+      $('chatInput').focus();
+      return;
+    }
+    const cleanName = (pv.name || 'task').toLowerCase().replace(/[^a-z0-9-_]/g, '-').replace(/^-+|-+$/g, '') || 'task';
+    const uniqueName = state.sessions.some((s) => s.shortLabel === cleanName) ? `${cleanName}-2` : cleanName;
+    const id = 'wt-' + Date.now();
+    const baseSha = pv.base.includes('9d01f44') ? '9d01f44' : state.mainHead;
+    const newSess = {
+      id,
+      kind: 'worktree',
+      title: prompt.slice(0, 18) + (prompt.length > 18 ? '…' : ''),
+      shortLabel: uniqueName,
+      branch: `argonium/${uniqueName}`,
+      path: `.argonium/worktrees/${uniqueName}`,
+      baseBranch: 'main',
+      baseSha,
+      statusText: '运行中',
+      statusKind: 'run',
+      ahead: 0,
+      behind: 0,
+      archived: false,
+      messages: [
+        { role: 'user', text: prompt },
+        { role: 'ai', text: `已从 ${pv.base} 创建独立工作树 argonium/${uniqueName}（未带入本地 ${pv.localDirty} 个未提交改动，未切换原目录）。当前正在分析代码，准备好改动后会出现在右栏「工作区更改」。` }
+      ],
+      staged: [],
+      unstaged: [],
+      compareFiles: [],
+      commits: [
+        { sha: baseSha, msg: baseSha === '9d01f44' ? 'fix(diff): 超过 400 行时按需继续加载' : 'feat(review): 统一轮次与工作区审阅工具栏', time: '基线提交', author: 'arkli', ref: 'main', isBase: true, files: [] }
+      ]
+    };
+    state.sessions.splice(1, 0, newSess);
+    state.commitDrafts[id] = '';
+    $('chatInput').value = '';
+    $('chatInput').placeholder = '继续对话，或输入指令…';
+    state.newWtPreview = null;
+    state.activeSessionId = id;
+    state.gitTab = 'changes';
+    state.selectedDiff = null;
+    showToast(`已创建并切换到工作树 argonium/${uniqueName}`);
+    render();
+  }
+
+  /* ---------------- Merge Back to main (Blocking Protection) ---------------- */
+  function openMergeModal() {
+    const s = activeSession();
+    if (s.kind !== 'worktree') return;
+    const dirtyLocal = localDirtyCount();
+    const wtUncommitted = totalChanges(s);
+    const branchCommits = s.commits.filter((c) => !c.isBase);
+    const mainMoved = state.mergeSim.mainMoved || s.baseSha !== state.mainHead;
+    const noCommits = branchCommits.length === 0;
+
+    const blockedByLocal = dirtyLocal > 0;
+    const blockedByNonFF = mainMoved;
+    const warnWtUncommitted = wtUncommitted > 0;
+    const canMerge = !blockedByLocal && !blockedByNonFF && !noCommits && !warnWtUncommitted;
+
+    openModal(`
+      <div class="modal-head">
+        <div class="modal-title">${I.merge} 合回 main · 安全预检</div>
+        <button class="icon-btn" id="closeModalBtn" title="关闭">${I.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="route-card">
+          <div class="route-flow">
+            <span>${esc(s.branch)}</span>
+            <span style="color:var(--ink-3)">→</span>
+            <span>main</span>
+            <span class="status-pill pill-muted nums">${branchCommits.length} 个提交</span>
+          </div>
+          <div style="color:var(--ink-2)">目标目录：<span class="mono">~/Code/argonium</span>（本地工作区）</div>
+          <div style="color:var(--ink-3);font-size:11.5px">仅合回已提交内容（<span class="mono">${esc(s.baseSha)}..HEAD</span>），不自动 stash、不覆盖本地文件。</div>
+        </div>
+
+        <div class="check-list">
+          ${blockedByLocal ? `
+            <div class="check-item block">
+              <span class="chk-ico">${I.shield}</span>
+              <div style="flex:1">
+                <h5>阻塞：原目录有 ${dirtyLocal} 个未提交文件</h5>
+                <p>本地工作区 <span class="mono">main</span> 尚有未提交改动。为防止合并冲掉或混入你的本地工作，已阻止合回。</p>
+                <div class="check-actions">
+                  <button class="btn sm" id="mergePushInsteadBtn">${I.upload} 仅推送 ${esc(s.branch)}</button>
+                  <button class="btn sm" id="mergeGoLocalBtn">回原会话处理</button>
+                </div>
+              </div>
+            </div>
+          ` : `
+            <div class="check-item pass">
+              <span class="chk-ico">${I.check}</span>
+              <div>
+                <h5>原目录干净</h5>
+                <p>本地工作区 <span class="mono">~/Code/argonium</span> 当前在 <span class="mono">main</span> 且无未提交改动。</p>
+              </div>
+            </div>
+          `}
+
+          ${blockedByNonFF ? `
+            <div class="check-item block">
+              <span class="chk-ico">${I.alert}</span>
+              <div>
+                <h5>阻塞：main 已有新提交，无法快进合回</h5>
+                <p>基线已从 <span class="mono">${esc(s.baseSha)}</span> 前移。首版不做静默合并或自动变基，请先在「更多」中显式变基，或仅推送分支提 PR。</p>
+              </div>
+            </div>
+          ` : `
+            <div class="check-item pass">
+              <span class="chk-ico">${I.check}</span>
+              <div>
+                <h5>可安全快进（Fast-forward）</h5>
+                <p>目标分支 <span class="mono">main</span> 仍位于基线 <span class="mono">${esc(s.baseSha)}</span>，合回无冲突风险。</p>
+              </div>
+            </div>
+          `}
+
+          ${warnWtUncommitted ? `
+            <div class="check-item block">
+              <span class="chk-ico">${I.alert}</span>
+              <div style="flex:1">
+                <h5>阻塞：当前工作树还有 ${wtUncommitted} 个未提交文件</h5>
+                <p>合回只包含提交。请先处理 <span class="mono">${esc(s.path)}</span> 中的改动。</p>
+                <div class="check-actions">
+                  <button class="btn sm" id="mergeGoChangesBtn">去「更改」先提交</button>
+                </div>
+              </div>
+            </div>
+          ` : `
+            <div class="check-item pass">
+              <span class="chk-ico">${I.check}</span>
+              <div>
+                <h5>当前工作树已全部提交</h5>
+                <p>共 ${branchCommits.length} 个提交将完整交付到 <span class="mono">main</span>。</p>
+              </div>
+            </div>
+          `}
+        </div>
+
+        <!-- Prototype interactive state toggles for easy reviewer testing -->
+        <div class="sim-box">
+          <div style="font-weight:600;color:var(--ink)">原型演示开关（用于切换阻塞与放行状态）</div>
+          <div class="sim-row">
+            <label class="sim-toggle">
+              <input type="checkbox" id="simLocalCleanChk" ${!blockedByLocal ? 'checked' : ''}>
+              <span>模拟原目录 8 个改动已处理干净</span>
+            </label>
+            <label class="sim-toggle">
+              <input type="checkbox" id="simMainMovedChk" ${mainMoved ? 'checked' : ''} ${s.baseSha !== state.mainHead ? 'disabled' : ''}>
+              <span>模拟 main 已前移（非快进阻塞）</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="cancelMergeBtn">取消</button>
+        <button class="btn primary ${canMerge ? '' : 'disabled'}" id="confirmMergeBtn" ${canMerge ? '' : 'disabled'}>
+          ${canMerge ? `确认快进合回 main（${branchCommits.length} 个提交）` : '已阻止合回（存在阻塞项）'}
+        </button>
+      </div>
+    `);
+
+    $('closeModalBtn').onclick = closeModal;
+    $('cancelMergeBtn').onclick = closeModal;
+    const pushBtn = $('mergePushInsteadBtn');
+    if (pushBtn) pushBtn.onclick = () => {
+      s.pushed = true;
+      s.ahead = 0;
+      closeModal();
+      showToast(`已模拟推送分支 ${s.branch} 到 origin，本地 main 未受影响`);
+      render();
+    };
+    const goLocal = $('mergeGoLocalBtn');
+    if (goLocal) goLocal.onclick = () => { closeModal(); selectSession('local'); };
+    const goChanges = $('mergeGoChangesBtn');
+    if (goChanges) goChanges.onclick = () => {
+      closeModal();
+      state.gitTab = 'changes';
+      render();
+    };
+    $('simLocalCleanChk').onchange = (e) => {
+      const loc = localSession();
+      if (e.target.checked) {
+        loc._savedUnstaged = loc.unstaged;
+        loc._savedStaged = loc.staged;
+        loc.unstaged = [];
+        loc.staged = [];
+        loc.statusText = '工作区干净';
+        loc.statusKind = 'done';
+      } else if (loc._savedUnstaged) {
+        loc.unstaged = loc._savedUnstaged;
+        loc.staged = loc._savedStaged || [];
+        loc.statusText = `${totalChanges(loc)} 个改动`;
+        loc.statusKind = 'dirty';
+      }
+      render();
+      openMergeModal();
+    };
+    $('simMainMovedChk').onchange = (e) => {
+      state.mergeSim.mainMoved = e.target.checked;
+      openMergeModal();
+    };
+    $('confirmMergeBtn').onclick = () => {
+      if (!canMerge) return;
+      executeMerge(s, branchCommits);
+    };
+  }
+
+  function executeMerge(s, branchCommits) {
+    const loc = localSession();
+    const newHead = branchCommits[0].sha;
+    state.mainHead = newHead;
+    // Prepend merged commits onto local main history
+    loc.commits.forEach((c) => { if (c.ref === 'main') delete c.ref; });
+    const clones = branchCommits.map((c, idx) => ({ ...c, ref: idx === 0 ? 'main' : undefined }));
+    loc.commits = [...clones, ...loc.commits];
+    s.baseSha = newHead;
+    loc.ahead += branchCommits.length;
+    s.merged = true;
+    s.compareFiles = [];
+    s.commits.forEach((c) => { c.isBase = true; if (c.sha === newHead) c.ref = 'HEAD · main'; });
+    s.statusText = '已合回';
+    s.statusKind = 'done';
+    render();
+
+    // Ask to archive (non-destructive)
+    openModal(`
+      <div class="modal-head">
+        <div class="modal-title" style="color:var(--green)">${I.check} 已快进合回 main</div>
+        <button class="icon-btn" id="closeArchBtn">${I.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="route-card">
+          <div><strong class="mono">main</strong> 已更新至 <strong class="mono">${esc(newHead)}</strong>（共合回 ${branchCommits.length} 个提交）。</div>
+          <div style="color:var(--ink-2)">是否归档任务「${esc(s.title)}」？</div>
+        </div>
+        <div class="check-item pass">
+          <span class="chk-ico">${I.archive}</span>
+          <div>
+            <h5>归档不会删除任何文件</h5>
+            <p>归档仅将任务从活跃列表折叠，<strong>不删除</strong>工作树目录（<span class="mono">${esc(s.path)}</span>）、分支或对话记录。如需释放磁盘，可稍后在「管理工作树」中单独清理。</p>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="keepOpenBtn">暂不归档</button>
+        <button class="btn primary" id="doArchiveBtn">${I.archive} 归档任务</button>
+      </div>
+    `);
+    $('closeArchBtn').onclick = closeModal;
+    $('keepOpenBtn').onclick = () => { closeModal(); showToast('合回完成，任务保留在活跃列表'); };
+    $('doArchiveBtn').onclick = () => {
+      s.archived = true;
+      closeModal();
+      selectSession('local');
+      showToast('已归档任务（目录、分支与会话记录均已保留）');
+    };
+  }
+
+  /* ---------------- Rendering ---------------- */
+  function render() {
+    document.body.classList.toggle('dark', state.dark);
+    const ws = $('workspace');
+    ws.classList.toggle('expanded', state.expanded);
+    document.documentElement.style.setProperty('--right-w', `${state.rightWidth}px`);
+
+    renderTopbar();
+    renderRail();
+    renderChat();
+    renderRightToolbar();
+    renderRightPanel();
+  }
+
+  function renderTopbar() {
+    const s = activeSession();
+    $('topCrumb').textContent = s.kind === 'local'
+      ? `argonium · 本地 (${s.branch})`
+      : `argonium · ⑂ ${s.shortLabel}`;
+    $('themeBtn').innerHTML = state.dark ? `${I.sun} 浅色` : `${I.moon} 深色`;
+    document.querySelectorAll('.proto-btn').forEach((b) => {
+      const w = b.dataset.width;
+      const isAct = (w === 'expand' && state.expanded) || (!state.expanded && Number(w) === state.rightWidth);
+      b.classList.toggle('active', isAct);
+    });
+  }
+
+  function renderRail() {
+    const active = state.sessions.filter((s) => !s.archived);
+    const archived = state.sessions.filter((s) => s.archived);
+    const renderItem = (s) => `
+      <button class="rail-item ${s.id === state.activeSessionId ? 'active' : ''}" data-sess="${s.id}">
+        <div class="rail-row">
+          <span class="rail-title">${esc(s.title)}</span>
+          <span class="status-pill pill-${s.statusKind}">${esc(s.statusText)}</span>
+        </div>
+        <div class="rail-meta">
+          ${s.kind === 'local' ? I.folder : I.fork}
+          <span class="rail-branch">${s.kind === 'local' ? `本地 · ${esc(s.branch)}` : esc(s.shortLabel)}</span>
+        </div>
+      </button>`;
+    $('railList').innerHTML =
+      active.map(renderItem).join('') +
+      (archived.length ? `<div class="rail-divider">已归档（保留目录与分支）</div>` + archived.map(renderItem).join('') : '');
+    $('railList').querySelectorAll('[data-sess]').forEach((btn) => {
+      btn.onclick = () => selectSession(btn.dataset.sess);
+    });
+  }
+
+  function renderChat() {
+    const s = activeSession();
+    $('chatTitle').textContent = s.title;
+    const tag = $('chatWtTag');
+    tag.className = `wt-tag ${s.kind === 'worktree' ? 'isolated' : ''}`;
+    tag.innerHTML = s.kind === 'local'
+      ? `${I.folder} 本地 · ${esc(s.branch)}`
+      : `${I.fork} ${esc(s.shortLabel)}`;
+    $('chatPath').textContent = s.path;
+
+    let html = '';
+    // On local session, show non-intrusive passive notice for ready worktree
+    if (s.kind === 'local') {
+      const ready = state.sessions.find((x) => x.id === 'wt-search' && !x.archived);
+      if (ready && !ready.merged) {
+        html += `
+          <div class="passive-notice">
+            <div class="passive-notice-main">
+              <span class="status-pill pill-review">待审阅</span>
+              <span>工作树 <strong class="mono">⑂ ${esc(ready.shortLabel)}</strong> 已完成，未打断当前本地目录</span>
+            </div>
+            <button class="btn sm" id="jumpSearchWtBtn">查看审阅</button>
+          </div>`;
+      }
+    }
+
+    s.messages.forEach((m) => {
+      if (m.role === 'user') {
+        html += `<div class="msg-user select-text">${esc(m.text)}</div>`;
+      } else {
+        html += `<div class="msg-ai select-text"><p>${esc(m.text)}</p>`;
+        if (m.turnFiles && m.turnFiles.length) {
+          html += `
+            <div class="turn-card">
+              <div class="turn-card-head">
+                <span class="turn-card-title">本轮修改 · ${m.turnFiles.length} 个文件</span>
+                <span class="diff-stat nums">
+                  <span class="stat-add">+${m.turnFiles.reduce((a, b) => a + b.add, 0)}</span>
+                  <span class="stat-del">−${m.turnFiles.reduce((a, b) => a + b.del, 0)}</span>
+                </span>
+              </div>
+              <div class="turn-card-rows">
+                ${m.turnFiles.map((f) => `
+                  <button class="turn-card-row" data-chat-file="${esc(f.file)}">
+                    <span><strong class="mono">${esc(f.file)}</strong> <span style="color:var(--ink-3);font-size:11.5px">${esc(f.dir)}</span></span>
+                    <span class="diff-stat nums"><span class="stat-add">+${f.add}</span>${f.del ? `<span class="stat-del">−${f.del}</span>` : ''}</span>
+                  </button>`).join('')}
+              </div>
+              <div class="turn-card-foot">
+                <button class="link-btn primary-link" data-open-changes="1">在右栏查看更改</button>
+                ${m.canForkHere ? `<button class="link-btn" data-fork-turn="1">${I.fork} 在新工作树另试</button>` : ''}
+              </div>
+            </div>`;
+        }
+        html += `</div>`;
+      }
+    });
+
+    $('chatMessages').innerHTML = html;
+    const jump = $('jumpSearchWtBtn');
+    if (jump) jump.onclick = () => selectSession('wt-search');
+    $('chatMessages').querySelectorAll('[data-open-changes]').forEach((b) => {
+      b.onclick = () => { state.panelMode = 'git'; state.gitTab = 'changes'; renderRightToolbar(); renderRightPanel(); };
+    });
+    $('chatMessages').querySelectorAll('[data-fork-turn]').forEach((b) => {
+      b.onclick = () => openNewWorktreePreview('从已完成回合派生方案，不复制未提交文件、进程或旧终端');
+    });
+    $('chatMessages').querySelectorAll('[data-chat-file]').forEach((b) => {
+      b.onclick = () => {
+        const fname = b.dataset.chatFile;
+        state.panelMode = 'git';
+        state.gitTab = 'changes';
+        const hit = s.staged.find((x) => x.file === fname) || s.unstaged.find((x) => x.file === fname);
+        if (hit) {
+          const isStaged = s.staged.includes(hit);
+          openFileDiff(hit, isStaged ? 'staged' : 'unstaged');
+        } else {
+          renderRightToolbar();
+          renderRightPanel();
+        }
+      };
+    });
+
+    renderNewWtPreview();
+    renderComposerControls();
+  }
+
+  function renderNewWtPreview() {
+    const slot = $('wtPreviewSlot');
+    const pv = state.newWtPreview;
+    if (!pv) { slot.innerHTML = ''; return; }
+    const branchPreview = `argonium/${(pv.name || 'task').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'task'}`;
+    slot.innerHTML = `
+      <div class="wt-preview">
+        <div class="wt-preview-head">
+          <span class="wt-preview-title">${I.fork} 新工作树预览 · 发送才创建</span>
+          <button class="icon-btn" id="cancelWtPreviewBtn" title="取消">${I.close}</button>
+        </div>
+        <div class="wt-preview-grid">
+          <div class="field">
+            <label for="wtNameInput">分支短名（可修改）</label>
+            <input id="wtNameInput" class="mono" value="${esc(pv.name)}" placeholder="例如 search-v2">
+          </div>
+          <div class="field">
+            <label for="wtBaseSelect">基线提交</label>
+            <select id="wtBaseSelect" class="mono">
+              <option value="main · ${esc(state.mainHead)}" ${pv.base.includes(state.mainHead) ? 'selected' : ''}>main · ${esc(state.mainHead)}（当前 HEAD）</option>
+              <option value="origin/main · 9d01f44" ${pv.base.includes('9d01f44') ? 'selected' : ''}>origin/main · 9d01f44</option>
+            </select>
+          </div>
+        </div>
+        <div class="wt-preview-summary">
+          <div>将从 <strong class="mono">${esc(pv.base)}</strong> 新建 <strong class="mono" id="wtBranchPreview">${esc(branchPreview)}</strong>，${pv.localDirty > 0 ? `<strong>不带入本地 ${pv.localDirty} 个未提交文件</strong>` : '独立干净目录'}。</div>
+          <div class="wt-guard-note">
+            <span>不切换原目录分支、不自动 stash，也不自动复制 <span class="mono">.env</span> 或依赖。${pv.sourceNote ? esc(pv.sourceNote) : ''}</span>
+          </div>
+        </div>
+      </div>`;
+    $('cancelWtPreviewBtn').onclick = () => {
+      state.newWtPreview = null;
+      $('chatInput').placeholder = '继续对话，或输入指令…';
+      renderNewWtPreview();
+      renderComposerControls();
+    };
+    $('wtNameInput').oninput = (e) => {
+      state.newWtPreview.name = e.target.value;
+      const b = `argonium/${(e.target.value || 'task').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'task'}`;
+      const el = $('wtBranchPreview');
+      if (el) el.textContent = b;
+    };
+    $('wtBaseSelect').onchange = (e) => {
+      state.newWtPreview.base = e.target.value;
+      renderNewWtPreview();
+    };
+  }
+
+  function renderComposerControls() {
+    const s = activeSession();
+    const locBtn = $('composerLocBtn');
+    if (state.newWtPreview) {
+      locBtn.className = 'chip-btn highlight';
+      locBtn.innerHTML = `${I.fork} 本地 → 新工作树 ${I.chevDown}`;
+      $('sendBtn').innerHTML = `${I.send} 创建并发送`;
+    } else {
+      locBtn.className = `chip-btn ${s.kind === 'worktree' ? 'highlight' : ''}`;
+      locBtn.innerHTML = s.kind === 'local'
+        ? `${I.folder} 本地 ${I.chevDown}`
+        : `${I.fork} ${esc(s.shortLabel)} ${I.chevDown}`;
+      $('sendBtn').innerHTML = `${I.send} 发送`;
+    }
+  }
+
+  function renderRightToolbar() {
+    $('modeTurnBtn').classList.toggle('active', state.panelMode === 'turn');
+    $('modeGitBtn').classList.toggle('active', state.panelMode === 'git');
+    $('expandBtn').innerHTML = state.expanded
+      ? `${I.shrink}<span class="expand-label">收起</span>`
+      : `${I.expand}<span class="expand-label">展开</span>`;
+    $('expandBtn').title = state.expanded ? '返回侧栏' : '展开审阅';
+  }
+
+  function renderRightPanel() {
+    const isGit = state.panelMode === 'git';
+    $('locBar').style.display = isGit ? 'flex' : 'none';
+    $('subtabs').style.display = isGit ? 'flex' : 'none';
+
+    if (!isGit) {
+      $('panelBody').classList.remove('show-diff');
+      renderTurnSnapshotPane();
+      return;
+    }
+
+    const s = activeSession();
+    // Location bar
+    $('locMenuBtn').innerHTML = `
+      <span class="loc-repo">argonium</span>
+      <span class="loc-slash sep-slash">/</span>
+      ${s.kind === 'local' ? I.folder : I.fork}
+      <span class="loc-branch">${s.kind === 'local' ? `本地 · ${esc(s.branch)}` : esc(s.shortLabel)}</span>
+      ${I.chevDown}`;
+    $('syncMenuBtn').innerHTML = `<span class="${s.ahead ? 'up' : ''}">↑${s.ahead}</span><span>↓${s.behind}</span>`;
+    $('moreMenuBtn').innerHTML = I.more;
+
+    // Subtabs
+    const cnt = totalChanges(s);
+    const compareLabel = s.kind === 'worktree' ? `相对 ${s.baseBranch || 'main'}` : '比较…';
+    $('subtabs').innerHTML = `
+      <button class="subtab ${state.gitTab === 'changes' ? 'active' : ''}" data-tab="changes">
+        更改 ${cnt > 0 ? `<span class="count-badge nums">${cnt}</span>` : ''}
+      </button>
+      <button class="subtab ${state.gitTab === 'compare' ? 'active' : ''}" data-tab="compare">
+        ${esc(compareLabel)}
+      </button>
+      <button class="subtab ${state.gitTab === 'history' ? 'active' : ''}" data-tab="history">历史</button>`;
+    $('subtabs').querySelectorAll('[data-tab]').forEach((b) => {
+      b.onclick = () => {
+        state.gitTab = b.dataset.tab;
+        state.selectedDiff = null;
+        renderRightPanel();
+      };
+    });
+
+    // Body mode (drilldown vs list)
+    $('panelBody').classList.toggle('show-diff', Boolean(state.selectedDiff));
+    renderListPane();
+    renderDock();
+    renderDiffPane();
+  }
+
+  function renderTurnSnapshotPane() {
+    const s = activeSession();
+    $('listScroll').innerHTML = `
+      <div class="clean-box">
+        <h4>本轮工具记录（只读快照）</h4>
+        <p>显示当前轮次由工具写入产生的差异。为避免在过期快照上误操作，此处<strong>不支持 Git 暂存或提交</strong>；仅保留评论与按既有规则撤销。</p>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <button class="btn sm primary" id="switchBackGitBtn">切回「工作区更改」</button>
+        </div>
+      </div>
+      <div class="group-head"><span class="group-title">最近记录 · ${esc(s.title)}</span></div>
+      ${(s.staged.concat(s.unstaged).slice(0, 2)).map((f) => `
+        <div class="file-row">
+          <button class="file-main" data-snap-file="${esc(f.id)}">
+            <span class="file-dot ${f.kind === 'A' ? 'dot-a' : 'dot-m'}"></span>
+            <span class="file-names">
+              <span class="file-top"><span class="file-name">${esc(f.file)}</span></span>
+              <span class="file-dir">${esc(f.dir)} · 工具快照</span>
+            </span>
+            <span class="diff-stat nums"><span class="stat-add">+${f.add}</span>${f.del ? `<span class="stat-del">−${f.del}</span>` : ''}</span>
+          </button>
+        </div>`).join('') || `<div style="padding:14px 12px;color:var(--ink-3);font-size:12px">本轮无工具编辑记录。</div>`}`;
+    $('panelDockSlot').innerHTML = '';
+    const backBtn = $('switchBackGitBtn');
+    if (backBtn) backBtn.onclick = () => { state.panelMode = 'git'; renderRightToolbar(); renderRightPanel(); };
+    $('listScroll').querySelectorAll('[data-snap-file]').forEach((b) => {
+      b.onclick = () => {
+        const hit = s.staged.concat(s.unstaged).find((x) => x.id === b.dataset.snapFile);
+        if (hit) {
+          state.selectedDiff = {
+            id: 'snap-' + hit.id, itemId: null, file: hit.file, dir: hit.dir,
+            scopeLabel: '本轮快照 · 只读', scopeKind: 'compare', lines: hit.diff, add: hit.add, del: hit.del
+          };
+          $('panelBody').classList.add('show-diff');
+          renderDiffPane();
+        }
+      };
+    });
+  }
+
+  function renderListPane() {
+    const s = activeSession();
+    const el = $('listScroll');
+
+    if (state.gitTab === 'changes') {
+      if (s.staged.length === 0 && s.unstaged.length === 0) {
+        const branchCommits = s.commits.filter((c) => !c.isBase).length;
+        el.innerHTML = `
+          <div class="clean-box">
+            <h4>${I.check} 当前工作区没有未提交改动</h4>
+            <p>${s.kind === 'worktree'
+              ? (branchCommits > 0
+                  ? `分支 <strong class="mono">${esc(s.branch)}</strong> 相对 main 领先 <strong>${branchCommits}</strong> 个提交${s.pushed ? '（已推送）' : '（未推送）'}，可随时审阅净差异或合回 main。`
+                  : `分支 <strong class="mono">${esc(s.branch)}</strong> 当前与基线 <span class="mono">${esc(s.baseSha)}</span> 一致。`)
+              : `本地 <strong class="mono">${esc(s.branch)}</strong> 干净，最近提交 <span class="mono">${esc(s.commits[0]?.sha || state.mainHead)}</span>。`
+            }</p>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${s.kind === 'worktree' && branchCommits > 0
+                ? `<button class="btn sm primary" id="emptyGoCompareBtn">查看相对 main（${branchCommits}）</button>` : ''}
+              <button class="btn sm" id="emptyGoHistoryBtn">查看提交历史</button>
+            </div>
+          </div>`;
+        const cBtn = $('emptyGoCompareBtn');
+        if (cBtn) cBtn.onclick = () => { state.gitTab = 'compare'; renderRightPanel(); };
+        const hBtn = $('emptyGoHistoryBtn');
+        if (hBtn) hBtn.onclick = () => { state.gitTab = 'history'; renderRightPanel(); };
+        return;
+      }
+
+      let html = '';
+      if (s.staged.length > 0) {
+        html += `
+          <div class="group-head">
+            <span class="group-title">已暂存 <span class="count-badge nums">${s.staged.length}</span></span>
+            <button class="group-action" id="unstageAllBtn">取消暂存</button>
+          </div>
+          ${s.staged.map((f) => fileRowHtml(f, 'staged')).join('')}`;
+      }
+      if (s.unstaged.length > 0) {
+        html += `
+          <div class="group-head" style="${s.staged.length ? 'margin-top:6px' : ''}">
+            <span class="group-title">未暂存 <span class="count-badge nums">${s.unstaged.length}</span></span>
+            <button class="group-action" id="stageAllBtn">全部暂存</button>
+          </div>
+          ${s.unstaged.map((f) => fileRowHtml(f, 'unstaged')).join('')}`;
+      }
+      el.innerHTML = html;
+      const ua = $('unstageAllBtn'); if (ua) ua.onclick = unstageAll;
+      const sa = $('stageAllBtn'); if (sa) sa.onclick = stageAll;
+      bindFileRowEvents(el, s);
+      return;
+    }
+
+    if (state.gitTab === 'compare') {
+      if (s.kind === 'local') {
+        el.innerHTML = `
+          <div class="clean-box">
+            <h4>当前在默认分支 main</h4>
+            <p>未设置比较目标。可在工作树会话中查看「相对 main」的分支净差异，或点下方模拟比较任意远端分支（占位）。</p>
+            <div><button class="btn sm" id="placeholderCompareBtn">选择比较目标…（占位）</button></div>
+          </div>`;
+        $('placeholderCompareBtn').onclick = () => showToast('占位说明：支持选择任意本地/远端分支进行净差异对比');
+        return;
+      }
+      const branchCommits = s.commits.filter((c) => !c.isBase);
+      const uncomm = totalChanges(s);
+      let html = `
+        <div class="compare-banner">
+          <div class="compare-banner-top">
+            <span>${branchCommits.length} 个已提交 · 净差异 ${s.compareFiles.length} 个文件</span>
+            <span class="mono" style="color:var(--ink-3);font-size:11px">${esc(s.baseSha)}..HEAD</span>
+          </div>
+          <div style="color:var(--ink-2)">即使清空未提交改动，此处仍保留相对 <span class="mono">main</span> 的完整分支差异。</div>
+        </div>`;
+      if (s.compareFiles.length) {
+        html += s.compareFiles.map((f) => fileRowHtml(f, 'compare')).join('');
+      } else {
+        html += `<div class="clean-box"><h4>已与 main 同步</h4><p>当前分支没有领先于 <span class="mono">main</span> 的未合回提交。</p></div>`;
+      }
+      if (uncomm > 0) {
+        html += `
+          <div class="uncommitted-callout">
+            <div class="uncommitted-callout-head">
+              <span>另有 ${uncomm} 个未提交文件（不计入合回）</span>
+              <button class="dock-inline-link" id="goStageBtn">去暂存提交</button>
+            </div>
+            <div style="color:var(--ink-2);font-size:11.5px">
+              ${s.staged.concat(s.unstaged).map((f) => `<span class="mono">${esc(f.file)}</span>`).join('、')}
+            </div>
+          </div>`;
+      }
+      el.innerHTML = html;
+      const gs = $('goStageBtn');
+      if (gs) gs.onclick = () => { state.gitTab = 'changes'; renderRightPanel(); };
+      bindFileRowEvents(el, s);
+      return;
+    }
+
+    if (state.gitTab === 'history') {
+      el.innerHTML = s.commits.map((c) => {
+        const open = Boolean(state.expandedCommits[c.sha]);
+        return `
+          <div class="commit-card">
+            <button class="commit-head" data-toggle-commit="${esc(c.sha)}">
+              <div class="commit-top">
+                <span class="commit-msg">${esc(c.msg)}</span>
+                <span class="commit-sha">${esc(c.sha)}</span>
+              </div>
+              <div class="commit-meta">
+                <span>${esc(c.author)}</span>
+                <span>·</span>
+                <span>${esc(c.time)}</span>
+                ${c.ref ? `<span class="ref-tag">${esc(c.ref)}</span>` : ''}
+                ${c.files.length ? `<span style="margin-left:auto">${c.files.length} 个文件 ${open ? I.chevDown : I.chevRight}</span>` : ''}
+              </div>
+            </button>
+            ${open && c.files.length ? `
+              <div class="commit-files">
+                ${c.files.map((f, idx) => `
+                  <div class="file-row" style="min-height:31px;padding-left:6px">
+                    <button class="file-main" data-commit-file="${esc(c.sha)}:${idx}">
+                      <span class="file-names">
+                        <span class="file-top"><span class="file-name">${esc(f.file)}</span><span class="file-dir">${esc(f.dir)}</span></span>
+                      </span>
+                      <span class="diff-stat nums"><span class="stat-add">+${f.add}</span>${f.del ? `<span class="stat-del">−${f.del}</span>` : ''}</span>
+                    </button>
+                  </div>`).join('')}
+              </div>` : ''}
+          </div>`;
+      }).join('');
+      el.querySelectorAll('[data-toggle-commit]').forEach((b) => {
+        b.onclick = () => {
+          const sha = b.dataset.toggleCommit;
+          state.expandedCommits[sha] = !state.expandedCommits[sha];
+          renderListPane();
+        };
+      });
+      el.querySelectorAll('[data-commit-file]').forEach((b) => {
+        b.onclick = () => {
+          const [sha, idxStr] = b.dataset.commitFile.split(':');
+          const commit = s.commits.find((c) => c.sha === sha);
+          const f = commit?.files[Number(idxStr)];
+          if (f) {
+            state.selectedDiff = {
+              id: `hist-${sha}-${f.file}`,
+              itemId: null,
+              file: f.file,
+              dir: f.dir,
+              scopeLabel: `提交 ${sha}`,
+              scopeKind: 'compare',
+              lines: f.diff,
+              add: f.add,
+              del: f.del
+            };
+            $('panelBody').classList.add('show-diff');
+            renderDiffPane();
+          }
+        };
+      });
+    }
+  }
+
+  function fileRowHtml(f, kind) {
+    const isSel = state.selectedDiff && state.selectedDiff.itemId === f.id && state.selectedDiff.kind === kind;
+    const dotCls = f.kind === 'A' ? 'dot-a' : f.kind === 'D' ? 'dot-d' : 'dot-m';
+    const actBtn = kind === 'staged'
+      ? `<button class="row-act" data-unstage="${esc(f.id)}" title="取消暂存 ${esc(f.file)}" aria-label="取消暂存">${I.minus}</button>`
+      : kind === 'unstaged'
+        ? `<button class="row-act" data-stage="${esc(f.id)}" title="暂存 ${esc(f.file)}" aria-label="暂存">${I.plus}</button>`
+        : '';
+    return `
+      <div class="file-row ${isSel ? 'selected' : ''}">
+        <button class="file-main" data-open-diff="${esc(kind)}:${esc(f.id)}">
+          <span class="file-dot ${dotCls}"></span>
+          <span class="file-names">
+            <span class="file-top">
+              <span class="file-name">${esc(f.file)}</span>
+              ${f.kind === 'A' ? `<span class="file-state-tag">新增</span>` : ''}
+            </span>
+            <span class="file-dir">${esc(f.dir)}</span>
+          </span>
+          <span class="diff-stat nums">
+            <span class="stat-add">+${f.add}</span>
+            ${f.del ? `<span class="stat-del">−${f.del}</span>` : ''}
+          </span>
+        </button>
+        ${actBtn}
+      </div>`;
+  }
+
+  function bindFileRowEvents(container, s) {
+    container.querySelectorAll('[data-stage]').forEach((b) => {
+      b.onclick = (e) => { e.stopPropagation(); stageItem(b.dataset.stage); };
+    });
+    container.querySelectorAll('[data-unstage]').forEach((b) => {
+      b.onclick = (e) => { e.stopPropagation(); unstageItem(b.dataset.unstage); };
+    });
+    container.querySelectorAll('[data-open-diff]').forEach((b) => {
+      b.onclick = () => {
+        const [kind, id] = b.dataset.openDiff.split(':');
+        const list = kind === 'staged' ? s.staged : kind === 'unstaged' ? s.unstaged : s.compareFiles;
+        const item = list.find((x) => x.id === id);
+        if (item) openFileDiff(item, kind);
+      };
+    });
+  }
+
+  function openFileDiff(item, kind) {
+    const labels = {
+      staged: '已暂存 · HEAD → 暂存区',
+      unstaged: '未暂存 · 暂存区 → 工作区',
+      compare: '相对 main · 净差异'
+    };
+    state.selectedDiff = {
+      id: `${kind}-${item.id}`,
+      itemId: item.id,
+      kind,
+      file: item.file,
+      dir: item.dir,
+      scopeLabel: labels[kind] || kind,
+      scopeKind: kind,
+      lines: item.diff,
+      add: item.add,
+      del: item.del
+    };
+    state.commentEditor = null;
+    $('panelBody').classList.add('show-diff');
+    renderListPane();
+    renderDiffPane();
+  }
+
+  function renderDock() {
+    const slot = $('panelDockSlot');
+    const s = activeSession();
+
+    if (state.gitTab === 'history') {
+      slot.innerHTML = '';
+      return;
+    }
+
+    if (state.gitTab === 'compare') {
+      if (s.kind !== 'worktree') { slot.innerHTML = ''; return; }
+      const branchCommits = s.commits.filter((c) => !c.isBase).length;
+      const dirtyLocal = localDirtyCount();
+      slot.innerHTML = `
+        <div class="panel-dock">
+          ${dirtyLocal > 0 && branchCommits > 0 ? `
+            <div class="dock-hint">
+              <span style="color:var(--amber)">原目录有 ${dirtyLocal} 个未提交改动（合回前将拦截）</span>
+            </div>` : ''}
+          <button class="dock-btn ${branchCommits > 0 ? 'primary' : 'disabled'}" id="openMergeBtn">
+            ${I.merge} ${branchCommits > 0 ? `合回 main…（${branchCommits} 个提交）` : '当前无可合回提交'}
+          </button>
+        </div>`;
+      const btn = $('openMergeBtn');
+      if (btn && branchCommits > 0) btn.onclick = openMergeModal;
+      return;
+    }
+
+    // Changes tab: Commit dock (always explicit scope, never implicit commit-all)
+    const stagedCount = s.staged.length;
+    const unstagedCount = s.unstaged.length;
+    if (stagedCount === 0 && unstagedCount === 0) {
+      slot.innerHTML = '';
+      return;
+    }
+    const draft = state.commitDrafts[s.id] || '';
+    slot.innerHTML = `
+      <div class="panel-dock">
+        <div class="commit-input-wrap">
+          <textarea class="commit-input" id="commitInput" rows="1" placeholder="提交说明…（仅作用于已暂存）">${esc(draft)}</textarea>
+          <button class="ai-msg-btn" id="aiMsgBtn" title="AI 基于已暂存差异生成说明（不自动提交）">${I.spark}</button>
+        </div>
+        ${stagedCount > 0 ? `
+          <button class="dock-btn primary" id="commitBtn">提交已暂存 · ${stagedCount}</button>
+        ` : `
+          <button class="dock-btn disabled" disabled>先暂存文件后再提交（不隐式全提）</button>
+          <div class="dock-hint">
+            <span>当前有 ${unstagedCount} 个未暂存改动</span>
+            <button class="dock-inline-link" id="dockStageAllBtn">暂存全部 ${unstagedCount} 个</button>
+          </div>
+        `}
+      </div>`;
+
+    const ta = $('commitInput');
+    if (ta) {
+      ta.oninput = (e) => { state.commitDrafts[s.id] = e.target.value; };
+      ta.onkeydown = (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && stagedCount > 0) {
+          e.preventDefault();
+          performCommit();
+        }
+      };
+    }
+    const aiBtn = $('aiMsgBtn'); if (aiBtn) aiBtn.onclick = generateAiCommitMessage;
+    const cBtn = $('commitBtn'); if (cBtn) cBtn.onclick = performCommit;
+    const dsa = $('dockStageAllBtn'); if (dsa) dsa.onclick = stageAll;
+  }
+
+  function renderDiffPane() {
+    const pane = $('diffPane');
+    const d = state.selectedDiff;
+    if (!d) {
+      pane.innerHTML = `<div class="diff-empty">点选左侧文件查看差异、行内评论或暂存操作</div>`;
+      return;
+    }
+
+    const savedComments = state.comments[d.id] || [];
+    const rowsHtml = d.lines.map((line, idx) => {
+      if (line.t === 'h') {
+        return `<tr class="hunk"><td colspan="3">${esc(line.text)}</td></tr>`;
+      }
+      const cls = line.t === 'a' ? 'add' : line.t === 'd' ? 'del' : '';
+      const sign = line.t === 'a' ? '+' : line.t === 'd' ? '−' : ' ';
+      let row = `
+        <tr class="${cls}">
+          <td class="ln nums">
+            <button class="comment-trigger" data-add-comment="${idx}" title="在此行添加审阅评论">+</button>
+            ${line.ln ?? ''}
+          </td>
+          <td class="sign">${sign}</td>
+          <td class="code select-text">${esc(line.text)}</td>
+        </tr>`;
+
+      // Existing comments on this line
+      savedComments.filter((c) => c.lineIndex === idx).forEach((c) => {
+        row += `
+          <tr class="diff-comment-row"><td colspan="3">
+            <div class="diff-comment-box">
+              <div style="font-size:12px;color:var(--ink)">${esc(c.text)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="font-size:11px;color:var(--ink-3)">${esc(d.file)}:${line.ln ?? idx + 1} · 行内评论</span>
+                <button class="dock-inline-link" style="font-size:11.5px" data-send-comment="${esc(c.text)}|${esc(d.file)}:${line.ln ?? idx + 1}">加入对话草稿</button>
+              </div>
+            </div>
+          </td></tr>`;
+      });
+
+      // Open comment editor
+      if (state.commentEditor && state.commentEditor.diffId === d.id && state.commentEditor.lineIndex === idx) {
+        row += `
+          <tr class="diff-comment-row"><td colspan="3">
+            <div class="diff-comment-box">
+              <textarea id="inlineCommentInput" placeholder="写下修改建议（将附带文件名与行号）…">${esc(state.commentEditor.text)}</textarea>
+              <div style="display:flex;justify-content:flex-end;gap:6px">
+                <button class="btn sm" id="cancelCommentBtn">取消</button>
+                <button class="btn sm primary" id="saveCommentBtn">保存并加入草稿</button>
+              </div>
+            </div>
+          </td></tr>`;
+      }
+      return row;
+    }).join('');
+
+    const quickAction = d.kind === 'staged'
+      ? `<button class="btn sm" id="diffUnstageBtn">${I.minus} 取消暂存</button>`
+      : d.kind === 'unstaged'
+        ? `<button class="btn sm primary" id="diffStageBtn">${I.plus} 暂存</button>`
+        : '';
+
+    pane.innerHTML = `
+      <div class="diff-head">
+        ${!state.expanded ? `<button class="icon-btn" id="diffBackBtn" title="返回文件列表">${I.back}</button>` : ''}
+        <div class="diff-head-info">
+          <div class="diff-head-title mono">${esc(d.file)} <span style="font-weight:400;color:var(--ink-3);font-size:11px">${esc(d.dir)}</span></div>
+          <div class="diff-scope-row">
+            <span class="scope-pill ${esc(d.scopeKind)}">${esc(d.scopeLabel)}</span>
+            <span class="diff-stat nums"><span class="stat-add">+${d.add}</span>${d.del ? `<span class="stat-del">−${d.del}</span>` : ''}</span>
+          </div>
+        </div>
+        ${quickAction}
+      </div>
+      <div class="diff-scroll">
+        <table class="diff-table"><tbody>${rowsHtml}</tbody></table>
+      </div>`;
+
+    const back = $('diffBackBtn');
+    if (back) back.onclick = () => {
+      state.selectedDiff = null;
+      $('panelBody').classList.remove('show-diff');
+      renderListPane();
+    };
+    const sb = $('diffStageBtn'); if (sb) sb.onclick = () => stageItem(d.itemId);
+    const ub = $('diffUnstageBtn'); if (ub) ub.onclick = () => unstageItem(d.itemId);
+
+    pane.querySelectorAll('[data-add-comment]').forEach((b) => {
+      b.onclick = () => {
+        state.commentEditor = { diffId: d.id, lineIndex: Number(b.dataset.addComment), text: '' };
+        renderDiffPane();
+        const ci = $('inlineCommentInput'); if (ci) ci.focus();
+      };
+    });
+    const cancelC = $('cancelCommentBtn');
+    if (cancelC) cancelC.onclick = () => { state.commentEditor = null; renderDiffPane(); };
+    const saveC = $('saveCommentBtn');
+    if (saveC) saveC.onclick = () => {
+      const txt = ($('inlineCommentInput')?.value || '').trim();
+      if (!txt) return;
+      const idx = state.commentEditor.lineIndex;
+      const ln = d.lines[idx]?.ln ?? idx + 1;
+      state.comments[d.id] = [...(state.comments[d.id] || []), { lineIndex: idx, text: txt }];
+      state.commentEditor = null;
+      insertCommentIntoChatDraft(d.file, ln, txt);
+      renderDiffPane();
+    };
+    pane.querySelectorAll('[data-send-comment]').forEach((b) => {
+      b.onclick = () => {
+        const [txt, loc] = b.dataset.sendComment.split('|');
+        const [f, l] = loc.split(':');
+        insertCommentIntoChatDraft(f, l, txt);
+      };
+    });
+  }
+
+  function insertCommentIntoChatDraft(file, line, text) {
+    const ci = $('chatInput');
+    const prefix = ci.value.trim() ? ci.value.trim() + '\n' : '';
+    ci.value = `${prefix}[${file}:${line}] ${text}`;
+    showToast('已将行内评论加入对话草稿，确认后发送');
+  }
+
+  /* ---------------- Popover Menus ---------------- */
+  function openLocationMenu(anchorEl) {
+    const active = state.sessions.filter((s) => !s.archived);
+    const archived = state.sessions.filter((s) => s.archived);
+    const cur = activeSession();
+
+    const row = (s) => `
+      <button class="pop-item" data-pick-sess="${esc(s.id)}">
+        <span style="padding-top:2px;color:${s.id === cur.id ? 'var(--ink)' : 'var(--ink-3)'}">
+          ${s.id === cur.id ? I.check : (s.kind === 'local' ? I.folder : I.fork)}
+        </span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">
+            <span class="mono">${s.kind === 'local' ? `本地 · ${esc(s.branch)}` : esc(s.shortLabel)}</span>
+            <span class="status-pill pill-${s.statusKind}">${esc(s.statusText)}</span>
+          </span>
+          <span class="pop-item-sub">${esc(s.title)} · ${s.id === cur.id ? '当前位置' : '点击切换对应会话'}</span>
+        </span>
+      </button>`;
+
+    openPopover(anchorEl, `
+      <div class="pop-label"><span>工作位置（切换会话，不切当前目录分支）</span></div>
+      ${active.map(row).join('')}
+      ${archived.length ? `<div class="pop-sep"></div><div class="pop-label"><span>已归档工作树（保留目录与分支）</span></div>${archived.map(row).join('')}` : ''}
+      <div class="pop-sep"></div>
+      <button class="pop-item" id="popNewWtBtn">
+        <span style="padding-top:2px;color:var(--blue)">${I.plus}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title" style="color:var(--blue)">新建工作树…</span>
+          <span class="pop-item-sub">从 main · ${esc(state.mainHead)} 隔离新任务，发送才创建</span>
+        </span>
+      </button>
+    `);
+
+    $('popover').querySelectorAll('[data-pick-sess]').forEach((b) => {
+      b.onclick = () => selectSession(b.dataset.pickSess);
+    });
+    $('popNewWtBtn').onclick = () => openNewWorktreePreview();
+  }
+
+  function openSyncMenu(anchorEl) {
+    const s = activeSession();
+    openPopover(anchorEl, `
+      <div class="pop-label"><span>远端操作 · ${esc(s.branch)}</span></div>
+      <button class="pop-item" id="popPushBtn">
+        <span style="padding-top:2px">${I.upload}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">推送到 origin（↑${s.ahead}）</span>
+          <span class="pop-item-sub">${s.pushed ? '远端分支已存在，将增量推送' : '安全共享任务分支，不影响本地 main'}</span>
+        </span>
+      </button>
+      <button class="pop-item" id="popFetchBtn">
+        <span style="padding-top:2px">${I.branch}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">获取 origin（Fetch）</span>
+          <span class="pop-item-sub">占位：仅拉取远端引用更新，不做自动合并</span>
+        </span>
+      </button>
+      <div class="pop-note">为防误操作，不提供含义不明的双向“同步”按钮；推送与获取始终显式分离。</div>
+    `, true);
+
+    $('popPushBtn').onclick = () => {
+      s.pushed = true;
+      closePopover();
+      showToast(`已模拟推送 ${s.branch} 到 origin（${s.ahead} 个提交）`);
+      s.ahead = 0;
+      renderRightPanel();
+    };
+    $('popFetchBtn').onclick = () => {
+      closePopover();
+      showToast('占位说明：执行 git fetch origin，仅更新远端提交记录');
+    };
+  }
+
+  function openMoreMenu(anchorEl) {
+    const s = activeSession();
+    openPopover(anchorEl, `
+      <div class="pop-label"><span>目录与高级 Git 动作</span></div>
+      <button class="pop-item" id="popSwitchBranchBtn">
+        <span style="padding-top:2px">${I.branch}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">切换分支（checkout）…</span>
+          <span class="pop-item-sub">演示：目标分支已被工作树占用时自动引导跳转</span>
+        </span>
+      </button>
+      <button class="pop-item" data-placeholder="储藏（Stash）：仅在用户显式点击时执行，新建工作树与合回均不自动 stash">
+        <span style="padding-top:2px">${I.archive}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">储藏未提交改动（Stash）</span>
+          <span class="pop-item-sub">占位说明 · 显式操作</span>
+        </span>
+      </button>
+      <button class="pop-item" data-placeholder="变基（Rebase）：当 main 前移无法快进时，在此显式变基并处理冲突">
+        <span style="padding-top:2px">${I.merge}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">变基到最新 main</span>
+          <span class="pop-item-sub">占位说明 · 冲突优先显示恢复操作</span>
+        </span>
+      </button>
+      <div class="pop-sep"></div>
+      <button class="pop-item" data-placeholder="管理与清理工作树：独立于归档，删除目录前会校验已合回且无未提交文件">
+        <span style="padding-top:2px">${I.folder}</span>
+        <span class="pop-item-main">
+          <span class="pop-item-title">管理与清理工作树…</span>
+          <span class="pop-item-sub">当前目录：${esc(s.path)}</span>
+        </span>
+      </button>
+    `, true);
+
+    $('popSwitchBranchBtn').onclick = () => {
+      closePopover();
+      const target = s.id === 'wt-search' ? 'argonium/mobile-nav' : 'argonium/search';
+      const targetId = s.id === 'wt-search' ? 'wt-mobile' : 'wt-search';
+      openModal(`
+        <div class="modal-head">
+          <div class="modal-title">${I.branch} 分支已被其他工作树占用</div>
+          <button class="icon-btn" id="closeBrBtn">${I.close}</button>
+        </div>
+        <div class="modal-body">
+          <div class="check-item warn">
+            <span class="chk-ico">${I.shield}</span>
+            <div>
+              <h5>无法在当前目录检出 <span class="mono">${esc(target)}</span></h5>
+              <p>该分支正绑定在另一个工作树会话中。为避免双目录同时写同一分支导致状态错乱，请直接跳转到对应会话。</p>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" id="cancelBrBtn">取消</button>
+          <button class="btn primary" id="jumpOccupiedBtn">跳转到该工作树会话</button>
+        </div>
+      `);
+      $('closeBrBtn').onclick = closeModal;
+      $('cancelBrBtn').onclick = closeModal;
+      $('jumpOccupiedBtn').onclick = () => { closeModal(); selectSession(targetId); };
+    };
+
+    $('popover').querySelectorAll('[data-placeholder]').forEach((b) => {
+      b.onclick = () => { closePopover(); showToast(b.dataset.placeholder); };
+    });
+  }
+
+  /* ---------------- Global Events & Resizer ---------------- */
+  function initEvents() {
+    $('themeBtn').onclick = () => { state.dark = !state.dark; render(); };
+    $('resetBtn').onclick = () => {
+      const dark = state.dark;
+      const rw = state.rightWidth;
+      state = createInitialState();
+      state.dark = dark;
+      state.rightWidth = rw;
+      $('chatInput').value = '';
+      closePopover();
+      closeModal();
+      render();
+      showToast('已重置演示状态');
+    };
+
+    document.querySelectorAll('.proto-btn').forEach((b) => {
+      b.onclick = () => {
+        const w = b.dataset.width;
+        if (w === 'expand') {
+          state.expanded = true;
+        } else {
+          state.expanded = false;
+          state.rightWidth = Number(w);
+        }
+        render();
+      };
+    });
+
+    $('expandBtn').onclick = () => {
+      state.expanded = !state.expanded;
+      render();
+    };
+
+    $('modeTurnBtn').onclick = () => {
+      state.panelMode = 'turn';
+      state.selectedDiff = null;
+      renderRightToolbar();
+      renderRightPanel();
+    };
+    $('modeGitBtn').onclick = () => {
+      state.panelMode = 'git';
+      state.selectedDiff = null;
+      renderRightToolbar();
+      renderRightPanel();
+    };
+
+    $('locMenuBtn').onclick = () => openLocationMenu($('locMenuBtn'));
+    $('composerLocBtn').onclick = () => openLocationMenu($('composerLocBtn'));
+    $('syncMenuBtn').onclick = () => openSyncMenu($('syncMenuBtn'));
+    $('moreMenuBtn').onclick = () => openMoreMenu($('moreMenuBtn'));
+    $('railNewWtBtn').onclick = () => openNewWorktreePreview();
+    $('composerOpenChangesBtn').onclick = () => {
+      state.panelMode = 'git';
+      state.gitTab = 'changes';
+      renderRightToolbar();
+      renderRightPanel();
+    };
+
+    $('sendBtn').onclick = () => {
+      if (state.newWtPreview) {
+        createWorktreeFromComposer();
+        return;
+      }
+      const val = $('chatInput').value.trim();
+      if (!val) {
+        showToast('请输入消息内容');
+        return;
+      }
+      const s = activeSession();
+      s.messages.push({ role: 'user', text: val });
+      s.messages.push({ role: 'ai', text: `收到。这是离线交互原型，已在 ${s.kind === 'local' ? '本地 main' : `工作树 ${s.branch}`} 对话中记录你的指令（未执行真实 Git 或模型调用）。` });
+      $('chatInput').value = '';
+      renderChat();
+      $('chatScroll').scrollTop = $('chatScroll').scrollHeight;
+    };
+
+    $('chatInput').addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        $('sendBtn').click();
+      }
+    });
+
+    $('popBackdrop').onclick = closePopover;
+    $('modalBackdrop').onclick = (e) => { if (e.target === $('modalBackdrop')) closeModal(); };
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if ($('modalBackdrop').classList.contains('open')) closeModal();
+        else if ($('popover').classList.contains('open')) closePopover();
+        else if (state.selectedDiff && !state.expanded) {
+          state.selectedDiff = null;
+          $('panelBody').classList.remove('show-diff');
+          renderListPane();
+        }
+      }
+    });
+
+    // Drag-resize right panel smoothly down to 320px
+    const resizer = $('resizer');
+    const badge = $('resizeBadge');
+    let dragging = false;
+    resizer.addEventListener('mousedown', (e) => {
+      dragging = true;
+      resizer.classList.add('dragging');
+      badge.style.display = 'block';
+      document.body.style.cursor = 'col-resize';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const maxW = Math.min(760, window.innerWidth - 340);
+      const next = Math.max(320, Math.min(maxW, Math.round(window.innerWidth - e.clientX)));
+      state.rightWidth = next;
+      state.expanded = false;
+      document.documentElement.style.setProperty('--right-w', `${next}px`);
+      badge.textContent = `${next}px`;
+      badge.style.left = `${Math.max(12, e.clientX - 24)}px`;
+      renderTopbar();
+    });
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove('dragging');
+      badge.style.display = 'none';
+      document.body.style.cursor = '';
+    });
+  }
+
+  initEvents();
+  render();
+})();
+</script>
+</body>
+</html>
