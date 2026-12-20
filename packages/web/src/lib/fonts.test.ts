@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SIZE, densityForFonts, getFonts, setFont, setTextDensity, TEXT_DENSITY_PRESETS } from "./fonts";
+import {
+	DEFAULT_SIZE,
+	densityForFonts,
+	familyStack,
+	getFonts,
+	setFont,
+	setTextDensity,
+	systemFonts,
+	TEXT_DENSITY_PRESETS,
+} from "./fonts";
 
 const store = new Map<string, string>();
 
@@ -14,6 +23,27 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const save = (value: unknown) => store.set("argon.fonts", JSON.stringify(value));
+
+describe("system font defaults", () => {
+	it.each([
+		["MacIntel", "-apple-system", "ui-monospace"],
+		["macOS", "-apple-system", "ui-monospace"],
+		["Win32", '"Segoe UI Variable"', '"Cascadia Mono"'],
+		["Windows", '"Segoe UI Variable"', '"Cascadia Mono"'],
+		["Linux x86_64", "system-ui", "ui-monospace"],
+	])("prefers native families on %s", (platform, text, code) => {
+		const fonts = systemFonts(platform);
+		expect(fonts.text.split(", ")[0]).toBe(text);
+		expect(fonts.text).toContain('system-ui, "Geist Variable", sans-serif');
+		expect(fonts.code.split(", ")[0]).toBe(code);
+		expect(fonts.code).not.toContain("Geist");
+	});
+
+	it("keeps explicit choices ahead of the platform defaults", () => {
+		expect(familyStack("text", "Geist Variable")).toBe(`"Geist Variable", ${familyStack("text", "")}`);
+		expect(familyStack("code", "JetBrains Mono")).toBe(`"JetBrains Mono", ${familyStack("code", "")}`);
+	});
+});
 
 describe("getFonts legacy migration", () => {
 	it("treats sizes equal to the old ui / content / code defaults as unset", () => {

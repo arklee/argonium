@@ -28,18 +28,52 @@ export const FONT_ROLES: readonly FontRole[] = ["text", "code"];
 export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 24;
 
-const SANS =
-	'"Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
-const MONO =
-	'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace';
+export function systemFonts(platform: string): Record<FontRole, string> {
+	const text = 'system-ui, "Geist Variable", sans-serif';
+	if (/^mac/i.test(platform))
+		return {
+			text: `-apple-system, BlinkMacSystemFont, ${text}`,
+			code: 'ui-monospace, "SF Mono", Menlo, monospace',
+		};
+	if (/^win/i.test(platform))
+		return {
+			text: `"Segoe UI Variable", "Segoe UI", ${text}`,
+			code: '"Cascadia Mono", Consolas, ui-monospace, monospace',
+		};
+	// Let Linux desktops and fontconfig choose the user's preferred families.
+	return { text, code: "ui-monospace, monospace" };
+}
 
-export const DEFAULT_FAMILY: Record<FontRole, string> = { text: SANS, code: MONO };
+const platform =
+	typeof navigator === "undefined"
+		? ""
+		: ((navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform ??
+			navigator.platform);
+export const DEFAULT_FAMILY = systemFonts(platform);
 export const DEFAULT_SIZE: Record<FontRole, number> = { text: 14, code: 13 };
 
 /** Families offered in the settings list (any installed font can still be typed). */
 export const FONT_SUGGESTIONS: Record<FontRole, string[]> = {
-	text: ["Geist Variable", "Inter", "PingFang SC", "Source Han Serif SC", "Georgia", "Microsoft YaHei"],
-	code: ["SF Mono", "JetBrains Mono", "Fira Code", "Cascadia Code", "Menlo", "Consolas"],
+	text: [
+		"Geist Variable",
+		"Inter",
+		"Noto Sans",
+		"Noto Sans CJK SC",
+		"PingFang SC",
+		"Source Han Serif SC",
+		"Georgia",
+		"Microsoft YaHei",
+	],
+	code: [
+		"SF Mono",
+		"JetBrains Mono",
+		"Fira Code",
+		"Cascadia Mono",
+		"Cascadia Code",
+		"Noto Sans Mono",
+		"Menlo",
+		"Consolas",
+	],
 };
 
 const storageKey = "argon.fonts";

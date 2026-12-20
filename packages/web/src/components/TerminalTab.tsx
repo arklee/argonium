@@ -23,6 +23,7 @@ import { newTerminal } from "@/gui/adapters/panel-commands";
 import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
 import { openWebLink } from "@/lib/external-links";
+import { DEFAULT_SIZE } from "@/lib/fonts";
 import { mac } from "@/lib/shortcuts";
 import { terminalFileLinks } from "@/lib/terminal-links";
 import { followTerminal, type TerminalSession, watchTerminals } from "@/lib/terminal-session";
@@ -198,6 +199,14 @@ function TerminalContent({ cwd, launch, tabKey }: { cwd: string; launch: Termina
 	);
 }
 
+function readTerminalFont() {
+	const style = getComputedStyle(document.documentElement);
+	return {
+		fontFamily: style.getPropertyValue("--code-font").trim() || "monospace",
+		fontSize: Number.parseFloat(style.getPropertyValue("--code-font-size")) || DEFAULT_SIZE.code,
+	};
+}
+
 function readTheme() {
 	const terminal = getActiveScheme().terminal;
 	if (terminal) return { ...terminal };
@@ -267,8 +276,7 @@ function TerminalView({
 		const element = host.current;
 		if (!element) return;
 		const instance = new Terminal({
-			fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--code-font").trim() || "monospace",
-			fontSize: 12.5,
+			...readTerminalFont(),
 			cursorBlink: true,
 			scrollback: 5000,
 			allowProposedApi: false,
@@ -338,13 +346,6 @@ function TerminalView({
 			});
 		});
 		const select = instance.onSelectionChange(() => setSelection(instance.getSelection()));
-		const themeObserver = new MutationObserver(() => {
-			instance.options.theme = readTheme();
-		});
-		themeObserver.observe(document.documentElement, {
-			attributes: true,
-			attributeFilter: ["class", "style", "data-scheme"],
-		});
 		return () => {
 			const { viewportY, baseY } = instance.buffer.active;
 			if (viewportY < baseY) viewports.set(launch, viewportY);
@@ -353,7 +354,6 @@ function TerminalView({
 			select.dispose();
 			titleSub.dispose();
 			linkProvider.dispose();
-			themeObserver.disconnect();
 			instance.dispose();
 			term.current = undefined;
 			fit.current = undefined;
@@ -401,12 +401,26 @@ function TerminalView({
 					.catch(() => {});
 			}, 100);
 		};
+		const appearance = new MutationObserver(() => {
+			const instance = term.current;
+			if (!instance) return;
+			instance.options.theme = readTheme();
+			const font = readTerminalFont();
+			if (font.fontFamily === instance.options.fontFamily && font.fontSize === instance.options.fontSize) return;
+			instance.options = font;
+			resize();
+		});
+		appearance.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ["class", "style", "data-scheme"],
+		});
 		const observer = new ResizeObserver(resize);
 		observer.observe(element);
 		window.addEventListener("resize", resize);
 		resize();
 		if (document.activeElement === document.body) term.current?.focus();
 		return () => {
+			appearance.disconnect();
 			observer.disconnect();
 			window.removeEventListener("resize", resize);
 			clearTimeout(timer);

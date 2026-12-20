@@ -201,13 +201,9 @@
 }
 /* Defaults until lib/fonts.ts applies the saved preferences. */
 :root {
-	--ui-font:
-		"Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-		"Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+	--ui-font: system-ui, "Geist Variable", sans-serif;
 	--content-font: var(--ui-font);
-	--code-font:
-		ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", "PingFang SC",
-		"Microsoft YaHei", monospace;
+	--code-font: ui-monospace, monospace;
 	--ui-font-size: 13px;
 	--content-font-size: 14px;
 	--code-font-size: 13px;
