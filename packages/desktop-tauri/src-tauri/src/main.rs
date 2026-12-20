@@ -520,7 +520,19 @@ fn main() {
     let smoke = env::args().any(|arg| arg == "--smoke");
     let mut builder = tauri::Builder::default();
     if !smoke {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| focus(app)));
+        use tauri_plugin_window_state::StateFlags;
+
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _, _| focus(app)))
+            .plugin(
+                tauri_plugin_window_state::Builder::default()
+                    .with_filter(|label| label == "main")
+                    // A resident window may be hidden at exit; always reopen it visibly.
+                    .with_state_flags(
+                        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED,
+                    )
+                    .build(),
+            );
     }
     let app = builder
         .plugin(tauri_plugin_dialog::init())
