@@ -4,13 +4,12 @@ import { cn } from "cn";
 import {
 	ArrowDown,
 	ArrowUp,
-	ChevronDown,
-	ChevronRight,
 	Circle,
 	CircleCheck,
+	CircleDashed,
 	CirclePause,
+	CircleX,
 	Contrast,
-	ListChecks,
 	Pencil,
 	Plus,
 	Trash2,
@@ -20,10 +19,25 @@ import { useState } from "react";
 import { reportError } from "../common/report-error.ts";
 
 export default function activate(host: BuiltinHost) {
+	const drafts = new TodoDrafts();
 	return host.gui.add("transcript.progress", {
 		id: "todo",
 		order: 10,
-		component: ({ scope }) => <TodoCard key={scope.key} host={host} scope={scope} />,
+		component: ({ scope }) => {
+			const state = scope.extension!.useState();
+			if (!isTodo(state) || !state.items.length) return null;
+			const cacheKey = drafts.key(scope, state.listId);
+			return (
+				<TodoCard
+					key={JSON.stringify([scope.key, cacheKey])}
+					host={host}
+					scope={scope}
+					state={state}
+					drafts={drafts}
+					cacheKey={cacheKey}
+				/>
+			);
+		},
 	});
 }
 
@@ -31,10 +45,15 @@ interface TodoItem {
 	id?: string;
 	step: string;
 	description?: string;
-	status: "pending" | "in_progress" | "completed";
+	status: "pending" | "in_progress" | "completed" | "skipped" | "failed";
+}
+
+function finished(item: TodoItem) {
+	return item.status === "completed" || item.status === "skipped";
 }
 
 interface TodoState {
+	listId?: string;
 	items: TodoItem[];
 	explanation?: string;
 	actionRevision?: string;
@@ -52,6 +71,31 @@ type Draft = {
 	move?: "up" | "down";
 	removing?: boolean;
 };
+
+// Scope keys rotate on remount. Keep drafts within one plugin activation and
+// never fall back to a call ID or session alone for legacy snapshots.
+export class TodoDrafts {
+	private entries = new Map<string, Draft>();
+
+	key({ owner, display }: Pick<SessionScope, "owner" | "display">, listId?: string) {
+		if (owner.readOnly || display.readOnly || !owner.id || !display.id || typeof listId !== "string" || !listId.trim())
+			return undefined;
+		return JSON.stringify([owner.id, display.id, listId]);
+	}
+
+	get(key?: string) {
+		return key ? this.entries.get(key) : undefined;
+	}
+
+	update(key: string | undefined, previous: Draft | undefined, next: Draft | undefined) {
+		if (!key) return;
+		// A late save from an unmounted editor must not clear a newer draft.
+		if (!next && this.entries.get(key) !== previous) return;
+		this.entries.delete(key);
+		if (next) this.entries.set(key, next);
+		if (this.entries.size > 16) this.entries.delete(this.entries.keys().next().value!);
+	}
+}
 
 // Rebase only when another task advanced. Never silently move across a reorder,
 // discard an edit to this item, or reuse a revision rotated on a branch switch.
@@ -81,29 +125,96 @@ function isTodo(value: unknown): value is TodoState {
 				item &&
 				typeof item.step === "string" &&
 				(item.description === undefined || typeof item.description === "string") &&
-				["pending", "in_progress", "completed"].includes(item.status),
+				["pending", "in_progress", "completed", "skipped", "failed"].includes(item.status),
 		)
 	);
 }
 
 const control = "rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40";
 
-function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
+function ProgressRing({ done, total }: { done: number; total: number }) {
+	return (
+		<svg
+			aria-hidden="true"
+			className="size-3.5 shrink-0 text-primary"
+			viewBox="0 0 16 16"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+		>
+			<circle cx="8" cy="8" r="6" className="text-muted-foreground/30" />
+			<circle
+				cx="8"
+				cy="8"
+				r="6"
+				transform="rotate(-90 8 8)"
+				pathLength="1"
+				strokeDasharray="1"
+				strokeDashoffset={1 - done / total}
+				className="transition-[stroke-dashoffset] duration-200 ease-out"
+			/>
+		</svg>
+	);
+}
+
+function StatusIcon({ status }: { status: TodoItem["status"] | "paused" }) {
+	const Icon = {
+		pending: Circle,
+		in_progress: Contrast,
+		completed: CircleCheck,
+		paused: CirclePause,
+		skipped: CircleDashed,
+		failed: CircleX,
+	}[status];
+	return (
+		<span
+			aria-hidden="true"
+			className={cn(
+				"block size-3.5 motion-safe:transition-[opacity,scale] motion-safe:duration-150",
+				status === "pending" && "scale-90 opacity-60",
+			)}
+		>
+			<Icon
+				className={cn(
+					"size-3.5",
+					status === "in_progress" &&
+						"motion-safe:animate-pulse text-primary [&>path]:fill-current [&>path]:stroke-none",
+				)}
+			/>
+		</span>
+	);
+}
+
+function TodoCard({
+	host,
+	scope,
+	state,
+	drafts,
+	cacheKey,
+}: {
+	host: BuiltinHost;
+	scope: SessionScope;
+	state: TodoState;
+	drafts: TodoDrafts;
+	cacheKey?: string;
+}) {
 	const t = host.gui.useT();
 	const port = scope.extension!;
-	const state = port.useState();
 	const running = scope.useOwnerStatus() === "running";
 	const [busy, setBusy] = useState(false);
-	const [disclosure, setDisclosure] = useState<{ completed: boolean; open: boolean }>();
 	const [showAll, setShowAll] = useState(false);
-	const [draft, setDraft] = useState<Draft>();
-
-	if (!isTodo(state) || state.items.length === 0) return null;
+	const [draft, setLocalDraft] = useState(() => drafts.get(cacheKey));
+	const setDraft = (next?: Draft) => {
+		drafts.update(cacheKey, draft, next);
+		setLocalDraft(next);
+	};
 
 	const items = state.items;
 	const doneCount = items.filter((item) => item.status === "completed").length;
+	const skipped = items.filter((item) => item.status === "skipped").length;
+	const total = items.length - skipped;
 	const activeItem = items.find((item) => item.status === "in_progress");
-	const allDone = doneCount === items.length;
+	const allDone = doneCount === total;
 
 	const revision = state.actionRevision;
 	const editable =
@@ -113,11 +224,10 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 		new Set(items.map(({ id }) => id)).size === items.length
 			? revision
 			: undefined;
-	const expanded = !!draft || (disclosure?.completed === allDone ? disclosure.open : !allDone);
 	const original = items.find((item) => item.id === draft?.id);
 	const stale = draft && (draft.revision !== editable || (draft.id && !original));
-	const focus = activeItem ?? items.find((item) => item.status === "pending");
-	const compact = draft ? draft.windowStart !== undefined : items.length > windowSize && !showAll && !allDone;
+	const focus = activeItem ?? items.find((item) => !finished(item));
+	const compact = draft ? draft.windowStart !== undefined : items.length > windowSize && !showAll;
 	const start =
 		draft?.windowStart ??
 		(compact && focus ? Math.max(0, Math.min(items.indexOf(focus) - 1, items.length - windowSize)) : 0);
@@ -153,42 +263,14 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 	};
 
 	return (
-		<div className="my-2 overflow-hidden rounded-xl border bg-muted/20 text-xs">
-			<div className="flex items-center gap-2 px-3 py-1.5">
-				<button
-					type="button"
-					disabled={!!draft}
-					onClick={() => setDisclosure({ completed: allDone, open: !expanded })}
-					aria-expanded={expanded}
-					title={expanded ? t("todo.collapse") : t("todo.expand")}
-					className="flex min-w-0 flex-1 items-center gap-2 text-left"
-				>
-					{expanded ? (
-						<ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-					) : (
-						<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-					)}
-					{allDone ? (
-						<CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
-					) : activeItem && !running ? (
-						<CirclePause className="size-3.5 shrink-0 text-muted-foreground" />
-					) : activeItem && !expanded ? (
-						<Contrast className="size-3.5 shrink-0 text-primary [&>path]:fill-current [&>path]:stroke-none" />
-					) : (
-						<ListChecks className="size-3.5 shrink-0 text-muted-foreground" />
-					)}
-					<span className="shrink-0 font-medium tabular-nums text-foreground">
-						{t("todo.progress", { done: String(doneCount), total: String(items.length) })}
-					</span>
-					<span className="min-w-0 flex-1 truncate text-muted-foreground">
-						{allDone
-							? t("todo.completed")
-							: expanded
-								? t(activeItem && !running ? "todo.unfinished" : "todo.title")
-								: focus?.step}
-					</span>
-				</button>
-				{expanded && !allDone && items.length > windowSize && !draft && (
+		<section aria-label={t("todo.title")} className="my-2 rounded-xl border border-border/60 px-3 py-2 text-xs">
+			<div className="mb-1 flex items-center gap-2 text-muted-foreground">
+				{total > 0 && <ProgressRing done={doneCount} total={total} />}
+				<span aria-live="polite" className="mr-auto tabular-nums">
+					{total > 0 && t("todo.progress", { done: String(doneCount), total: String(total) })}
+					{skipped > 0 && `${total ? " · " : ""}${t("todo.skipCount", { n: String(skipped) })}`}
+				</span>
+				{items.length > windowSize && !draft && (
 					<button
 						type="button"
 						className={cn(control, "shrink-0")}
@@ -211,120 +293,113 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 					</button>
 				)}
 			</div>
-			{expanded && (
-				<div className="space-y-1 border-t bg-background/50 px-3 py-2 [overflow-wrap:anywhere]">
-					{state.explanation && <p className="mb-1.5 text-2xs text-muted-foreground">{state.explanation}</p>}
-					{visible.map((item, idx) => (
-						<div
-							key={item.id ?? start + idx}
-							className={cn(
-								"group/task flex items-start gap-2 leading-snug text-muted-foreground",
-								item.status === "in_progress" && "font-medium text-foreground",
-								item.status === "in_progress" && running && "-mx-1.5 rounded-md bg-primary/5 px-1.5",
-							)}
-						>
-							{compact && <span className="w-4 shrink-0 py-1 text-right tabular-nums">{start + idx + 1}</span>}
-							<span className="mt-1.5 shrink-0">
-								<span className="sr-only">
-									{t(
-										item.status === "completed"
-											? "todo.done"
-											: item.status === "in_progress" && !running
-												? "todo.unfinished"
-												: `todo.${item.status}`,
-									)}
-								</span>
-								{item.status === "completed" ? (
-									<CircleCheck className="size-3.5" />
-								) : item.status === "in_progress" && !running ? (
-									<CirclePause className="size-3.5" />
-								) : item.status === "in_progress" ? (
-									<Contrast className="size-3.5 text-primary [&>path]:fill-current [&>path]:stroke-none" />
-								) : (
-									<Circle className="size-3.5 text-muted-foreground/60" />
+			<div className="space-y-0.5 [overflow-wrap:anywhere]">
+				{state.explanation && <p className="mb-1.5 text-2xs text-muted-foreground">{state.explanation}</p>}
+				{visible.map((item, idx) => (
+					<div
+						key={item.id ?? start + idx}
+						className={cn(
+							"group/task flex items-start gap-2 leading-snug",
+							finished(item) && "text-muted-foreground",
+							item.status === "failed" && "text-destructive",
+							item.status === "in_progress" && "font-medium",
+						)}
+					>
+						{compact && <span className="w-4 shrink-0 py-1 text-right tabular-nums">{start + idx + 1}</span>}
+						<span className="mt-1.5 shrink-0">
+							<span className="sr-only">
+								{t(
+									item.status === "completed"
+										? "todo.done"
+										: item.status === "in_progress" && !running
+											? "todo.unfinished"
+											: `todo.${item.status}`,
 								)}
 							</span>
-							<div className="min-w-0 flex-1 py-1">
-								<span className={cn(item.status === "completed" && "line-through")}>{item.step}</span>
-								{item.description && (!compact || item === focus) && (
-									<p className="mt-0.5 whitespace-pre-wrap font-normal text-muted-foreground">{item.description}</p>
+							<StatusIcon status={item.status === "in_progress" && !running ? "paused" : item.status} />
+						</span>
+						<div className="min-w-0 flex-1 py-1">
+							<span className={cn(finished(item) && "line-through", item.status === "skipped" && "decoration-dashed")}>
+								{item.step}
+							</span>
+							{item.description && (!compact || item === focus) && (
+								<p className="mt-0.5 whitespace-pre-wrap font-normal text-muted-foreground">{item.description}</p>
+							)}
+							{draft && draft.id === item.id && !stale && editor(draft, start + idx)}
+						</div>
+						{editable && !draft && (
+							<button
+								type="button"
+								className={cn(
+									control,
+									"opacity-0 group-hover/task:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
 								)}
-								{draft && draft.id === item.id && !stale && editor(draft, start + idx)}
-							</div>
-							{editable && !draft && (
-								<button
-									type="button"
-									className={cn(
-										control,
-										"opacity-0 group-hover/task:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-									)}
-									disabled={busy}
-									aria-label={t("todo.edit", { step: item.step })}
-									onClick={() =>
-										setDraft({
-											revision: editable,
-											base: items,
-											windowStart: compact ? start : undefined,
-											id: item.id,
-											step: item.step,
-											description: item.description ?? "",
-										})
-									}
-								>
-									<Pencil className="size-3.5" />
-								</button>
-							)}
-						</div>
-					))}
-					{editable && !draft && items.length < 50 && (
-						<button
-							type="button"
-							disabled={busy}
-							className={cn(control, "flex items-center gap-1")}
-							onClick={() =>
-								setDraft({
-									revision: editable,
-									base: items,
-									windowStart: compact ? start : undefined,
-									step: "",
-									description: "",
-								})
-							}
-						>
-							<Plus className="size-3.5" /> {t("todo.add")}
-						</button>
-					)}
-					{draft && !draft.id && !stale && editor(draft)}
-					{stale && !busy && (
-						<div role="alert" className="space-y-1">
-							{t("todo.stale")}
-							{!draft.removing && (
-								<p className="select-text whitespace-pre-wrap">
-									{[draft.step, draft.description].filter(Boolean).join("\n")}
-								</p>
-							)}
-							{editable && !draft.removing && !draft.move && canRebase(draft.base, items, draft.id) && (
-								<button
-									type="button"
-									className={control}
-									onClick={() => setDraft({ ...draft, base: items, revision: editable })}
-								>
-									{t("todo.resumeEdit")}
-								</button>
-							)}
-							<button type="button" className={control} onClick={() => setDraft(undefined)}>
-								{t("todo.cancel")}
+								disabled={busy}
+								aria-label={t("todo.edit", { step: item.step })}
+								onClick={() =>
+									setDraft({
+										revision: editable,
+										base: items,
+										windowStart: compact ? start : undefined,
+										id: item.id,
+										step: item.step,
+										description: item.description ?? "",
+									})
+								}
+							>
+								<Pencil className="size-3.5" />
 							</button>
-						</div>
-					)}
-				</div>
-			)}
-		</div>
+						)}
+					</div>
+				))}
+				{editable && !draft && items.length < 50 && (
+					<button
+						type="button"
+						disabled={busy}
+						className={cn(control, "flex items-center gap-1")}
+						onClick={() =>
+							setDraft({
+								revision: editable,
+								base: items,
+								windowStart: compact ? start : undefined,
+								step: "",
+								description: "",
+							})
+						}
+					>
+						<Plus className="size-3.5" /> {t("todo.add")}
+					</button>
+				)}
+				{draft && !draft.id && !stale && editor(draft)}
+				{stale && !busy && (
+					<div role="alert" className="space-y-1">
+						{t("todo.stale")}
+						{!draft.removing && (
+							<p className="select-text whitespace-pre-wrap">
+								{[draft.step, draft.description].filter(Boolean).join("\n")}
+							</p>
+						)}
+						{editable && !draft.removing && !draft.move && canRebase(draft.base, items, draft.id) && (
+							<button
+								type="button"
+								className={control}
+								onClick={() => setDraft({ ...draft, base: items, revision: editable })}
+							>
+								{t("todo.resumeEdit")}
+							</button>
+						)}
+						<button type="button" className={control} onClick={() => setDraft(undefined)}>
+							{t("todo.cancel")}
+						</button>
+					</div>
+				)}
+			</div>
+		</section>
 	);
 
 	function editor(value: Draft, index?: number) {
 		const update = (patch: Partial<Draft>) => setDraft({ ...value, ...patch });
-		const done = original?.status === "completed";
+		const reopen = original && (finished(original) || original.status === "failed");
 		const field = "w-full rounded-md border bg-background px-2 py-1.5";
 		return (
 			<fieldset disabled={busy} className="mt-2 min-w-0 space-y-2 font-normal text-foreground">
@@ -357,10 +432,10 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 										type="checkbox"
 										checked={!!value.status}
 										onChange={(event) =>
-											update({ status: event.target.checked ? (done ? "pending" : "completed") : undefined })
+											update({ status: event.target.checked ? (reopen ? "pending" : "completed") : undefined })
 										}
 									/>
-									{done ? t("todo.reopen") : t("todo.finish")}
+									{t(original?.status === "failed" ? "common.retry" : reopen ? "todo.reopen" : "todo.finish")}
 								</label>
 								{(["up", "down"] as const).map((move) => (
 									<button

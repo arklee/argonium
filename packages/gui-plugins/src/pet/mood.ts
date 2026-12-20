@@ -1,6 +1,6 @@
 import type { ActivitySession } from "@argonium/gui-sdk";
 import { useEffect, useRef, useState } from "react";
-import type { PetState } from "./package/index.ts";
+import type { Mood } from "./skin.ts";
 
 /** How long a celebration or a wince lasts before the pet settles. */
 export const REACTION_MS = 4000;
@@ -30,7 +30,7 @@ export function reaction(
 	return result;
 }
 
-export function usePetMood(items: readonly ActivitySession[]): PetState {
+export function usePetMood(items: readonly ActivitySession[]): Mood {
 	const base = baseMood(items);
 	const [react, setReact] = useState<{ mood: "done" | "error" }>();
 	const [asleep, setAsleep] = useState(false);

@@ -2,7 +2,7 @@ import type { SessionScope, SlotMap } from "@argonium/gui-sdk";
 import type { BuiltinHost } from "@argonium/gui-sdk/builtin";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import activate, { canRebase } from "./index.tsx";
+import activate, { canRebase, TodoDrafts } from "./index.tsx";
 
 const items: Parameters<typeof canRebase>[0] = [
 	{ id: "1", step: "First step", status: "completed" },
@@ -10,6 +10,35 @@ const items: Parameters<typeof canRebase>[0] = [
 	{ id: "3", step: "Next step", status: "pending" },
 ];
 const live = { items, explanation: "Plan", actionRevision: "r1", callId: "call" };
+
+it("restores drafts only for the same writable session, display, list and plugin activation", () => {
+	const drafts = new TodoDrafts();
+	const owner = { id: "a", cwd: "/", readOnly: false };
+	const scope = { owner, display: owner };
+	const key = drafts.key(scope, "list");
+	const draft = { revision: "r1", base: items, step: "private", description: "", windowStart: 2 };
+	drafts.update(key, undefined, draft);
+	expect(drafts.get(drafts.key(structuredClone(scope), "list"))).toBe(draft);
+	for (const other of [
+		{ ...owner, id: "b" },
+		{ ...owner, readOnly: true },
+	]) {
+		expect(drafts.get(drafts.key({ ...scope, owner: other }, "list"))).toBeUndefined();
+		expect(drafts.get(drafts.key({ ...scope, display: other }, "list"))).toBeUndefined();
+	}
+	expect(drafts.get(drafts.key(scope, "other"))).toBeUndefined();
+	expect(drafts.key(scope)).toBeUndefined();
+	expect(new TodoDrafts().get(key)).toBeUndefined();
+	const newer = { ...draft, step: "new" };
+	drafts.update(key, draft, newer);
+	drafts.update(key, draft, undefined);
+	expect(drafts.get(key)).toBe(newer);
+	drafts.update(key, newer, undefined);
+	expect(drafts.get(key)).toBeUndefined();
+	for (let i = 0; i < 17; i++) drafts.update(drafts.key(scope, String(i)), undefined, draft);
+	expect(drafts.get(drafts.key(scope, "0"))).toBeUndefined();
+	expect(drafts.get(drafts.key(scope, "1"))).toBe(draft);
+});
 
 function render(snapshot: unknown, { readOnly = false, running = false } = {}) {
 	const before = structuredClone(snapshot);
@@ -48,27 +77,53 @@ it("hides missing, empty and malformed snapshots", () => {
 
 it("shows live tasks expanded with details and editing controls, without executing anything", () => {
 	const html = render(live);
-	for (const text of ['aria-expanded="true"', "Plan", "Current step", "More context", "todo.add", "todo.edit"])
-		expect(html).toContain(text);
+	for (const text of ["Plan", "Current step", "More context", "todo.add", "todo.edit"]) expect(html).toContain(text);
 	expect(html).not.toContain("todo.clear");
 	expect(html).not.toContain("animate-spin");
+	expect(html).toContain("todo.unfinished");
+	expect(html).not.toContain("aria-expanded");
 });
 
 it("distinguishes the active task without spinning and keeps accessible row states", () => {
 	const html = render(live, { running: true });
+	expect(html).toContain('pathLength="1"');
+	expect(html).toContain(`stroke-dashoffset="${1 - 1 / 3}"`);
 	for (const label of ["todo.done", "todo.in_progress", "todo.pending"]) expect(html).toContain(label);
 	expect(html).not.toContain("animate-spin");
 	expect(html.match(/lucide-contrast/g)).toHaveLength(1);
 	expect(html).toContain("lucide-circle-check");
 	expect(render(live)).not.toContain("lucide-contrast");
+	expect(html).not.toContain("data-entering");
+	expect(render({ items: items.slice(2) })).toContain('stroke-dashoffset="1"');
 });
 
-it("collapses completed tasks and retains legacy clear", () => {
+it("leaves completed tasks visible and retains legacy clear", () => {
 	const html = render({ items: [{ step: "Finished", status: "completed" }] });
-	expect(html).toContain('aria-expanded="false"');
+	expect(html).not.toContain("aria-expanded");
 	expect(html).toContain("todo.clear");
-	expect(html).not.toContain("Finished");
+	expect(html).toContain("Finished");
 	expect(render({ ...live, items: items.slice(0, 1) }, { readOnly: true })).not.toContain("todo.clear");
+});
+
+it("counts skipped but not failed tasks as finished and keeps long finished lists editable", () => {
+	const list = Array.from({ length: 7 }, (_, i) => ({
+		id: String(i),
+		step: `Step ${i}`,
+		status: i === 6 ? "failed" : "skipped",
+	}));
+	const failed = render({ ...live, items: list });
+	expect(failed).toContain('stroke-dashoffset="1"');
+	expect(failed).toContain("todo.skipCount");
+	for (const text of ["todo.skipped", "line-through decoration-dashed", "todo.failed", "text-destructive"])
+		expect(failed).toContain(text);
+	expect(failed).not.toContain("todo.clear");
+	list[6]!.status = "completed";
+	const done = render({ ...live, items: list });
+	expect(done).toContain('stroke-dashoffset="0"');
+	expect(done).toContain("todo.clear");
+	expect(done).toContain("todo.all");
+	expect(done.match(/aria-expanded/g)).toHaveLength(1);
+	expect(done.match(/todo.edit/g)).toHaveLength(5);
 });
 
 it("keeps the active task in a short window and only expands its details", () => {
@@ -80,6 +135,7 @@ it("keeps the active task in a short window and only expands its details", () =>
 	}));
 	const html = render({ ...live, items: list }, { running: true });
 	expect(html).toContain("todo.all");
+	expect(html).toContain(`stroke-dashoffset="${1 - 8 / 12}"`);
 	expect(html).toContain("Details #8.");
 	expect(html).not.toContain("Details #9.");
 	expect(html).not.toContain("Task #6.");

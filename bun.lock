@@ -50,6 +50,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@argonium/gui-sdk": "*",
+        "@openai/apps-sdk-ui": "0.2.2",
         "cn": "^0.5.2",
         "lucide-react": "^1.80.0",
         "react": "^19.2.0",

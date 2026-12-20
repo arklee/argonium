@@ -1,17 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { PET_STATES } from "./package/index.ts";
+import { defaultSkin, moods } from "./skin.ts";
 import { builtinSkin, fromInfo, SkinView } from "./skin-view.tsx";
 
-it("renders all Argon states with live theme colors and distinct gradient references", () => {
-	const html = renderToStaticMarkup(
-		PET_STATES.map((state) => <SkinView key={state} skin={builtinSkin} state={state} width={96} height={96} />),
-	);
-	const ids = [...html.matchAll(/<radialGradient id="([^"]+)"/g)].map((match) => match[1]);
-	expect(new Set(ids).size).toBe(PET_STATES.length);
-	for (const id of ids) expect(html).toContain(`fill="url(#${id})"`);
-	expect(html).toContain("var(--primary)");
-	expect(html).toContain("var(--primary-foreground)");
+it("uses the original Argon artwork for each mood", () => {
+	for (const state of moods) {
+		const html = renderToStaticMarkup(<SkinView skin={builtinSkin} state={state} width={96} height={96} />);
+		expect(html).toContain(`<img src="${defaultSkin.states[state]}"`);
+	}
 });
 
 it("keeps third-party artwork isolated even when named Argon and missing a drag frame", () => {

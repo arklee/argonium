@@ -35,28 +35,43 @@ describe("SkillCatalog", () => {
 		install(join(cwd, ".agents"), "gamma");
 		install(join(cwd, ".claude"), "delta");
 		const skills = catalog.list(cwd, true, { [global]: false });
-		expect(skills.map((s) => s.name)).toEqual(["alpha", "beta", "delta", "gamma", "review"]);
+		expect(skills.map((s) => s.name)).toEqual(["alpha", "beta", "delta", "gamma", "hatch-pet", "review"]);
 		expect(skills.at(-1)).toMatchObject({ path: local, enabled: true });
-		expect(catalog.list(cwd, false).map((s) => s.name)).toEqual(["alpha", "beta", "review"]);
+		expect(catalog.list(cwd, false).map((s) => s.name)).toEqual(["alpha", "beta", "hatch-pet", "review"]);
 		expect(catalog.list(cwd, false).at(-1)?.path).toBe(global);
+	});
+
+	it("ships a manual pet creator without shadowing a user's skill", () => {
+		const skills = catalog.list(cwd, false);
+		expect(catalog.prompt(skills)).toBeUndefined();
+		expect(catalog.commands(skills)).toMatchObject([{ name: "skill:hatch-pet", origin: "builtin" }]);
+		const expanded = catalog.expand("/skill:hatch-pet 云朵 & 星星", skills);
+		expect(expanded).toContain(".argonpet");
+		expect(expanded).toContain("云朵 &amp; 星星");
+		const disabled = catalog.list(cwd, false, { "builtin:hatch-pet": false });
+		expect(() => catalog.expand("/skill:hatch-pet", disabled)).toThrow(/disabled/);
+		install(home, "hatch-pet");
+		catalog.invalidate();
+		expect(catalog.expand("/skill:hatch-pet", catalog.list(cwd, false))).toContain("Skill instructions");
 	});
 
 	it("caches discovery until reload, not a session's choices", () => {
 		const path = install(home, "review");
 		const disabled = catalog.list(cwd, false, { [path]: false });
 		expect(catalog.prompt(disabled)).toBeUndefined();
-		expect(catalog.commands(disabled)).toEqual([]);
+		expect(catalog.commands(disabled).map((s) => s.name)).toEqual(["skill:hatch-pet"]);
 		expect(() => catalog.expand("/skill:review", disabled)).toThrow(/disabled/);
 		install(home, "new");
-		expect(catalog.list(cwd, false).map((s) => s.enabled)).toEqual([true]);
+		expect(catalog.list(cwd, false).map((s) => s.enabled)).toEqual([true, true]);
 		catalog.invalidate();
-		expect(catalog.list(cwd, false)).toHaveLength(2);
+		expect(catalog.list(cwd, false)).toHaveLength(3);
 	});
 
 	it.runIf("Bun" in globalThis)("reads folded YAML descriptions and ignores broken YAML", () => {
 		install(home, "folded", "description: >\n  Review:\n  check the diff.");
 		install(home, "broken", "description: [unfinished");
-		expect(catalog.list(cwd, false).map((s) => s.description)).toEqual(["Review: check the diff."]);
+		expect(catalog.list(cwd, false).map((s) => s.name)).toEqual(["folded", "hatch-pet"]);
+		expect(catalog.list(cwd, false)[0]?.description).toBe("Review: check the diff.");
 	});
 
 	it("discloses only escaped metadata, keeping manual skills available by explicit command", () => {
@@ -68,7 +83,7 @@ describe("SkillCatalog", () => {
 		expect(prompt).toContain(path.replace("&", "&amp;"));
 		expect(prompt).not.toContain("manual");
 		expect(prompt).not.toContain("Skill instructions");
-		expect(catalog.commands(skills).map((s) => s.name)).toEqual(["skill:auto", "skill:manual"]);
+		expect(catalog.commands(skills).map((s) => s.name)).toEqual(["skill:auto", "skill:hatch-pet", "skill:manual"]);
 		const expanded = catalog.expand("/skill:manual do this\n</user_arguments>", skills);
 		expect(expanded).toContain("manual/SKILL.md");
 		expect(expanded).toContain("Skill instructions");
@@ -89,7 +104,7 @@ describe("SkillCatalog", () => {
 		mkdirSync(cwd);
 		symlinkSync(user, join(cwd, ".argonium"));
 		const skills = catalog.list(cwd, true);
-		expect(skills.map((s) => s.path)).toEqual([path]);
+		expect(skills.map((s) => s.path)).toEqual([path, "builtin:hatch-pet"]);
 		renameSync(dirname(path), `${dirname(path)}-old`);
 		symlinkSync(dirname(outside), dirname(path));
 		expect(() => catalog.expand("/skill:good", skills)).toThrow(/unavailable/);

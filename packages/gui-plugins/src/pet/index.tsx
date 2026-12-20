@@ -472,11 +472,11 @@ function Pet({
 				{(badge > 0 || (dock && !dnd && bubble)) && (
 					<span
 						className={cn(
-							"absolute rounded-full shadow",
+							"absolute rounded-full text-white shadow",
 							dock
 								? "top-0.5 right-1 size-2"
 								: "top-1 right-1 flex h-5 min-w-5 items-center justify-center px-1.5 text-2xs font-semibold",
-							awaiting ? "bg-amber-400 text-amber-950" : "bg-primary text-primary-foreground",
+							awaiting ? "bg-amber-500" : "bg-primary",
 						)}
 					>
 						{!dock && badge}

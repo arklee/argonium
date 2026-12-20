@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { SessionSkill, SlashCommand } from "@argonium/shared";
 import { parseAgentFile } from "./agents.ts";
+import { hatchPet } from "./hatch-pet.ts";
 
 const MAX_HEADER = 8 * 1024;
 const MAX_FILE = 64 * 1024;
@@ -116,6 +117,8 @@ export class SkillCatalog {
 		add(this.home, "");
 		add(this.userHome, ".agents");
 		add(this.userHome, ".claude");
+		const builtin = hatchPet.skill;
+		if (!skills.has(builtin.name)) skills.set(builtin.name, { ...builtin, enabled: overrides[builtin.path] ?? true });
 		return [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
@@ -137,11 +140,11 @@ export class SkillCatalog {
 	commands(skills: SessionSkill[]): SlashCommand[] {
 		return skills
 			.filter((skill) => skill.enabled)
-			.map(({ name, description }) => ({
+			.map(({ name, description, path }) => ({
 				name: `skill:${name}`,
 				description,
 				source: "skill",
-				origin: "local",
+				origin: path === hatchPet.skill.path ? "builtin" : "local",
 				completesArguments: false,
 			}));
 	}
@@ -153,12 +156,15 @@ export class SkillCatalog {
 		const skill = skills.find((entry) => entry.name === name);
 		if (!skill) throw new Error(`Unknown skill: ${name.slice(0, 64)}`);
 		if (!skill.enabled) throw new Error(`Skill is disabled: ${name}`);
-		const file = readSkill(skill.path, MAX_FILE);
+		const builtin = skill.path === hatchPet.skill.path;
+		const file = builtin ? hatchPet : readSkill(skill.path, MAX_FILE);
 		if (!file?.body || file.skill.name !== name) throw new Error(`Skill unavailable: ${name}. Reload skills.`);
 		const args = text.slice(match[0].length).trimStart();
 		if (args.length > MAX_FILE) throw new Error("Skill arguments are too long.");
 		return [
-			"Use this skill. Resolve relative paths from the directory containing its SKILL.md.",
+			builtin
+				? "Use this built-in skill."
+				: "Use this skill. Resolve relative paths from the directory containing its SKILL.md.",
 			`<skill name="${escapeXml(name)}" path="${escapeXml(skill.path)}">`,
 			escapeXml(file.body),
 			"</skill>",
