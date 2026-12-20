@@ -209,15 +209,7 @@ export function applyFonts(prefs: FontPrefs = getFonts()): void {
 	const text = prefs.text.size;
 	const code = prefs.code.size;
 	const body = presets.find((p) => p.text === text);
-	const layout =
-		body ??
-		(text <= 14
-			? TEXT_DENSITY_PRESETS.compact
-			: text === 15
-				? TEXT_DENSITY_PRESETS.standard
-				: text === 16
-					? TEXT_DENSITY_PRESETS.comfortable
-					: TEXT_DENSITY_PRESETS.spacious);
+	const layout = body ?? (text < standard.text ? TEXT_DENSITY_PRESETS.compact : TEXT_DENSITY_PRESETS.spacious);
 	const mono = presets.find((p) => p.code === code);
 	style.setProperty("--ui-font", textFont);
 	style.setProperty("--content-font", textFont);

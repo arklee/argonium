@@ -12,7 +12,7 @@ import { useToolLevel } from "@/lib/transcript/tool-level";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import type { CallRef, Group, Step, Tools } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
-import { PROCESS_ROW, PROCESS_ROW_HOVER } from "./row";
+import { PROCESS_ROW, PROCESS_ROW_HOVER, processChevron } from "./row";
 
 export function sameTools(a: Tools, b: Tools) {
 	if (a === b) return true;
@@ -67,16 +67,17 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 	const waiting = operations
 		.map(({ call }) => tools[call.toolCallId]?.waitingNamespaces)
 		.find((names) => names?.length);
-	const calls = operations.filter(
+	const counted = operations.filter(
 		(s) =>
 			s.type === "call" &&
 			(s.call.display.kind !== "script" ||
 				!["pending", "running"].includes(tools[s.call.toolCallId]?.status ?? "pending")),
-	).length;
+	);
+	const calls = counted.length;
 	const running =
 		group.live ||
 		operations.some(({ call }) => !call.completion && tools[call.toolCallId]?.process?.status === "running");
-	const single = calls === 1 ? operations.find((s) => s.type === "call")?.call : undefined;
+	const single = calls === 1 ? counted[0]?.call : undefined;
 	const purpose = single && actionTitle(single.display, single.args, single.name, t, Boolean(approval));
 	const summary = purpose || phrase(group.summary.counts) || (operations.length ? t("tools.preferences") : undefined);
 	const toggle = () => {
@@ -98,13 +99,13 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					type="button"
 					aria-expanded={open}
 					onClick={toggle}
-					className={cn("group/group", PROCESS_ROW, PROCESS_ROW_HOVER, failed.length > 0 && "mr-0")}
+					className={cn("group/group", PROCESS_ROW, PROCESS_ROW_HOVER, "w-auto flex-1", failed.length > 0 && "mr-0")}
 				>
 					<Stack
 						aria-hidden="true"
 						className={cn(
 							"size-[15px] shrink-0 transition-colors",
-							running ? "text-foreground" : "text-muted-foreground/80",
+							running ? "text-foreground" : "text-muted-foreground",
 						)}
 					/>
 					{approval ? (
@@ -124,11 +125,11 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 								{group.taskTitle}
 							</span>
 							{calls > 0 ? (
-								<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
+								<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
 									{t("tools.calls", { count: calls })}
 								</span>
 							) : running ? (
-								<span className="shrink-0 text-xs text-muted-foreground/80">{t("chat.working")}</span>
+								<span className="shrink-0 text-xs text-muted-foreground">{t("chat.working")}</span>
 							) : null}
 						</>
 					) : (
@@ -137,18 +138,13 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 								{summary || (running ? t("chat.working") : t("chat.thought"))}
 							</span>
 							{calls > 0 && (
-								<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
+								<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
 									{t("tools.calls", { count: calls })}
 								</span>
 							)}
 						</>
 					)}
-					<ChevronRight
-						className={cn(
-							"size-3.5 shrink-0 opacity-60 transition-opacity group-hover/group:opacity-100 motion-safe:transition-[transform,opacity]",
-							open && "rotate-90 opacity-100",
-						)}
-					/>
+					<ChevronRight className={processChevron(open)} />
 				</button>
 				{failed.length > 0 && (
 					<button
@@ -160,7 +156,7 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 					</button>
 				)}
 			</div>
-			<Collapse open={open} moveRows className="my-1 ml-[7px] space-y-0.5 border-l border-border/65 pl-3.5">
+			<Collapse open={open} moveRows className="my-1 space-y-[var(--row-gap-process)] pl-[23px]">
 				{() =>
 					group.steps.map((step) =>
 						step.type === "thought" ? (

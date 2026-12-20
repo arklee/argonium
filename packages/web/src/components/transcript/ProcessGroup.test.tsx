@@ -76,6 +76,19 @@ it("keeps parallel actions recognizable and reserves continuous motion for the s
 	);
 });
 
+it("uses the counted call for the title even when a running script precedes it", () => {
+	const other = { ...call, toolCallId: "other", args: { description: "Read configuration" } };
+	const mixed: Group = {
+		...group,
+		steps: [...group.steps, { type: "call", key: "other", call: other }],
+	};
+	const tools: Tools = { vm: { ...call, status: "running" }, other: { ...other, status: "done" } };
+	const html = renderToStaticMarkup(
+		<ProcessGroup group={mixed} tools={tools} pending={new Set()} onToggle={() => {}} />,
+	);
+	expect(html.split("</button>")[0]).toContain("Read configuration");
+});
+
 it("shows taskTitle without repeating the action phrase inline when taskTitle is set", () => {
 	const titled: Group = {
 		key: "titled",
@@ -89,6 +102,6 @@ it("shows taskTitle without repeating the action phrase inline when taskTitle is
 	);
 	expect(html).toContain("Implement rail");
 	expect(html).toContain("tools.calls");
-	expect(html).toContain('title="Implement rail · ');
-	expect(html).not.toContain(">Tools.phrase.command");
+	expect(html).toContain('title="Implement rail · code"');
+	expect(html.split("</button>")[0]).not.toContain(">code<");
 });

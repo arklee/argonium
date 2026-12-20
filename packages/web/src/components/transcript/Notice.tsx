@@ -10,7 +10,7 @@ import { jobParts, jobResult } from "@/lib/transcript/jobs";
 import type { NoticeItem } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { JobNotice } from "./JobNotice";
-import { PROCESS_ROW, PROCESS_ROW_HOVER } from "./row";
+import { PROCESS_ROW, PROCESS_ROW_HOVER, processChevron } from "./row";
 
 const NOTICE_ICON = {
 	compaction: Layers,
@@ -55,18 +55,16 @@ function JobBatch({ item }: { item: NoticeItem }) {
 				) : (
 					<TerminalLg aria-hidden="true" className="size-[15px] shrink-0" />
 				)}
-				<span className="truncate">
+				<span className="min-w-0 flex-1 truncate">
 					{failed
 						? t("jobs.notice.batchFailed", { count: jobs.length, failed: String(failed) })
 						: stopped
 							? t("jobs.notice.batchStopped", { count: jobs.length, stopped: String(stopped) })
 							: t("jobs.notice.batch", { count: jobs.length })}
 				</span>
-				<ChevronRight
-					className={cn("ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-				/>
+				<ChevronRight className={processChevron(open)} />
 			</button>
-			<Collapse open={open} className="my-1 ml-[7px] space-y-0.5 border-l border-border/65 pl-3.5">
+			<Collapse open={open} className="my-1 space-y-[var(--row-gap-process)] pl-[23px]">
 				{jobs.map((job) => (
 					<Notice
 						key={job.title}

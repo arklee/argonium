@@ -446,7 +446,7 @@ function SubagentLine({
 				)}
 			>
 				{children}
-				{onOpen && <ArrowUpRight className="size-3.5 shrink-0 opacity-50 group-hover/sub:opacity-100" />}
+				{onOpen && <ArrowUpRight className="size-3.5 shrink-0 opacity-60 group-hover/sub:opacity-100" />}
 			</button>
 			{actions}
 		</div>
@@ -490,7 +490,7 @@ function RunLine({
 					</span>
 				)}
 			</span>
-			<span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground/80">
+			<span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground">
 				{run.model && (
 					<span className="hidden max-w-32 truncate font-mono sm:inline" title={run.model}>
 						{run.model.includes("/") ? run.model.slice(run.model.indexOf("/") + 1) : run.model}
@@ -524,7 +524,7 @@ function SubagentRunLine({ view, fallback }: { view: ToolView; fallback: ReactNo
 function SubagentRunsInline({ view }: { view: ToolView }) {
 	if (view.display.kind !== "subagent" || view.display.runs.length < 2) return null;
 	return (
-		<div className="ml-[7px] border-l border-border/65 pl-3.5">
+		<div className="mt-[var(--row-gap-process)] space-y-[var(--row-gap-process)] pl-[23px]">
 			{view.display.runs.map((run, idx) => (
 				<RunLine
 					id={isLegacySubagent(view.tool) ? `legacy:${view.toolCallId}:${idx}` : undefined}
@@ -610,7 +610,7 @@ function AgentLine({ view, fallback }: { view: ToolView; fallback: ReactNode }) 
 					{t("subagents.delivery.held")}
 				</span>
 			)}
-			<SubagentFacts record={record} className="text-xs text-muted-foreground/80" />
+			<SubagentFacts record={record} className="text-xs" />
 		</SubagentLine>
 	);
 }

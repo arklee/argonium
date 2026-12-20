@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
 import { Markdown } from "@/components/Markdown";
-import { PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
+import { PROCESS_ROW, PROCESS_ROW_HOVER, processChevron } from "@/components/transcript/row";
 import { useSteady } from "@/lib/steady";
 import { thoughtTitle } from "@/lib/transcript/build";
 import { useItemOpen } from "@/lib/transcript/disclosure";
@@ -38,18 +38,10 @@ export function ThinkingBlock({ id, text, streaming }: { id: string; text: strin
 					className={cn("size-[15px] shrink-0 transition-colors", streaming && "text-foreground")}
 				/>
 				<span className="shrink-0">{t(streaming ? "chat.thinkingInProgress" : "chat.thought")}</span>
-				{heading && <span className="min-w-0 truncate text-muted-foreground/75">· {heading}</span>}
-				<ChevronRight
-					className={cn(
-						"size-3.5 shrink-0 transition-transform",
-						open ? "rotate-90" : "opacity-0 group-hover/think:opacity-100",
-					)}
-				/>
+				<span className="min-w-0 flex-1 truncate text-muted-foreground">{heading ? `· ${heading}` : null}</span>
+				<ChevronRight className={processChevron(open)} />
 			</button>
-			<Collapse
-				open={open}
-				className="mt-1.5 mb-1 ml-[7px] select-text border-l border-border/65 pl-3.5 text-sm leading-relaxed text-muted-foreground"
-			>
+			<Collapse open={open} className="mt-1 mb-1.5 select-text pl-[23px] text-sm leading-relaxed text-muted-foreground">
 				<Markdown text={text} streaming={streaming} />
 			</Collapse>
 		</div>

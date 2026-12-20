@@ -10,7 +10,7 @@ import { CopyButton } from "@/components/MessageActions";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { CallIcon, type CallState, useToolVerb } from "@/components/ToolSummary";
 import { JobEvidence } from "@/components/transcript/JobNotice";
-import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
+import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER, processChevron } from "@/components/transcript/row";
 import { ToolPresentation } from "@/gui/adapters/renderers";
 import { basename, formatDuration } from "@/lib/format";
 import { useItemOpen } from "@/lib/transcript/disclosure";
@@ -312,6 +312,7 @@ function ToolCard({
 		</div>
 	);
 	if (evidenceOnly) return evidence();
+	const hasTrailingControl = (!completion && tool?.process?.status === "running") || Boolean(file);
 	const line = (
 		<div data-failed={error || undefined} data-operation={call.name}>
 			<div className="group/file flex min-w-0 items-center">
@@ -319,7 +320,7 @@ function ToolCard({
 					type="button"
 					aria-expanded={open}
 					onClick={() => setOpen(!open)}
-					className={cn("group/tool", PROCESS_ROW, PROCESS_ROW_HOVER)}
+					className={cn("group/tool", PROCESS_ROW, PROCESS_ROW_HOVER, "w-auto flex-1", hasTrailingControl && "mr-0")}
 				>
 					<CallIcon state={state} display={display} name={view.name} source={view.source} />
 					{container && <span className="shrink-0">{t("tools.scriptResult")}</span>}
@@ -343,16 +344,11 @@ function ToolCard({
 					) : tool?.process?.status === "stopped" ? (
 						<span>{t("tools.processStopped")}</span>
 					) : (
-						<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
+						<span className="shrink-0 text-xs tabular-nums text-muted-foreground">
 							{active ? t("chat.working") : duration !== undefined ? formatDuration(duration) : t("tools.completed")}
 						</span>
 					)}
-					<ChevronRight
-						className={cn(
-							"size-3.5 shrink-0 opacity-60 transition-opacity group-hover/tool:opacity-100 motion-safe:transition-[transform,opacity]",
-							open && "rotate-90 opacity-100",
-						)}
-					/>
+					<ChevronRight className={processChevron(open)} />
 				</button>
 				{!completion && tool?.process?.status === "running" ? (
 					<ProcessControl process={tool.process} />

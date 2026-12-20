@@ -11,7 +11,7 @@ import { actionPurpose } from "@/lib/transcript/tool-title";
 import type { NoticeItem } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
-import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER } from "./row";
+import { PROCESS_DETAIL, PROCESS_ROW, PROCESS_ROW_HOVER, processChevron } from "./row";
 
 function useJob(id: string, timestamp: number, toolCallId?: string) {
 	const sessionId = useTranscriptSessionId();
@@ -90,9 +90,7 @@ export function JobNotice({ item, result }: { item: NoticeItem; result: JobResul
 				<span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
 					{result.seconds !== undefined && formatElapsed(result.seconds * 1000)}
 				</span>
-				<ChevronRight
-					className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
-				/>
+				<ChevronRight className={processChevron(open)} />
 			</button>
 			<Collapse open={open} className={cn(PROCESS_DETAIL, "space-y-2 text-sm")}>
 				<JobEvidence result={result} timestamp={item.timestamp} toolCallId={toolCallId} text={item.text} />
