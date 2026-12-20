@@ -151,18 +151,13 @@ export function AskCard({
 			className="p-3 @min-[28rem]/request:px-4 outline-none"
 			aria-label={t("ask.title")}
 		>
-			<div className="mb-2 flex flex-wrap items-center gap-2">
-				<div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-					{answers.length > 1 && (
-						<span className="font-medium text-primary">
-							{t("ask.page", { current: String(page + 1), total: String(answers.length) })}
-						</span>
-					)}
-					{prompt.choices.length > 0 && <span>{t(prompt.multiple ? "ask.multiple" : "ask.single")}</span>}
-				</div>
-				{answers.length > 1 ? (
+			{answers.length > 1 && (
+				<div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+					<span className="shrink-0 tabular-nums" aria-live="polite">
+						{t("ask.page", { current: String(page + 1), total: String(answers.length) })}
+					</span>
 					<div
-						className="ml-auto flex max-w-full items-center gap-1 overflow-x-auto"
+						className="ml-auto flex min-w-0 items-center gap-1 overflow-x-auto"
 						role="tablist"
 						aria-label={t("ask.title")}
 					>
@@ -178,12 +173,12 @@ export function AskCard({
 									aria-selected={current}
 									onClick={() => setPage(idx)}
 									className={cn(
-										"inline-flex h-6 min-w-6 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition-colors",
+										"inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
 										current
-											? "border-primary bg-primary text-primary-foreground"
+											? "bg-primary text-primary-foreground"
 											: done
-												? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
-												: "border-border bg-muted/40 text-muted-foreground hover:bg-muted",
+												? "bg-primary/10 text-primary hover:bg-primary/15"
+												: "hover:bg-muted",
 									)}
 								>
 									<span>{idx + 1}</span>
@@ -192,13 +187,22 @@ export function AskCard({
 							);
 						})}
 					</div>
-				) : null}
-			</div>
+				</div>
+			)}
 
-			<div key={prompt.id} className="max-h-[min(38dvh,21rem)] overflow-y-auto overscroll-contain pr-1">
-				<fieldset key={prompt.id} className="min-w-0 space-y-2">
-					<legend className="mb-1 w-full select-text whitespace-pre-wrap break-words text-[15px] font-semibold leading-snug">
-						{prompt.title}
+			<div key={prompt.id} className="max-h-[min(38dvh,21rem)] overflow-y-auto overscroll-contain">
+				<fieldset className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+					<legend className="mb-1 w-full">
+						<span className="flex items-start justify-between gap-2">
+							<span className="min-w-0 select-text whitespace-pre-wrap text-[15px] font-semibold leading-snug">
+								{prompt.title}
+							</span>
+							{prompt.choices.length > 0 && (
+								<span className="shrink-0 text-xs leading-5 text-muted-foreground">
+									{t(prompt.multiple ? "ask.multiple" : "ask.single")}
+								</span>
+							)}
+						</span>
 					</legend>
 					{prompt.body && (
 						<div className="select-text text-xs leading-relaxed text-muted-foreground">
@@ -207,80 +211,87 @@ export function AskCard({
 					)}
 
 					{prompt.choices.length > 0 && (
-						<div
-							className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/80 bg-background/40"
-							role="listbox"
-							aria-multiselectable={prompt.multiple}
-						>
-							{prompt.choices.map((choice, idx) => {
-								const selected = answer.selections.includes(choice.id);
-								const recommended = isRecommendedChoice(choice);
-								const label = stripRecommendedMarker(choice.label);
-								return (
-									<div
-										key={choice.id}
-										role="option"
-										aria-selected={selected}
-										tabIndex={0}
-										onClick={() => {
-											if (window.getSelection()?.toString()) return;
-											toggleChoice(choice.id);
-										}}
-										onKeyDown={(event) => {
-											if (event.key === " ") {
-												event.preventDefault();
+						<div className="overflow-hidden rounded-xl border border-border/80">
+							<div
+								className="divide-y divide-border/60"
+								role="listbox"
+								aria-label={prompt.title}
+								aria-multiselectable={prompt.multiple}
+							>
+								{prompt.choices.map((choice, idx) => {
+									const selected = answer.selections.includes(choice.id);
+									const recommended = isRecommendedChoice(choice);
+									const label = stripRecommendedMarker(choice.label);
+									return (
+										<div
+											key={choice.id}
+											role="option"
+											aria-selected={selected}
+											aria-keyshortcuts={idx < 9 ? String(idx + 1) : undefined}
+											tabIndex={0}
+											onClick={() => {
+												if (window.getSelection()?.toString()) return;
 												toggleChoice(choice.id);
-											}
-										}}
-										className={cn(
-											"group flex w-full cursor-pointer select-text items-start gap-2.5 px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:bg-accent/60",
-											selected ? "bg-primary/8 text-foreground" : "hover:bg-accent/50",
-										)}
-									>
-										<span
-											aria-hidden
+											}}
+											onKeyDown={(event) => {
+												if (event.key === " ") {
+													event.preventDefault();
+													toggleChoice(choice.id);
+												}
+											}}
 											className={cn(
-												"mt-0.5 flex size-4 shrink-0 items-center justify-center border transition-colors",
-												prompt.multiple ? "rounded-[4px]" : "rounded-full",
-												selected
-													? "border-primary bg-primary text-primary-foreground"
-													: "border-muted-foreground/40 bg-background group-hover:border-muted-foreground",
+												"group flex w-full cursor-pointer select-text items-start gap-2.5 px-3 py-2.5 text-sm transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+												selected ? "bg-primary/10" : "hover:bg-accent/50",
 											)}
 										>
-											{selected &&
-												(prompt.multiple ? (
-													<Check className="size-3 stroke-[2.5]" />
-												) : (
-													<span className="size-1.5 rounded-full bg-primary-foreground" />
-												))}
-										</span>
-										<span className="min-w-0 flex-1 select-text whitespace-pre-wrap break-words">
-											<span className="flex flex-wrap items-center gap-1.5">
-												<span className="font-medium leading-snug">{label}</span>
-												{recommended && (
-													<span className="inline-flex items-center rounded-md bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-														{t("ask.recommended")}
+											<span
+												aria-hidden
+												className={cn(
+													"mt-0.5 flex size-4 shrink-0 items-center justify-center border transition-colors",
+													prompt.multiple ? "rounded-[4px]" : "rounded-full",
+													selected
+														? "border-primary bg-primary text-primary-foreground"
+														: "border-muted-foreground/40 bg-background group-hover:border-muted-foreground",
+												)}
+											>
+												{selected &&
+													(prompt.multiple ? (
+														<Check className="size-3 stroke-[2.5]" />
+													) : (
+														<span className="size-1.5 rounded-full bg-primary-foreground" />
+													))}
+											</span>
+											<span className="min-w-0 flex-1 select-text whitespace-pre-wrap">
+												<span className="flex flex-wrap items-center gap-1.5">
+													<span className="font-medium leading-snug">{label}</span>
+													{recommended && (
+														<span className="rounded-md bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+															{t("ask.recommended")}
+														</span>
+													)}
+												</span>
+												{choice.description && (
+													<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+														{choice.description}
 													</span>
 												)}
 											</span>
-											{choice.description && (
-												<span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-													{choice.description}
-												</span>
+											{idx < 9 && (
+												<kbd
+													aria-hidden
+													className="hidden shrink-0 rounded bg-muted px-1.5 text-xs leading-5 text-muted-foreground @min-[25rem]/request:inline-block"
+												>
+													{idx + 1}
+												</kbd>
 											)}
-										</span>
-										{idx < 9 && (
-											<kbd className="mt-0.5 hidden shrink-0 rounded border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground @min-[25rem]/request:inline-block">
-												{idx + 1}
-											</kbd>
-										)}
-									</div>
-								);
-							})}
+										</div>
+									);
+								})}
+							</div>
 
 							<div
 								className={cn(
-									"flex items-center gap-2.5 px-2.5 py-2 transition-colors",
+									"flex items-center gap-2.5 border-t border-border/60 px-3 py-2.5 transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring",
 									answer.other ? "bg-primary/8" : "hover:bg-accent/50",
 								)}
 							>
@@ -323,7 +334,7 @@ export function AskCard({
 											customAnswer: event.target.value,
 										})
 									}
-									className="min-w-0 flex-1 rounded-sm bg-transparent text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring placeholder:text-muted-foreground"
+									className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
 								/>
 							</div>
 						</div>
@@ -398,9 +409,11 @@ export function AskCard({
 				<Button variant="ghost" size="sm" onClick={() => onRespond({ cancelled: true })}>
 					{t("common.cancel")}
 				</Button>
-				<span className="hidden text-[11px] text-muted-foreground @min-[34rem]/request:inline">
-					{t("ask.shortcutHint")}
-				</span>
+				{prompt.choices.length > 0 && (
+					<span className="hidden text-[11px] text-muted-foreground @min-[38rem]/request:inline">
+						{t("ask.shortcutHint")}
+					</span>
+				)}
 				<span className="flex-1" />
 				{page > 0 && (
 					<Button variant="outline" size="sm" onClick={() => setPage(page - 1)}>

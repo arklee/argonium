@@ -94,12 +94,18 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 			await vi.waitFor(() => expect(sent).toHaveLength(counter), { timeout: 3000 });
 		};
 		const finish = async () => vi.waitFor(() => expect(chat.running).toBe(false), { timeout: 3000 });
+		const checkPanel = async () => {
+			const snapshot = await registry.contextBreakdown(chat.id);
+			const tools = snapshot.categories.find((group) => group.key === "systemTools");
+			expect(tools?.items?.map((item) => item.name).sort()).toEqual(sent.at(-1)!.names.toSorted());
+		};
 		const last = () => Object.values(chat.state.tools).at(-1);
 		await send(request("*** Update File: file.txt\n@@\n-before\n+after\n*** Add File: second\n+hello"));
 		await finish();
 		expect(sent[0]?.names).toEqual(expect.arrayContaining(["read", "bash", "apply_patch"]));
 		expect(sent[0]?.names).not.toContain("edit");
 		expect(sent[0]?.names).not.toContain("write");
+		await checkPanel();
 		expect(sent[0]?.sections).toContain("Use apply_patch");
 		const directRules = (sections: string) => sections.match(/<tool-rules>([\s\S]*?)<\/tool-rules>/)?.[1] ?? "";
 		expect(last(), JSON.stringify(last())).toMatchObject({
@@ -134,6 +140,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		);
 		await finish();
 		const only = sent.at(-1)!;
+		await checkPanel();
 		expect(only.names).toEqual(expect.arrayContaining(["codemode", "ask", "Agent"]));
 		for (const name of ["read", "bash", "apply_patch", "edit", "write"]) expect(only.names).not.toContain(name);
 		expect(directRules(only.sections)).toContain("Use update_plan");
@@ -184,6 +191,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(sent.at(-1)?.names).not.toContain("write");
 		expect(sent.at(-1)?.names).not.toContain("edit");
 		expect(sent.at(-1)?.sections).not.toContain("Use apply_patch");
+		await checkPanel();
 		expect(last()?.status).toBe("error");
 		expect(existsSync(article)).toBe(true);
 		engine.settings.update({ argon: { codemode: "only" } });
@@ -199,6 +207,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await send(request(`*** Add File: ${plan}\n+plan`));
 		await finish();
 		expect(readFileSync(plan, "utf8")).toBe("plan\n");
+		await checkPanel();
 		await engine.setPlanMode(chat.id, false);
 		await engine.setPermissionMode(chat.id, "workspace-write");
 		await engine.setModel(chat.id, { provider, modelId: "other" }, "off", "temporary");
@@ -207,6 +216,7 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		expect(sent.at(-1)?.names).toEqual(expect.arrayContaining(["read", "bash", "edit", "write"]));
 		expect(sent.at(-1)?.names).not.toContain("apply_patch");
 		expect(sent.at(-1)?.sections).toContain("Prefer edit");
+		await checkPanel();
 		await send(
 			script('await tools.apply_patch({input:"*** Begin Patch\\n*** Delete File: file.txt\\n*** End Patch"})'),
 		);

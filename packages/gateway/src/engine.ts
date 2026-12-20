@@ -17,7 +17,7 @@ import type {
 } from "@argonium/shared";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
-import { clampThinkingLevel, type Tool } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Message, type Tool } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	type Agent,
@@ -103,7 +103,7 @@ import {
 	subagentSessionId,
 } from "./subagents.ts";
 import { editTasksTool, todoTool } from "./todo.ts";
-import { configureToolDescriptions } from "./tool-descriptions.ts";
+import { configureToolDescriptions, requestWithDescriptions, wantsDescriptions } from "./tool-descriptions.ts";
 import {
 	planToolReplay,
 	scriptDeclaration,
@@ -262,6 +262,11 @@ export interface Engine {
 	compact(id: string, instructions?: string): Promise<boolean>;
 	/** The change a file-changing tool call was about to make, taken just before it ran. Kept in memory only. */
 	previewOf(toolCallId: string): FileDiff[] | undefined;
+	contextForBreakdown(conversation: Conversation): Promise<{
+		messages: readonly Message[];
+		grammarTools: boolean;
+		lastCompactionAt?: number;
+	}>;
 	sessionModelUsage(id: string): Promise<UsageInfo | undefined>;
 	/** A snapshot of every conversation of a session, a fork always after the conversation it came from. */
 	branchViews(id: string): Promise<{ conversationId: number | string; view: DurableView }[]>;
@@ -726,14 +731,16 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		replay: "safe",
 		description: agentToolDescription(),
 		parameters: obj({
-			prompt: str({ minLength: 1, description: "The complete task, with everything the subagent needs to know." }),
-			description: opt(str({ description: "Three to five words on the task, for the user to see." })),
-			subagent_type: opt(str({ description: "One of the types under <agent-types>. Default general-purpose." })),
-			name: opt(str({ description: "A short name to address it by, such as auth-tests." })),
-			run_in_background: opt(bool({ description: "Default true." })),
-			inherit_context: opt(bool({ description: "Start it from a copy of this conversation. Default false." })),
-			isolation: opt(oneOf(["worktree"], { description: "worktree: it works in a git worktree of its own." })),
-			max_turns: opt(num({ minimum: 1, description: "Model turns it gets before it is told to wrap up. Default 60." })),
+			prompt: str({ minLength: 1, description: "Self-contained task." }),
+			description: opt(str({ description: "3-5 words for the user." })),
+			subagent_type: opt(str({ description: "From <agent-types>; default general-purpose." })),
+			name: opt(str({ description: "Short handle, e.g. auth-tests." })),
+			run_in_background: opt(bool({ description: "Default true; false waits inline." })),
+			inherit_context: opt(
+				bool({ description: "Request a copy of this chat on your model if prior context is essential." }),
+			),
+			isolation: opt(oneOf(["worktree"], { description: "Use a separate Git worktree." })),
+			max_turns: opt(num({ minimum: 1, description: "Turns before wrap-up (default 60)." })),
 		}),
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
@@ -782,7 +789,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		name: SUBAGENT_RESULT,
 		callers: ["model"],
 		description:
-			"Read a subagent's status and its whole report (the notice of its end cuts a long one short). With `wait`, wait until it has finished: only when you cannot go on without the result, never in a loop.",
+			"Read status and full report if the notice was truncated. Use wait: true only when blocked; never poll.",
 		parameters: obj({ agent_id: str({ minLength: 1, description: "Its id or name." }), wait: opt(bool()) }),
 		async execute(args, api, ctx) {
 			const sessionId = sessionOfConversation(api.conversationId);
@@ -798,7 +805,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		name: STEER_SUBAGENT,
 		callers: ["model"],
 		description:
-			"Send a message to a subagent. A running one reads it after its current tool call and adjusts; one that has finished starts again with it in the same conversation, remembering what it did, and you are told when it finishes.",
+			"Redirect after the current tool call, or resume a finished agent in the same conversation. Completion is reported automatically.",
 		parameters: obj({
 			agent_id: str({ minLength: 1, description: "Its id or name." }),
 			message: str({ minLength: 1 }),
@@ -822,7 +829,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const stopSubagentTool = defineTool({
 		name: STOP_SUBAGENT,
 		callers: ["model"],
-		description: "Stop a running subagent. What it already changed stays as it is.",
+		description: "Stop a running agent without undoing changes.",
 		parameters: obj({ agent_id: str({ minLength: 1, description: "Its id or name." }) }),
 		async execute(args, api) {
 			const sessionId = sessionOfConversation(api.conversationId);
@@ -897,11 +904,14 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		const { visible, describe } = toolView(conversationId, agent.model);
 		return { ...agent, callable: agent.callable.filter(visible).map(describe).map(scriptDeclaration) };
 	};
-	// Compaction must see the same tool declarations as the original model request.
-	const prepareRequest: GenerationHooks["beforeRequest"] = async ({ messages }, api, ctx) => {
-		const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
-		const normal = toolView(api.conversationId, current, false);
-		const plan = toolView(api.conversationId, current, true);
+	// Requests, compaction and the context panel share this projection, never the delivery hooks.
+	const projectRequest = async (
+		conversationId: Conversation["id"],
+		current: ModelChoice | undefined,
+		messages: readonly Message[],
+	) => {
+		const normal = toolView(conversationId, current, false);
+		const plan = toolView(conversationId, current, true);
 		const search = !normal.limited && (await services.route("search", current));
 		const image = !normal.limited && (await services.route("image"));
 		const replay = planToolReplay((tools, planning) => {
@@ -915,8 +925,12 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 					return true;
 				})
 				.map(describe);
-		}, !!childOf(api.conversationId) && !sharesParentPrompt(api.conversationId));
+		}, !!childOf(conversationId) && !sharesParentPrompt(conversationId));
 		return { messages: messages.map((message) => (message.role === "system" ? replay(message) : message)) };
+	};
+	const prepareRequest: GenerationHooks["beforeRequest"] = async ({ messages }, api, ctx) => {
+		const current = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
+		return projectRequest(api.conversationId, current, messages);
 	};
 	const modelSelection = defineExtension({
 		name: "argonium-model-selection",
@@ -2071,6 +2085,22 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				.map(({ rawTaskId: _raw, sessionId: _session, ...item }) => item),
 		onSharingChanged: (listener) => void sharingListeners.add(listener),
 		onApprovalsChanged: (listener) => void approvalListeners.add(listener),
+		async contextForBreakdown(conversation) {
+			const [{ messages, head }, agent] = await Promise.all([
+				conversation.context(context),
+				harness.snapshot(AgentDoc, conversation.id, context),
+			]);
+			const current = agent?.model;
+			const request = await projectRequest(conversation.id, current, messages);
+			const model = current && models.models.getModel(current.provider, current.modelId);
+			const compat = model?.compat;
+			const describe = model && wantsDescriptions(settings.argon.toolDescriptions, model);
+			return {
+				messages: requestWithDescriptions(request, !!describe).messages,
+				grammarTools: !!(compat && "supportsOpenAIGrammarTools" in compat && compat.supportsOpenAIGrammarTools),
+				lastCompactionAt: head?.kind === "pi.compaction" ? head.model?.[0]?.timestamp : undefined,
+			};
+		},
 		async sessionModelUsage(id) {
 			const record = index[id];
 			if (!record) return;

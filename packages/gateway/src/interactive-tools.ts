@@ -18,43 +18,29 @@ export const EXIT_PLAN_MODE = "exit_plan_mode";
 const askSchema = obj({
 	prompts: arr(
 		obj({
-			title: str({ minLength: 1, maxLength: 1000, description: "Short, single-sentence question shown to the user." }),
-			body: opt(
-				str({
-					maxLength: 10000,
-					description:
-						"Optional Markdown context, commands, or code snippets (use fenced code blocks for copyable commands).",
-				}),
-			),
-			placeholder: opt(
-				str({
-					maxLength: 500,
-					description: "Hint shown in the free-text input or the 'Other' input; set one when omitting choices.",
-				}),
-			),
-			multiple: opt(bool({ description: "Allow selecting multiple choices (default false)." })),
+			title: str({ minLength: 1, maxLength: 1000, description: "One short, plain question." }),
+			body: opt(str({ maxLength: 10000, description: "Only essential context. Fence commands." })),
+			placeholder: opt(str({ maxLength: 500, description: "Input hint; set for free text." })),
+			multiple: opt(bool({ description: "Allow multi-select." })),
 			choices: opt(
 				arr(
 					obj({
 						label: str({
 							minLength: 1,
 							maxLength: 1000,
-							description: "Concise user-facing option label (1-5 words). Do not include commands here.",
+							description: "1-5 words, no commands.",
 						}),
-						description: opt(
-							str({ maxLength: 4000, description: "One short sentence explaining impact or tradeoff if selected." }),
-						),
-						recommended: opt(bool({ description: "Mark true for the recommended default option and place it first." })),
+						description: opt(str({ maxLength: 4000, description: "Omit obvious details; one brief tradeoff." })),
+						recommended: opt(bool({ description: "Mark one default and list it first." })),
 					}),
 					{
 						maxItems: 20,
-						description:
-							"2-4 mutually exclusive choices for discrete decisions. Omit for open-ended free-text questions. Never include an 'Other' option.",
+						description: "Prefer 2-3 distinct choices. Omit for free text. UI adds Other.",
 					},
 				),
 			),
 		}),
-		{ minItems: 1, maxItems: 20, description: "1-3 related questions, grouped into one call." },
+		{ minItems: 1, maxItems: 20, description: "Prefer one question; group up to 3 related ones." },
 	),
 });
 
@@ -65,10 +51,9 @@ export const askTool = defineTool({
 	// Asked by the model in its own words, not from inside a script.
 	callers: ["model"],
 	description: [
-		"Ask the user 1-3 focused questions and wait for their answers. Supports single choice, multiple choice, and free-form text; the UI adds an 'Other' option for choice questions and a cancel action.",
+		"Ask the user and wait. Cancellation is not approval; never repeat a cancelled question.",
 		"Only ask when blocked by genuine product or architecture ambiguity, approaches with meaningful tradeoffs, or missing external information (credentials, environment details, a preference) that files and read-only checks cannot reveal.",
 		"Never ask what you can find out yourself, trivial 'should I proceed?' confirmations, or as a substitute for tool approval. If a safe default exists, proceed with it and mention it.",
-		"Cancellation is not approval; do not ask a cancelled question again.",
 	].join("\n"),
 	parameters: askSchema,
 	execute: async () => placeholder,

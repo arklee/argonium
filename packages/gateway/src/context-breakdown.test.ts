@@ -1,9 +1,34 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { describe, expect, it } from "vitest";
 import { contextBreakdown } from "./context-breakdown.ts";
 
 describe("active context accounting", () => {
+	it("counts only the selected patch format without changing measured usage or history", () => {
+		const tool = {
+			name: "apply_patch",
+			description: "Patch",
+			parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] },
+		};
+		const grammar = {
+			...tool,
+			constrainedSampling: { type: "grammar" as const, variants: { openai_lark: "x".repeat(1000) } },
+		};
+		const messages: Message[] = [{ role: "system", content: "", timestamp: 1, toolsAdded: [grammar] }];
+		const original = structuredClone(messages);
+		const count = (enabled: boolean) => contextBreakdown("id", messages, 10000, true, undefined, enabled).totalTokens!;
+		expect(count(false)).toBe(estimateTextTokens(JSON.stringify([tool])));
+		expect(count(true)).toBeGreaterThan(count(false));
+		expect(count(true)).toBeLessThan(estimateTextTokens(JSON.stringify([grammar])));
+		expect(messages).toEqual(original);
+		const answer = fauxAssistantMessage("ok", { timestamp: 2 });
+		answer.usage.totalTokens = 1500;
+		messages.push(answer);
+		expect(count(false)).toBe(1500);
+		expect(count(true)).toBe(1500);
+	});
+
 	it("folds system patches, separates tool calls from definitions and apportions the measured window", () => {
 		const answer = fauxAssistantMessage("done", { timestamp: 6 });
 		answer.usage.totalTokens = 1111;

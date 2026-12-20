@@ -43,7 +43,7 @@ const BASH_RESULT = obj(
 );
 
 const SANDBOX_NOTE =
-	"Commands run in a sandbox: they can change files only in the working directory, temporary folders and package caches, and cannot read the user's keys. When a command needs more (git push over SSH, installing something system-wide, writing elsewhere), run it again with `unsandboxed: true` and a `justification`; the user is asked. Do not use it for commands that work inside the sandbox.";
+	"The sandbox allows writes only in the working directory, temp dirs and package caches, and blocks access to user keys. Only if more access is needed, request user approval with `unsandboxed: true` and `justification`.";
 const DENIED_NOTE =
 	"[sandbox: this may have failed because the sandbox blocked it. If the command needs to write outside the working directory or read protected files, run it again with unsandboxed: true and a justification.]";
 const RUNNER_NOTE = "[sandbox: the sandbox could not start this command; it did not run.]";
@@ -118,18 +118,17 @@ export function createShellTools(host: ShellHost) {
 	});
 
 	const bashParameters = obj({
-		command: str({ minLength: 1, description: "The command to run." }),
+		command: str({ minLength: 1, description: "Command to run." }),
 		timeout: opt(
 			int({
 				minimum: 1,
 				maximum: MAX_WAIT_SECONDS,
-				description: `Foreground wait in seconds (default ${DEFAULT_WAIT_SECONDS}). On expiry the command keeps running; collect it with job_output. No automatic notification.`,
+				description: `Foreground wait (seconds, default ${DEFAULT_WAIT_SECONDS}). On timeout the job continues without notice; use job_output.`,
 			}),
 		),
 		tty: opt(
 			bool({
-				description:
-					"Allocate a PTY for interactive programs. Defaults to false. Use with run_in_background to send input.",
+				description: "Allocate a PTY (default false). For job_input also set run_in_background.",
 			}),
 		),
 		run_in_background: opt(
@@ -142,16 +141,13 @@ export function createShellTools(host: ShellHost) {
 		),
 		goal_wait: opt(
 			bool({
-				description:
-					"With run_in_background during /goal, wait at the next answer for a required exit result. Not for services or PTYs.",
+				description: "With run_in_background in /goal, await required exit before answering. Not for services or PTYs.",
 			}),
 		),
 		...(host.sandboxed()
 			? {
-					unsandboxed: opt(
-						bool({ description: "Run outside the sandbox. The user is asked first; give a justification." }),
-					),
-					justification: opt(str({ description: "One sentence for the user: why this must run outside the sandbox." })),
+					unsandboxed: opt(bool({ description: "Request unsandboxed execution." })),
+					justification: opt(str({ description: "Explain why to the user in one sentence." })),
 				}
 			: {}),
 	});
@@ -168,9 +164,9 @@ export function createShellTools(host: ShellHost) {
 		// What a script gets from `tools.bash()`: a value also for a failed command, so it can look at the exit code.
 		structuredOutputSchema: BASH_RESULT,
 		description: [
-			"Run a bash command in the working directory and return its combined stdout and stderr, then `[exit code: N]`.",
-			`If still running, ${JOB_OUTPUT} waits for the result or reads new output; ${JOB_KILL} stops the job. For a REPL use tty: true with run_in_background: true and send keystrokes with ${JOB_INPUT}.`,
-			"Long output is cut to its end; the result says where the whole of it is.",
+			// engine.ts replaces the opening phrase for Windows PowerShell.
+			"Run a bash command in the working directory. Returns combined stdout/stderr and `[exit code: N]`. Long output shows the tail and full log path.",
+			`If still running, wait for required results with ${JOB_OUTPUT} or stop with ${JOB_KILL}.`,
 			...(host.sandboxed() ? [SANDBOX_NOTE] : []),
 		].join("\n"),
 		parameters: bashParameters,
@@ -276,7 +272,7 @@ export function createShellTools(host: ShellHost) {
 	const jobOutput = defineTool({
 		name: JOB_OUTPUT,
 		description:
-			"Collect new output and status from a running or recently finished command. Set `wait_seconds` to wait for exit instead of polling. Collecting a result cancels its queued notification.",
+			"Read new output and status. Use `wait_seconds` to await exit instead of polling. Collecting the result cancels its queued notice.",
 		parameters: obj({
 			job_id: str({ minLength: 1 }),
 			wait_seconds: opt(int({ minimum: 1, maximum: MAX_WAIT_SECONDS })),
@@ -297,7 +293,7 @@ export function createShellTools(host: ShellHost) {
 	const jobInput = defineTool({
 		name: JOB_INPUT,
 		description:
-			"Send literal text or control characters to your running background PTY (bash with tty: true). Include a newline to submit. Read the response with job_output. Do not send secrets.",
+			"Send literal text or control characters to your background PTY. Add a newline to submit. Read with job_output. Never send secrets.",
 		parameters: obj({ job_id: str({ minLength: 1 }), chars: str({ minLength: 1 }) }),
 		async execute(args, api) {
 			const job = owned(api.conversationId, args.job_id);
@@ -321,7 +317,7 @@ export function createShellTools(host: ShellHost) {
 	});
 	const jobKill = defineTool({
 		name: JOB_KILL,
-		description: "Stop a background job and everything it started.",
+		description: "Stop a background job and its descendants.",
 		parameters: obj({ job_id: str({ minLength: 1 }) }),
 		async execute(args, api) {
 			const job = owned(api.conversationId, args.job_id);
@@ -336,8 +332,7 @@ export function createShellTools(host: ShellHost) {
 
 	const jobList = defineTool({
 		name: JOB_LIST,
-		description:
-			"List this conversation's running and recently finished background jobs, including uncollected results.",
+		description: "List this conversation's running and recent background jobs; flag uncollected results.",
 		parameters: obj({}),
 		async execute(_args, api) {
 			const { sessionId } = host.session(api.conversationId);

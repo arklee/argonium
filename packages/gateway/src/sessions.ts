@@ -1035,8 +1035,8 @@ export class SessionRegistry {
 
 	async contextBreakdown(id: string) {
 		const session = await this.open(id);
-		const [{ messages, head }, sessionUsage] = await Promise.all([
-			session.conversation.context(context),
+		const [{ messages, grammarTools, lastCompactionAt }, sessionUsage] = await Promise.all([
+			this.engine.contextForBreakdown(session.conversation),
 			this.engine.sessionModelUsage(id),
 		]);
 		const snapshot = contextBreakdown(
@@ -1044,7 +1044,8 @@ export class SessionRegistry {
 			messages,
 			session.state.contextUsage?.contextWindow ?? 0,
 			this.engine.settings.pi.compaction,
-			head?.kind === "pi.compaction" ? head.model?.[0]?.timestamp : undefined,
+			lastCompactionAt,
+			grammarTools,
 		);
 		return { ...snapshot, sessionUsage };
 	}

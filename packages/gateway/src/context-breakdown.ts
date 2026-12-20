@@ -1,10 +1,20 @@
 import type { ContextBreakdownCategory, ContextBreakdownCategoryKey, ContextBreakdownSnapshot } from "@argonium/shared";
-import type { Message } from "@earendil-works/pi-ai";
+import type { Message, Tool } from "@earendil-works/pi-ai";
+import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { estimateContextTokens, estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 
 // Share Pi Durable's compaction settings with the capacity display.
 export const compactionTokens = { reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 32768 };
+
+const hasGrammar = (tool: Tool) => tool.constrainedSampling && tool.constrainedSampling.type === "grammar";
+
+// Pi stores both a grammar and its function fallback. Only one is sent.
+function declaration(tool: Tool, grammarTools: boolean) {
+	if (!hasGrammar(tool)) return tool;
+	if (grammarTools) return convertResponsesTools([tool], { supportsOpenAIGrammarTools: true })[0]!;
+	return { name: tool.name, description: tool.description, parameters: tool.parameters };
+}
 
 /** Apportion a measured total by estimated weights. Rounding the boundaries preserves the total. */
 function apportion(weights: number[], total: number) {
@@ -27,6 +37,7 @@ export function contextBreakdown(
 	contextWindow: number,
 	enabled: boolean,
 	lastCompactionAt?: number,
+	grammarTools = false,
 ): ContextBreakdownSnapshot {
 	const groups = new Map<ContextBreakdownCategoryKey, Map<string, number>>();
 	function add(key: ContextBreakdownCategoryKey, name: string, tokens: number) {
@@ -49,7 +60,7 @@ export function contextBreakdown(
 			add(
 				tool.name === "tool_search" || /^mcp(?:__|[.:/])/.test(tool.name) ? "mcpTools" : "systemTools",
 				tool.name,
-				estimateTextTokens(JSON.stringify(tool)),
+				estimateTextTokens(JSON.stringify(declaration(tool, grammarTools))),
 			);
 		}
 	}
@@ -78,7 +89,14 @@ export function contextBreakdown(
 		}
 	}
 	const estimate = estimateContextTokens(messages);
-	const total = estimate.tokens;
+	// Never subtract from measured usage. Only adjust Pi's serialized tool estimates after that boundary.
+	let total = estimate.tokens;
+	for (let i = (estimate.lastUsageIndex ?? -1) + 1; i < messages.length; i++) {
+		const message = messages[i]!;
+		if (message.role !== "system" || !message.toolsAdded?.some(hasGrammar)) continue;
+		const tools = message.toolsAdded.map((tool) => declaration(tool, grammarTools));
+		total += estimateTextTokens(JSON.stringify(tools)) - estimateTextTokens(JSON.stringify(message.toolsAdded));
+	}
 	const percent = (n: number) => (contextWindow > 0 ? (100 * n) / contextWindow : null);
 	const entries = [...groups];
 	const totals = apportion(

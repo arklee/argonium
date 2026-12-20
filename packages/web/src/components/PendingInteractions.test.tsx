@@ -72,10 +72,28 @@ it("keeps multiple questions together with the initial page incomplete", () => {
 		],
 	});
 	expect(html).toContain("Question 1 of 2");
+	expect(html).toContain('aria-label="Which format?"');
+	expect(html).toContain('aria-keyshortcuts="1"');
 	expect(html).toContain('aria-multiselectable="true"');
+	expect(html).toContain('aria-label="Other answer"');
 	expect(html).toContain("Recommended");
 	expect(html).not.toContain("File name?");
 	expect(html).toContain("Next");
+});
+
+it("shows only the answer field and actions for a single free-text question", () => {
+	const html = render({
+		...common,
+		kind: "ask",
+		prompts: [{ id: "q1", title: "File name?", multiple: false, choices: [], placeholder: "report.csv" }],
+	});
+	expect(html).toContain("<textarea");
+	expect(html).toContain('placeholder="report.csv"');
+	expect(html).toContain("Cancel");
+	expect(html).toContain("Submit");
+	expect(html).not.toContain('role="tablist"');
+	expect(html).not.toContain('role="listbox"');
+	expect(html).not.toContain("1–9 select");
 });
 
 it("offers review and three actions inline, and leaves an old proposal readable without approval buttons", () => {
