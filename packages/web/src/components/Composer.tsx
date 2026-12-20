@@ -1,11 +1,12 @@
 import type { SessionState } from "@argonium/shared";
-import { ArrowUp, Pencil, Square, X } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AttachmentStrip, useAttachments } from "@/components/Attachments";
 import { ComposerAddMenu } from "@/components/ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/ComposerEditor";
+import { ComposerQueue } from "@/components/ComposerQueue";
 import { ContextMeter } from "@/components/ContextMeter";
 import { SessionContent } from "@/components/conversation/SessionContent";
 import { JobDock } from "@/components/JobsPanel";
@@ -63,7 +64,7 @@ export function Composer({ session }: { session: SessionState }) {
 	const clearQueue = useApp((s) => s.clearQueue);
 	const sendPending = useApp((s) => s.sendPending);
 	const inspectJobs = useApp((s) => s.hasCapability("jobs.inspect"));
-	const pending = useApp((s) => s.hasCapability("sessions.sendPending")) ? session.queue.pending : undefined;
+	const canSendPending = useApp((s) => s.hasCapability("sessions.sendPending"));
 	const compact = useApp((s) => s.compact);
 	const renameSession = useApp((s) => s.renameSession);
 	const createSession = useApp((s) => s.createSession);
@@ -191,7 +192,6 @@ export function Composer({ session }: { session: SessionState }) {
 		editor.setCursor(next.cursor);
 	};
 	const running = session.status === "running";
-	const queued = [...session.queue.steering, ...session.queue.followUp];
 	const awaitingPrompt = useApp((s) => s.sendingPrompt?.sessionId === session.sessionId);
 	const { hint, dismissHint } = usePromptPrediction(
 		session,
@@ -275,74 +275,28 @@ export function Composer({ session }: { session: SessionState }) {
 				) : (
 					session.processes && <ProcessBar sessionId={session.sessionId} processes={session.processes} />
 				)}
-				{queued.length > 0 && (
-					<div className="mb-2 flex items-start gap-2 rounded-xl border bg-muted/40 px-3 py-2">
-						<div className="min-w-0 flex-1 space-y-0.5">
-							<div className="text-xs font-medium text-muted-foreground">
-								{pending?.runId === null
-									? t("composer.pendingIdle")
-									: session.queue.steering.length > 0
-										? t("composer.queuedSteering")
-										: t("composer.queuedFollowUp")}
-							</div>
-							{queued.map((q, i) => {
-								const id = pending?.ids[i];
-								return (
-									<div key={id ?? i} className="flex items-center gap-2">
-										<span className="flex-1 truncate text-sm" title={q}>
-											{q || t("composer.imageInput")}
-										</span>
-										{pending && id && (
-											<Button
-												variant="outline"
-												size="xs"
-												disabled={!connected || promoting}
-												onClick={async () => {
-													setPromoting(true);
-													try {
-														await sendPending(session.sessionId, id, pending.runId);
-													} finally {
-														setPromoting(false);
-													}
-												}}
-											>
-												{pending.runId === null ? t("common.send") : t("composer.stopAndSend")}
-											</Button>
-										)}
-									</div>
-								);
-							})}
-						</div>
-						{!pending?.hasImages && (
-							<Button
-								variant="ghost"
-								size="xs"
-								disabled={!connected || promoting}
-								title={t("composer.restoreQueue")}
-								onClick={async () => {
-									const restored = await clearQueue();
-									if (restored.length === 0) return;
-									const combined = [...restored, text.trim()].filter(Boolean).join("\n\n");
-									const folded = collapseLargeBlocks(combined, 1);
-									editorRef.current?.replaceContent(folded.text, folded.pastes);
-									editorRef.current?.focus();
-								}}
-							>
-								<Pencil />
-								{t("composer.editQueue")}
-							</Button>
-						)}
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							disabled={!connected || promoting}
-							title={t("composer.discardQueue")}
-							onClick={() => void clearQueue()}
-						>
-							<X />
-						</Button>
-					</div>
-				)}
+				<ComposerQueue
+					queue={session.queue}
+					canSendPending={canSendPending}
+					disabled={!connected || promoting}
+					onSend={async (id, runId) => {
+						setPromoting(true);
+						try {
+							await sendPending(session.sessionId, id, runId);
+						} finally {
+							setPromoting(false);
+						}
+					}}
+					onEdit={async () => {
+						const restored = await clearQueue();
+						if (restored.length === 0) return;
+						const combined = [...restored, text.trim()].filter(Boolean).join("\n\n");
+						const folded = collapseLargeBlocks(combined, 1);
+						editorRef.current?.replaceContent(folded.text, folded.pastes);
+						editorRef.current?.focus();
+					}}
+					onDiscard={() => void clearQueue()}
+				/>
 				{visibleStatusSlots.map((entry) => {
 					const Component = entry.component;
 					return <SessionContent key={entry.id} component={Component} sessionId={session.sessionId} />;
