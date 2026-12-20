@@ -7,6 +7,8 @@ import { extractLeadingFileRefs } from "@/lib/file-attachments";
 import type { TurnMark as Mark } from "@/lib/transcript/rows";
 import { cn } from "@/lib/utils";
 
+const MARK_HEIGHT = 12;
+
 const TurnMark = memo(function TurnMark({
 	item,
 	index,
@@ -35,7 +37,8 @@ const TurnMark = memo(function TurnMark({
 					aria-current={current ? "location" : undefined}
 					tabIndex={current ? 0 : -1}
 					onClick={() => locate(index)}
-					className="group flex h-6 w-full items-center rounded-sm pl-1.5 focus-visible:outline-1 focus-visible:-outline-offset-1"
+					style={{ height: MARK_HEIGHT }}
+					className="group flex w-full items-center rounded-sm pl-1.5 focus-visible:outline-1 focus-visible:-outline-offset-1"
 				>
 					<span
 						className={cn(
@@ -86,7 +89,8 @@ export const TurnRail = memo(function TurnRail({
 	return (
 		<nav
 			aria-label={t("chat.turnNavigation")}
-			className="absolute top-1/2 left-0 hidden max-h-[75%] w-6 -translate-y-1/2 overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none] @[38rem]/transcript:block @[50rem]/transcript:left-2 @[54rem]/transcript:left-5"
+			// Center in the window below the 3rem header, but stay inside a short transcript.
+			className="absolute top-[clamp(50%,50dvh_-_3rem,65%)] left-0 hidden max-h-[64%] w-6 -translate-y-1/2 overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:none] @[38rem]/transcript:block @[50rem]/transcript:left-2 @[54rem]/transcript:left-5"
 			onKeyDown={(event) => {
 				if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
 				const target = event.target;
@@ -99,7 +103,7 @@ export const TurnRail = memo(function TurnRail({
 			<Virtualizer
 				ref={list}
 				data={{ length: turns.length + header }}
-				itemSize={24}
+				itemSize={MARK_HEIGHT}
 				keepMounted={[active]}
 				onResize={() => {
 					const handle = list.current;
