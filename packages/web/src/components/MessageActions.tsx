@@ -111,7 +111,7 @@ export function MessageEditor({
 					}
 					return false;
 				}}
-				className="min-h-16 px-2 py-1 text-[15px]"
+				className="min-h-16 px-2 py-1 text-[length:var(--content-font-size)]"
 				autoFocus
 			/>
 			<div className="mt-1 flex items-center justify-between gap-2">

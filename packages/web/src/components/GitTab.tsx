@@ -1469,7 +1469,7 @@ function FileHistoryView({
 											<div className="flex items-center gap-2">
 												<span className="truncate text-xs font-medium">{c.subject}</span>
 											</div>
-											<div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+											<div className="flex items-center gap-2 text-2xs text-muted-foreground">
 												<span className="font-mono">{c.shortHash}</span>
 												<span className="truncate">{c.authorName}</span>
 												<span className="ml-auto shrink-0">{relativeTime(c.authoredAt)}</span>

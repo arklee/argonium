@@ -104,7 +104,7 @@ export function SubagentLabel({
 		<span className={cn("flex min-w-0 shrink-0 items-center gap-1", className)}>
 			<span
 				className={cn(
-					"truncate rounded px-1.5 py-0.5 font-mono text-[11px] font-medium",
+					"truncate rounded px-1.5 py-0.5 font-mono text-2xs font-medium",
 					!bg && "bg-muted",
 					showHandle && "@max-[26rem]/dock:hidden",
 				)}
@@ -113,7 +113,7 @@ export function SubagentLabel({
 			>
 				{label}
 			</span>
-			{showHandle && <span className="truncate font-mono text-[11px] text-muted-foreground">@{record.handle}</span>}
+			{showHandle && <span className="truncate font-mono text-2xs text-muted-foreground">@{record.handle}</span>}
 		</span>
 	);
 }
@@ -147,7 +147,7 @@ export function SubagentFacts({ record, className }: { record: SubagentViewItem;
 	const elapsed = subagentElapsed(record, now);
 	const files = record.changedFiles?.length ?? 0;
 	return (
-		<span className={cn("flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground tabular-nums", className)}>
+		<span className={cn("flex shrink-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums", className)}>
 			{record.round && record.round > 1 && <span>{t("subagents.round", { round: record.round })}</span>}
 			{record.tokens ? <span>{t("context.tokens", { tokens: formatTokens(record.tokens) })}</span> : null}
 			{files > 0 && <span>{t("tools.subagent.filesChanged", { count: files })}</span>}
@@ -248,13 +248,13 @@ export function SubagentRow({
 						<div className="flex items-center gap-1.5">
 							<SubagentLabel record={record} />
 							{record.delivery === "held" && (
-								<span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[10px] font-medium text-amber-600 dark:text-amber-400">
+								<span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-3xs font-medium text-amber-600 dark:text-amber-400">
 									{t("subagents.delivery.held")}
 								</span>
 							)}
 							<span className="min-w-0 flex-1 truncate font-medium text-foreground">{record.description}</span>
 						</div>
-						<div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+						<div className="flex items-center gap-2 text-2xs text-muted-foreground">
 							<span
 								className={cn(
 									"min-w-0 flex-1 truncate",
@@ -297,7 +297,7 @@ export function SubagentRow({
 				<span className="min-w-0 flex-1 truncate font-medium text-foreground">{record.description}</span>
 				<span
 					className={cn(
-						plainRunning ? "sr-only" : "max-w-[32%] truncate text-[11px] text-muted-foreground",
+						plainRunning ? "sr-only" : "max-w-[32%] truncate text-2xs text-muted-foreground",
 						record.status === "failed" && "text-destructive",
 						waiting && "font-medium text-amber-600 dark:text-amber-400",
 					)}
@@ -305,7 +305,7 @@ export function SubagentRow({
 					{status}
 				</span>
 				{record.delivery === "held" && (
-					<span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-600 dark:text-amber-400">
+					<span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-3xs font-medium text-amber-600 dark:text-amber-400">
 						{t("subagents.delivery.held")}
 					</span>
 				)}

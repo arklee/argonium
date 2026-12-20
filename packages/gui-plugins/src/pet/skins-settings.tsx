@@ -212,7 +212,7 @@ function SkinCard({
 			>
 				<SkinView skin={skin} state="idle" width={56} height={56} />
 				<span className="w-full truncate text-center text-xs">{name}</span>
-				{badge && <span className="w-full truncate text-center text-[10px] text-muted-foreground">{badge}</span>}
+				{badge && <span className="w-full truncate text-center text-3xs text-muted-foreground">{badge}</span>}
 			</button>
 			{(onExport || onRemove) && (
 				<div className="absolute top-1 right-1 flex gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">

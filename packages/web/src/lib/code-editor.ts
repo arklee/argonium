@@ -116,7 +116,7 @@ const argonTheme = EditorView.theme({
 		gap: "0.25rem",
 		padding: "0.25rem 2rem 0.25rem 0.5rem",
 		fontFamily: "inherit",
-		fontSize: "0.75rem",
+		fontSize: "calc(var(--ui-font-size) - 1px)",
 		backgroundColor: "color-mix(in oklab, var(--muted) 30%, transparent)",
 	},
 	".cm-panel.cm-search br": { flexBasis: "100%", height: "0" },

@@ -35,13 +35,13 @@ export function SubagentRunBadge({ run }: { run: SubagentRunItem }) {
 	return (
 		<span className="flex shrink-0 items-center gap-1">
 			<span
-				className={cn("rounded px-1.5 py-0.5 font-mono text-[11px] font-medium", !bg && "bg-muted")}
+				className={cn("rounded px-1.5 py-0.5 font-mono text-2xs font-medium", !bg && "bg-muted")}
 				style={bg ? { backgroundColor: bg, color: agentColorText(bg) } : undefined}
 				title={run.agentDisplayName ? run.agent : undefined}
 			>
 				{label}
 			</span>
-			{run.runName && <span className="font-mono text-[11px] text-muted-foreground">@{run.runName}</span>}
+			{run.runName && <span className="font-mono text-2xs text-muted-foreground">@{run.runName}</span>}
 		</span>
 	);
 }

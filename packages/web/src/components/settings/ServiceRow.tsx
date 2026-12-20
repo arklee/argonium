@@ -34,11 +34,11 @@ export function ServiceRow({
 				>
 					<Icon className="size-[18px] shrink-0 text-muted-foreground" />
 					<span className="min-w-0 flex-1">
-						<span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] font-medium leading-5">
+						<span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:calc(var(--ui-font-size)+1px)] font-medium leading-5">
 							{title}
 						</span>
 						<span
-							className={cn("mt-0.5 block text-[13px] leading-5 text-muted-foreground", toggle && "truncate")}
+							className={cn("mt-0.5 block text-sm leading-5 text-muted-foreground", toggle && "truncate")}
 							title={toggle ? summary : undefined}
 						>
 							{summary}

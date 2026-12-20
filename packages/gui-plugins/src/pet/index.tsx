@@ -475,7 +475,7 @@ function Pet({
 							"absolute rounded-full shadow",
 							dock
 								? "top-0.5 right-1 size-2"
-								: "top-1 right-1 flex h-5 min-w-5 items-center justify-center px-1.5 text-[11px] font-semibold",
+								: "top-1 right-1 flex h-5 min-w-5 items-center justify-center px-1.5 text-2xs font-semibold",
 							awaiting ? "bg-amber-400 text-amber-950" : "bg-primary text-primary-foreground",
 						)}
 					>
@@ -604,7 +604,7 @@ function Row({ label, description, children }: { label: string; description?: st
 			<div className="min-w-0">
 				<div className="text-sm">{label}</div>
 				{description && (
-					<div className="mt-0.5 max-w-[56ch] text-[13px] leading-[1.45] text-muted-foreground">{description}</div>
+					<div className="mt-0.5 max-w-[56ch] text-sm leading-[1.45] text-muted-foreground">{description}</div>
 				)}
 			</div>
 			<div className="flex shrink-0 items-center">{children}</div>

@@ -247,7 +247,7 @@ function ToolCard({
 		<div
 			className={cn(
 				PROCESS_DETAIL,
-				"text-[13px] leading-relaxed",
+				"text-sm leading-5",
 				evidenceOnly &&
 					display.kind === "shell" &&
 					"[&_pre.argon-scroll-fade]:whitespace-pre [&_pre.argon-scroll-fade]:break-normal",

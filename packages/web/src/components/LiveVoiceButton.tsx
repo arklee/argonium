@@ -252,7 +252,7 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 				) : (
 					<VoiceMeter meter={meter} className="h-6 text-emerald-600 dark:text-emerald-400" />
 				)}
-				<span className={cn("truncate text-[13px] font-medium", !dock && "max-w-28 @max-md/voice:sr-only")}>
+				<span className={cn("truncate text-sm font-medium", !dock && "max-w-28 @max-md/voice:sr-only")}>
 					{modeLabel}
 				</span>
 				{call.since && <Duration since={call.since} />}
@@ -316,7 +316,7 @@ export function LiveVoiceHost({ children }: { children: ReactNode }) {
 				</Button>
 			</div>
 			{dock && captions && (hasLevels || lines.length > 0) && (
-				<div className="space-y-1 py-1 text-[13px] leading-5">
+				<div className="space-y-1 py-1 text-sm leading-5">
 					{lines.length ? (
 						lines.map((line) => (
 							<div key={line.at + line.speaker} className="flex gap-2">

@@ -120,7 +120,7 @@ export function ApprovalCard({ sessionId, onDone }: ApprovalCardProps) {
 				<div className="min-w-0 flex-1">
 					<div className="text-sm font-medium break-words">{title}</div>
 					{detail && (
-						<pre className="mt-1 max-h-20 overflow-hidden rounded bg-muted px-1.5 py-1 font-mono text-[11px] whitespace-pre-wrap break-all text-muted-foreground">
+						<pre className="mt-1 max-h-20 overflow-hidden rounded bg-muted px-1.5 py-1 font-mono text-2xs whitespace-pre-wrap break-all text-muted-foreground">
 							{detail}
 						</pre>
 					)}

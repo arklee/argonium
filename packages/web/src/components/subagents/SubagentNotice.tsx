@@ -50,7 +50,7 @@ export function SubagentNotice({ info, fallbackTitle }: { info: SubagentNoticeIn
 					title={record.resultPreview || record.description}
 					onClick={() => links?.open(record.id)}
 					className={cn(
-						"flex h-6 max-w-48 items-center gap-1 rounded-md border bg-background px-1.5 font-mono text-[11px] text-foreground transition-colors",
+						"flex h-6 max-w-48 items-center gap-1 rounded-md border bg-background px-1.5 font-mono text-2xs text-foreground transition-colors",
 						links ? "hover:bg-muted" : "cursor-default opacity-70",
 					)}
 				>

@@ -243,7 +243,7 @@ function Service({
 		>
 			{open && (
 				<form
-					className="space-y-3 text-[13px] [&>:first-child]:mb-0"
+					className="space-y-3 text-sm [&>:first-child]:mb-0"
 					onSubmit={(e) => {
 						e.preventDefault();
 						if (dirty && !busy && selected && !needsKey) void request(config);

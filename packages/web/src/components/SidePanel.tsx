@@ -136,7 +136,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 										data-tauri-drag-region="false"
 										draggable
 										className={cn(
-											"group/tab flex h-7 max-w-44 shrink-0 items-center rounded-md text-[12.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground",
+											"group/tab flex h-7 max-w-44 shrink-0 items-center rounded-md text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground",
 											chosen &&
 												"bg-foreground/[0.075] font-medium text-foreground hover:bg-foreground/[0.075] dark:bg-white/[0.11] dark:hover:bg-white/[0.11]",
 										)}
@@ -280,12 +280,12 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 			{!tabs.length && (
 				<div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6">
 					<div className="w-full max-w-64 space-y-0.5 rounded-2xl border border-border/70 bg-card/50 p-2 shadow-2xs">
-						<h3 className="px-3 pt-1.5 pb-2 text-[11.5px] font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
+						<h3 className="px-3 pt-1.5 pb-2 text-xs font-medium text-muted-foreground">{t("sidePanel.empty")}</h3>
 						{factories.map(({ id, label, Icon, open, preload }) => (
 							<Button
 								key={id}
 								variant="ghost"
-								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-[13px] hover:bg-foreground/[0.05]"
+								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-sm hover:bg-foreground/[0.05]"
 								onPointerEnter={preload}
 								onFocus={preload}
 								onClick={open}
@@ -298,7 +298,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 							<Button
 								key={page.key}
 								variant="ghost"
-								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-[13px]"
+								className="h-9 w-full justify-start gap-2.5 rounded-lg px-3 text-sm"
 								onClick={() => selectTab(page)}
 							>
 								<SquareTerminal className="size-4 text-muted-foreground" />

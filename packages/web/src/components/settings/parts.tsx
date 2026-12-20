@@ -26,7 +26,7 @@ export function Group({ title, actions, children }: { title?: string; actions?: 
 		<section className="mb-7 last:mb-0">
 			{(title || actions) && (
 				<div className="flex min-h-7 items-center justify-between gap-3 px-0.5 pb-2">
-					<h3 className="text-[12.5px] font-medium text-muted-foreground">{title}</h3>
+					<h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
 					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
 				</div>
 			)}
@@ -58,11 +58,9 @@ export function Row({
 			}
 		>
 			<div className={cn("min-w-0", responsive ? "@max-sm:contents" : description && "flex-[1_1_16rem]")}>
-				<div className="text-[13.5px] leading-5 font-medium text-foreground">{label}</div>
+				<div className="text-sm leading-5 font-medium text-foreground">{label}</div>
 				{description && (
-					<div className="col-span-2 mt-0.5 max-w-[54ch] text-[12.5px] leading-5 text-muted-foreground">
-						{description}
-					</div>
+					<div className="col-span-2 mt-0.5 max-w-[54ch] text-xs leading-5 text-muted-foreground">{description}</div>
 				)}
 			</div>
 			<div className={cn("flex max-w-full items-center", responsive && "col-start-2 row-start-1 max-w-[60cqi]")}>
@@ -74,7 +72,7 @@ export function Row({
 
 /** A select that reads as its value and a chevron until it is pointed at: no box competing with the row's text. */
 export const QUIET_SELECT =
-	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
+	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-sm shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
 
 /** The same quiet trigger for flat choices and grouped service catalogs. */
 export function SettingsSelect({
@@ -171,7 +169,7 @@ export function Segmented<T extends string>({
 					title={option.title}
 					onClick={() => onChange(option.value)}
 					className={cn(
-						"min-w-0 flex-1 truncate rounded-lg px-3 py-1.5 text-[13px] text-muted-foreground transition-all",
+						"min-w-0 flex-1 truncate rounded-lg px-3 py-1.5 text-sm text-muted-foreground transition-all",
 						value === option.value &&
 							"bg-background font-medium text-foreground shadow-xs ring-1 ring-black/[0.04] dark:bg-white/[0.12] dark:ring-white/[0.06]",
 					)}

@@ -23,7 +23,7 @@ import { newTerminal } from "@/gui/adapters/panel-commands";
 import { copyClipboardText } from "@/lib/clipboard";
 import { useComposer } from "@/lib/composer-insert";
 import { openWebLink } from "@/lib/external-links";
-import { DEFAULT_SIZE } from "@/lib/fonts";
+import { readTerminalFont } from "@/lib/fonts";
 import { mac } from "@/lib/shortcuts";
 import { terminalFileLinks } from "@/lib/terminal-links";
 import { followTerminal, type TerminalSession, watchTerminals } from "@/lib/terminal-session";
@@ -197,14 +197,6 @@ function TerminalContent({ cwd, launch, tabKey }: { cwd: string; launch: Termina
 			/>
 		</div>
 	);
-}
-
-function readTerminalFont() {
-	const style = getComputedStyle(document.documentElement);
-	return {
-		fontFamily: style.getPropertyValue("--code-font").trim() || "monospace",
-		fontSize: Number.parseFloat(style.getPropertyValue("--code-font-size")) || DEFAULT_SIZE.code,
-	};
 }
 
 function readTheme() {
@@ -517,7 +509,7 @@ function TerminalView({
 					<Button
 						variant={caseSensitive ? "secondary" : "ghost"}
 						size="icon-xs"
-						className="h-6 w-6 font-mono text-[11px]"
+						className="h-6 w-6 font-mono text-2xs"
 						title={t("terminal.searchCase")}
 						aria-pressed={caseSensitive}
 						onClick={() => setCaseSensitive((v) => !v)}
@@ -527,7 +519,7 @@ function TerminalView({
 					<Button
 						variant={useRegex ? "secondary" : "ghost"}
 						size="icon-xs"
-						className="h-6 w-6 font-mono text-[11px]"
+						className="h-6 w-6 font-mono text-2xs"
 						title={t("terminal.searchRegex")}
 						aria-pressed={useRegex}
 						onClick={() => setUseRegex((v) => !v)}

@@ -104,9 +104,9 @@ export function ContextMeterPanel({
 		<>
 			<div className="px-3.5 pt-3.5 pb-3 tabular-nums">
 				<div className="flex items-baseline justify-between gap-2">
-					<span className="text-[13px] font-medium text-foreground">{t("context.window")}</span>
+					<span className="text-sm font-medium text-foreground">{t("context.window")}</span>
 					{percent !== null && (
-						<span className={cn("text-[13px] font-semibold", percentClass)}>{formatPercent(percent, 1)}</span>
+						<span className={cn("text-sm font-semibold", percentClass)}>{formatPercent(percent, 1)}</span>
 					)}
 				</div>
 				<div className={cn("mt-2 h-1.5 overflow-hidden rounded-full", usageTrackTone(percent))}>
@@ -115,7 +115,7 @@ export function ContextMeterPanel({
 						style={{ width: `${clamped}%` }}
 					/>
 				</div>
-				<div className="mt-1.5 flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+				<div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
 					{tokens === null ? (
 						<span>{t("context.unknownUsage")}</span>
 					) : (
@@ -139,9 +139,9 @@ export function ContextMeterPanel({
 			<div className="border-t border-border/60 px-3.5 py-2.5 tabular-nums">
 				<div className="grid grid-cols-[1fr_auto_auto] items-baseline gap-x-5 gap-y-1.5 text-xs">
 					<span />
-					<span className="text-right text-[11px] font-medium text-muted-foreground">{t("context.turn")}</span>
+					<span className="text-right text-2xs font-medium text-muted-foreground">{t("context.turn")}</span>
 					<span
-						className="text-right text-[11px] font-medium text-muted-foreground"
+						className="text-right text-2xs font-medium text-muted-foreground"
 						title={hasLedger ? t("context.sessionHint") : undefined}
 					>
 						{t("context.session")}
@@ -222,20 +222,20 @@ export function ContextMeterPanel({
 			{(details || !session.readOnly) && (
 				<div className="border-t border-border/60 p-1.5">
 					{details && (
-						<DropdownMenuItem className="gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px]" onSelect={onShowDetails}>
+						<DropdownMenuItem className="gap-2 rounded-lg px-2.5 py-1.5 text-xs" onSelect={onShowDetails}>
 							<ChartPie className="size-3.5 text-muted-foreground" />
 							{t("context.details")}
 						</DropdownMenuItem>
 					)}
 					{!session.readOnly && (
 						<DropdownMenuItem
-							className="gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px]"
+							className="gap-2 rounded-lg px-2.5 py-1.5 text-xs"
 							disabled={!canCompact}
 							onSelect={onCompact}
 						>
 							<Layers className="size-3.5 text-muted-foreground" />
 							<span>{t("context.compactNow")}</span>
-							<span className="ml-auto text-[11px] text-muted-foreground">
+							<span className="ml-auto text-2xs text-muted-foreground">
 								{session.status === "running" ? t("context.stopFirst") : t("context.compactDescription")}
 							</span>
 						</DropdownMenuItem>

@@ -61,7 +61,7 @@ const PinnedRow = memo(
 		if (waiting) {
 			const Icon = waiting === "ask" ? MessageCircleQuestion : Compass;
 			return (
-				<div className="flex items-center gap-2 text-[13px] text-muted-foreground">
+				<div className="flex items-center gap-2 text-sm text-muted-foreground">
 					<Icon className="size-4 text-primary" />
 					{t(waiting === "ask" ? "ask.title" : "planMode.waiting")}
 				</div>

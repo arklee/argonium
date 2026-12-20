@@ -276,7 +276,7 @@ const commentsTheme = EditorView.theme({
 		border: "1px solid var(--border)",
 		backgroundColor: "var(--muted)",
 		color: "var(--foreground)",
-		fontSize: "0.75rem",
+		fontSize: "calc(var(--ui-font-size) - 1px)",
 		fontWeight: "500",
 		lineHeight: "1",
 	},

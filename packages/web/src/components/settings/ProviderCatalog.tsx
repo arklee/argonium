@@ -105,7 +105,7 @@ export function ProviderCatalog({ manual, setManual, type, providerId, value, on
 	return (
 		<section className="space-y-2 border-t pt-3">
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h4 className="text-[13px] font-medium">
+				<h4 className="text-sm font-medium">
 					{t("settings.providers.offered", {
 						shown: String(rows.filter((m) => m.enabled).length),
 						total: String(rows.length),
@@ -140,7 +140,7 @@ export function ProviderCatalog({ manual, setManual, type, providerId, value, on
 						<Search className="size-3.5 shrink-0 text-muted-foreground" />
 						<input
 							type="search"
-							className="h-9 min-w-0 flex-1 bg-transparent text-[13px] outline-none"
+							className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none"
 							placeholder={t("models.search")}
 							aria-label={t("models.search")}
 							value={query}
@@ -170,7 +170,7 @@ export function ProviderCatalog({ manual, setManual, type, providerId, value, on
 						{visible.map((m) => (
 							<div key={m.id}>
 								<div className="group flex items-center rounded-md pr-1 hover:bg-muted">
-									<label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-2 text-[13px]">
+									<label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-2 text-sm">
 										<input
 											type="checkbox"
 											checked={m.enabled}

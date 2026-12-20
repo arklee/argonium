@@ -77,7 +77,7 @@ function PolarityGrid({
 				<div className="mb-2 flex items-center gap-2">
 					<span className="text-xs font-medium text-muted-foreground">{heading}</span>
 					{activeNow && (
-						<span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+						<span className="rounded bg-primary/10 px-1.5 py-0.5 text-3xs font-medium text-primary">
 							{t("settings.general.schemeActive")}
 						</span>
 					)}
@@ -140,7 +140,7 @@ export function ColorSchemeGroup() {
 	return (
 		<section className="mb-7 last:mb-0">
 			<div className="flex min-h-7 items-center justify-between gap-3 px-0.5 pb-2">
-				<h3 className="text-[12.5px] font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
+				<h3 className="text-xs font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
 				<Button variant="ghost" size="xs" onClick={() => setImportOpen(true)}>
 					<Plus />
 					{t("settings.general.importScheme")}

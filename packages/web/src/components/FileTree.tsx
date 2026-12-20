@@ -435,7 +435,7 @@ export function FileTree({ cwd, visible = true }: { cwd: string; visible?: boole
 					<button
 						type="button"
 						onClick={() => setSelectedPaths(new Set())}
-						className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/25"
+						className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-2xs font-medium text-primary hover:bg-primary/25"
 						title={t("common.cancel")}
 					>
 						{t("files.selectedCount", { count: selectedPaths.size })}

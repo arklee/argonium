@@ -179,7 +179,7 @@ export function PlanReview({
 					{t("sidePanel.reviewChat")}
 				</Button>
 				<Compass className="size-4 shrink-0 text-primary" />
-				<span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t("planMode.submitted")}</span>
+				<span className="min-w-0 flex-1 truncate text-sm font-medium">{t("planMode.submitted")}</span>
 				<Button
 					variant="ghost"
 					size="sm"
@@ -216,7 +216,7 @@ export function PlanReview({
 								// biome-ignore lint/suspicious/noArrayIndexKey: the submitted document is immutable.
 								key={i}
 								className={cn(
-									"block w-full truncate rounded-md px-2 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground",
+									"block w-full truncate rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
 									heading.tagName === "H3" && "pl-5",
 								)}
 								title={heading.textContent ?? ""}

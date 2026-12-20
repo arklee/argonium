@@ -202,7 +202,7 @@ function Rules({ session, admin }: { session?: SessionState; admin: boolean }) {
 							className="flex flex-wrap items-center justify-between gap-2 py-3"
 						>
 							<div className="min-w-0 flex-1 basis-32 [overflow-wrap:anywhere]">
-								<p className="text-[13px] font-medium">{name}</p>
+								<p className="text-sm font-medium">{name}</p>
 								<code className="text-xs text-muted-foreground">
 									{rule.tool} · {rule.command ?? "*"}
 								</code>

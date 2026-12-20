@@ -6,7 +6,7 @@ export function InteractionSummary({ result }: { result: InteractionResult }) {
 	const { t } = useTranslation();
 	if (result.kind === "plan")
 		return (
-			<div className="flex min-w-0 items-start gap-2 text-[13px] text-muted-foreground">
+			<div className="flex min-w-0 items-start gap-2 text-sm text-muted-foreground">
 				<Compass className="mt-0.5 size-4 shrink-0 text-primary" />
 				<div className="min-w-0 flex-1">
 					<p>{t(`planMode.decisions.${result.decision}`)}</p>
@@ -19,7 +19,7 @@ export function InteractionSummary({ result }: { result: InteractionResult }) {
 			</div>
 		);
 	return (
-		<details className="group/ask text-[13px]">
+		<details className="group/ask text-sm">
 			<summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 text-muted-foreground hover:text-foreground">
 				<MessageCircleQuestion className="size-4 shrink-0 text-primary" />
 				<span className="shrink-0">

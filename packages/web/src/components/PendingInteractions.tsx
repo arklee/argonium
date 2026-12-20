@@ -85,7 +85,7 @@ function Request({
 			<div className={cn("flex items-center gap-1 px-3 py-1.5", !collapsed && "border-b border-border/60 bg-muted/30")}>
 				<button
 					type="button"
-					className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left text-[13px] font-medium outline-ring hover:text-primary"
+					className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left text-sm font-medium outline-ring hover:text-primary"
 					aria-expanded={!collapsed}
 					onClick={() => setCollapsed(!collapsed)}
 				>

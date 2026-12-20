@@ -97,7 +97,7 @@ export function GlobalSearch({
 					<Button
 						variant={caseSensitive ? "secondary" : "ghost"}
 						size="icon-xs"
-						className="h-6 w-6 font-mono text-[11px]"
+						className="h-6 w-6 font-mono text-2xs"
 						title={t("search.caseSensitive")}
 						aria-pressed={caseSensitive}
 						onClick={() => setCaseSensitive((v) => !v)}
@@ -107,7 +107,7 @@ export function GlobalSearch({
 					<Button
 						variant={regex ? "secondary" : "ghost"}
 						size="icon-xs"
-						className="h-6 w-6 font-mono text-[11px]"
+						className="h-6 w-6 font-mono text-2xs"
 						title={t("search.regex")}
 						aria-pressed={regex}
 						onClick={() => setRegex((v) => !v)}

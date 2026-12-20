@@ -297,7 +297,7 @@ function SelectView({ request }: { request: Extract<DialogRequest, { kind: "sele
 							return (
 								<div key={option.value}>
 									{option.group && option.group !== filtered[index - 1]?.group && (
-										<div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">{option.group}</div>
+										<div className="px-2 py-1 text-2xs font-medium text-muted-foreground">{option.group}</div>
 									)}
 									<button
 										type="button"

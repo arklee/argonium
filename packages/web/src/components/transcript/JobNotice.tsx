@@ -94,7 +94,7 @@ export function JobNotice({ item, result }: { item: NoticeItem; result: JobResul
 					className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
 				/>
 			</button>
-			<Collapse open={open} className={cn(PROCESS_DETAIL, "space-y-2 text-[13px]")}>
+			<Collapse open={open} className={cn(PROCESS_DETAIL, "space-y-2 text-sm")}>
 				<JobEvidence result={result} timestamp={item.timestamp} toolCallId={toolCallId} text={item.text} />
 			</Collapse>
 		</div>

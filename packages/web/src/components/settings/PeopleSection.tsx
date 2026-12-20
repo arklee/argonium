@@ -42,7 +42,7 @@ export function PeopleSection() {
 		<>
 			{error && <p className="mb-4 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
 			{!admin && (
-				<p className="mb-6 text-[13px] text-muted-foreground">
+				<p className="mb-6 text-sm text-muted-foreground">
 					{t(roles ? "settings.people.memberNote" : "collab.legacy")}
 				</p>
 			)}
@@ -70,13 +70,12 @@ function ProjectChecks({
 	const home = useApp((s) => s.environment?.homeDir);
 	// Folders someone was given stay listed even after the project left the sidebar.
 	const folders = [...new Set([...projects.map((project) => project.cwd), ...value])];
-	if (folders.length === 0)
-		return <p className="text-[13px] text-muted-foreground">{t("settings.people.noProjects")}</p>;
+	if (folders.length === 0) return <p className="text-sm text-muted-foreground">{t("settings.people.noProjects")}</p>;
 	return (
 		<div className="divide-y rounded-xl border px-3">
 			{folders.map((folder) => (
 				<div key={folder} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-					<span className="min-w-0 flex-1 basis-24 truncate text-[13px]" title={folder}>
+					<span className="min-w-0 flex-1 basis-24 truncate text-sm" title={folder}>
 						{displayPath(folder, home)}
 					</span>
 					<Choice
@@ -172,7 +171,7 @@ function Person({
 					</div>
 					{admin && !user.owner && (
 						<>
-							<div className="flex items-center justify-between gap-6 text-[13px]">
+							<div className="flex items-center justify-between gap-6 text-sm">
 								<span>
 									{t("settings.people.adminSwitch")}
 									<span className="block text-xs text-muted-foreground">{t("settings.people.adminHint")}</span>
@@ -196,7 +195,7 @@ function Person({
 							</div>
 							{!user.admin && (
 								<div>
-									<div className="mb-2 text-[13px]">{t("settings.people.projects")}</div>
+									<div className="mb-2 text-sm">{t("settings.people.projects")}</div>
 									<ProjectChecks
 										value={user.projects}
 										ask={user.askProjects ?? []}
@@ -264,7 +263,7 @@ function Invite({ onError }: { onError: (message: string | undefined) => void })
 							))
 						)}
 					</div>
-					<p className="text-[13px] text-muted-foreground">{t("settings.people.codeFor", { name: pairing.name })}</p>
+					<p className="text-sm text-muted-foreground">{t("settings.people.codeFor", { name: pairing.name })}</p>
 					<div className="font-mono text-2xl tracking-[0.3em] select-all">{pairing.code}</div>
 					{link && <p className="font-mono text-xs break-all text-muted-foreground select-all">{link}</p>}
 					<Button size="sm" variant="outline" onClick={() => setPairing(undefined)}>
@@ -295,7 +294,7 @@ function Invite({ onError }: { onError: (message: string | undefined) => void })
 					</Row>
 					{!admin && (
 						<div className="py-3.5">
-							<div className="mb-2 text-[14px]">{t("settings.people.projects")}</div>
+							<div className="mb-2 text-[length:calc(var(--ui-font-size)+1px)]">{t("settings.people.projects")}</div>
 							<ProjectChecks
 								value={projects}
 								ask={ask}
@@ -304,7 +303,7 @@ function Invite({ onError }: { onError: (message: string | undefined) => void })
 									setAsk(a);
 								}}
 							/>
-							<p className="mt-2 text-[13px] text-muted-foreground">{t("settings.people.projectsHint")}</p>
+							<p className="mt-2 text-sm text-muted-foreground">{t("settings.people.projectsHint")}</p>
 						</div>
 					)}
 					<div className="py-3.5">

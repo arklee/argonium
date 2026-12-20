@@ -194,7 +194,7 @@ export function AskCard({
 				<fieldset className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
 					<legend className="mb-1 w-full">
 						<span className="flex items-start justify-between gap-2">
-							<span className="min-w-0 select-text whitespace-pre-wrap text-[15px] font-semibold leading-snug">
+							<span className="min-w-0 select-text whitespace-pre-wrap text-[length:var(--content-font-size)] font-semibold leading-snug">
 								{prompt.title}
 							</span>
 							{prompt.choices.length > 0 && (
@@ -265,7 +265,7 @@ export function AskCard({
 												<span className="flex flex-wrap items-center gap-1.5">
 													<span className="font-medium leading-snug">{label}</span>
 													{recommended && (
-														<span className="rounded-md bg-primary/10 px-1.5 text-[11px] font-medium text-primary">
+														<span className="rounded-md bg-primary/10 px-1.5 text-2xs font-medium text-primary">
 															{t("ask.recommended")}
 														</span>
 													)}
@@ -410,7 +410,7 @@ export function AskCard({
 					{t("common.cancel")}
 				</Button>
 				{prompt.choices.length > 0 && (
-					<span className="hidden text-[11px] text-muted-foreground @min-[38rem]/request:inline">
+					<span className="hidden text-2xs text-muted-foreground @min-[38rem]/request:inline">
 						{t("ask.shortcutHint")}
 					</span>
 				)}

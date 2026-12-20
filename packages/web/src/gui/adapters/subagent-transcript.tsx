@@ -107,7 +107,7 @@ export function SubagentTranscript({
 			{session && <PendingInteractions session={session} compact={compact} />}
 			<PendingInteractions session={owner} compact={compact} child={{ id, transcript: session }} />
 			{session && (
-				<div className="mx-auto flex w-full max-w-3xl shrink-0 flex-wrap items-center gap-2 border-t px-3 py-2 text-[11px] text-muted-foreground">
+				<div className="mx-auto flex w-full max-w-3xl shrink-0 flex-wrap items-center gap-2 border-t px-3 py-2 text-2xs text-muted-foreground">
 					{session.model && (
 						<span
 							className="max-w-36 truncate font-mono text-foreground/80"

@@ -68,7 +68,7 @@ function Badge() {
 	if (!items.length) return null;
 	const active = items.filter((item) => isActiveSubagent(item.status)).length;
 	return (
-		<span className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-background/80 px-1.5 py-0.25 text-[11px] tabular-nums text-muted-foreground">
+		<span className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-background/80 px-1.5 py-0.25 text-2xs tabular-nums text-muted-foreground">
 			{active > 0 && <Loader2 className="size-2.5 animate-spin text-primary" />}
 			{active > 0 ? `${active}/${items.length}` : items.length}
 		</span>

@@ -277,7 +277,7 @@ function PluginManagement({ status }: { status: PluginsStatus }) {
 											<span className="truncate text-sm font-medium">{displayName}</span>
 											{version && <span className="text-xs text-muted-foreground">v{version}</span>}
 											{hasUpdate && info && (
-												<Badge className="text-[10px]">
+												<Badge className="text-3xs">
 													{t("settings.plugins.updateAvailable", { version: info.latestVersion })}
 												</Badge>
 											)}
@@ -365,7 +365,7 @@ function PluginManagement({ status }: { status: PluginsStatus }) {
 											<PluginIcon icon={item.icon} iconUrl={item.iconUrl} displayName={item.displayName} size={32} />
 											<div className="min-w-0 flex-1">
 												<div className="truncate text-sm font-medium">{item.displayName ?? shortName(item.name)}</div>
-												<div className="flex items-center gap-2 overflow-hidden text-[11px] whitespace-nowrap text-muted-foreground">
+												<div className="flex items-center gap-2 overflow-hidden text-2xs whitespace-nowrap text-muted-foreground">
 													{item.community && (
 														<span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-500">
 															<CheckCircle2 className="size-3" />
@@ -550,13 +550,13 @@ function PluginDetailDialog({
 					<div className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/40 p-3 sm:grid-cols-4">
 						{facts.map((fact) => (
 							<div key={fact.label}>
-								<div className="text-[11px] text-muted-foreground">{fact.label}</div>
+								<div className="text-2xs text-muted-foreground">{fact.label}</div>
 								<div className="mt-0.5 text-xs font-medium">{fact.value}</div>
 							</div>
 						))}
 						{merged.providers && merged.providers.length > 0 && (
 							<div className="col-span-2 border-t pt-2 sm:col-span-4">
-								<div className="text-[11px] text-muted-foreground">{t("settings.plugins.detailProviders")}</div>
+								<div className="text-2xs text-muted-foreground">{t("settings.plugins.detailProviders")}</div>
 								<div className="mt-0.5 font-mono text-xs">{merged.providers.join(", ")}</div>
 							</div>
 						)}

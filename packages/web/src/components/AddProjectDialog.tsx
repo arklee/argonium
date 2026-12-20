@@ -263,7 +263,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 			title={path}
 			onClick={() => go(path)}
 			className={cn(
-				"flex h-8 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground",
+				"flex h-8 shrink-0 items-center gap-2 rounded-lg px-2 text-left text-sm text-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground",
 				current === path && "bg-foreground/[0.08] font-medium text-foreground",
 			)}
 		>
@@ -274,7 +274,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 		</button>
 	);
 	const placeGroup = (label: string) => (
-		<div className="hidden px-2 pt-3 pb-1 text-[11px] font-medium text-muted-foreground sm:block">{label}</div>
+		<div className="hidden px-2 pt-3 pb-1 text-2xs font-medium text-muted-foreground sm:block">{label}</div>
 	);
 
 	return (
@@ -331,7 +331,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 											type="button"
 											onClick={() => go(crumb.path)}
 											className={cn(
-												"rounded-md px-1.5 py-1 text-[13px] whitespace-nowrap transition-colors hover:bg-foreground/[0.06]",
+												"rounded-md px-1.5 py-1 text-sm whitespace-nowrap transition-colors hover:bg-foreground/[0.06]",
 												last ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
 											)}
 										>
@@ -381,7 +381,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 							autoFocus
 							spellCheck={false}
 							autoComplete="off"
-							className="h-8 w-full rounded-lg bg-foreground/[0.05] pr-2.5 pl-8 text-[13px] outline-none transition-colors placeholder:text-muted-foreground/70 focus:bg-foreground/[0.07]"
+							className="h-8 w-full rounded-lg bg-foreground/[0.05] pr-2.5 pl-8 text-sm outline-none transition-colors placeholder:text-muted-foreground/70 focus:bg-foreground/[0.07]"
 						/>
 					</div>
 
@@ -425,7 +425,7 @@ function FolderPicker({ showHidden, onToggleHidden }: { showHidden: boolean; onT
 											onKeyDown={(e) => e.key === "Enter" && go(entry.path)}
 											onMouseMove={() => !isActive && setActive(entry.path)}
 											className={cn(
-												"group flex h-9 cursor-default items-center gap-2.5 rounded-lg pr-1.5 pl-2.5 text-[13.5px]",
+												"group flex h-9 cursor-default items-center gap-2.5 rounded-lg pr-1.5 pl-2.5 text-sm",
 												isActive && "bg-foreground/[0.06]",
 											)}
 										>

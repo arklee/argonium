@@ -90,7 +90,7 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 		for (const { call } of failed) setItemOpen(id, `call:${call.toolCallId}`, true);
 	};
 	return (
-		<div data-activity="" className="text-[12.5px]">
+		<div data-activity="" className="text-xs">
 			<div className="flex min-h-8 items-center gap-2">
 				<button
 					type="button"

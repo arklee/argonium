@@ -64,13 +64,34 @@ describe("getFonts legacy migration", () => {
 		expect(getFonts().text).toEqual({ family: "Geist", size: 15 });
 	});
 
-	it("reads the current layout as is, including sizes of 13", () => {
-		save({ text: { family: "", size: 13 }, code: { family: "", size: 13 } });
-		expect(getFonts()).toEqual({ text: { family: "", size: 13 }, code: { family: "", size: 13 } });
+	it("preserves the visible conversation size when saving an older density again", () => {
+		save({ text: { family: "Inter", size: 15 }, code: { family: "", size: 14 } });
+		expect(densityForFonts(getFonts())).toBe("comfortable");
+		setFont("code", { family: "Menlo", size: 14 });
+		expect(getFonts().text).toEqual({ family: "Inter", size: 16 });
+		expect(getFonts().code).toEqual({ family: "Menlo", size: 14 });
 	});
 });
 
 describe("text density presets", () => {
+	it.each([
+		["compact", 12, 14, 22, 10, 12, 18],
+		["standard", 13, 15, 25, 12, 13, 20],
+		["comfortable", 13, 16, 27, 13, 14, 22],
+		["spacious", 14, 17, 29, 14, 15, 23],
+	] as const)("applies %s typography", (density, ui, text, line, gap, code, codeLine) => {
+		const vars = new Map<string, string>();
+		vi.stubGlobal("document", { documentElement: { style: { setProperty: vars.set.bind(vars) } } });
+		setTextDensity(density);
+		expect(densityForFonts(getFonts())).toBe(density);
+		expect(vars.get("--ui-font-size")).toBe(`${ui}px`);
+		expect(vars.get("--content-font-size")).toBe(`${text}px`);
+		expect(Number(vars.get("--content-line-height")) * text).toBeCloseTo(line);
+		expect(vars.get("--paragraph-gap")).toBe(`${gap}px`);
+		expect(vars.get("--code-font-size")).toBe(`${code}px`);
+		expect(vars.get("--code-line-height")).toBe(`${codeLine}px`);
+	});
+
 	it("maps presets symmetrically and preserves custom font families", () => {
 		setFont("text", { family: "Inter", size: DEFAULT_SIZE.text });
 		setTextDensity("comfortable");

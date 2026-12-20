@@ -171,7 +171,7 @@ function JobStatus({ job, compact, detail }: { job: SessionJob; compact?: boolea
 	return (
 		<span
 			className={cn(
-				"flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground",
+				"flex shrink-0 items-center gap-2 text-2xs text-muted-foreground",
 				job.status === "failed" && "text-destructive",
 			)}
 		>
@@ -306,7 +306,7 @@ export function JobsPanel() {
 										>
 											<JobIcon job={job} />
 											<span className="min-w-0 space-y-1">
-												<code title={job.command} className="block truncate text-[13px]">
+												<code title={job.command} className="block truncate fs-code">
 													{job.command}
 												</code>
 												<JobStatus job={job} />

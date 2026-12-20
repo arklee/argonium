@@ -336,7 +336,7 @@ function WebSearchTrailing({ view }: { view: ToolView }) {
 				{sources.slice(0, 3).map((source) => (
 					<span
 						key={source.url}
-						className="-ml-1 flex size-4 items-center justify-center rounded-full border border-background bg-muted text-[9px] font-medium uppercase text-muted-foreground first:ml-0"
+						className="-ml-1 flex size-4 items-center justify-center rounded-full border border-background bg-muted text-[length:calc(var(--ui-font-size)-4px)] font-medium uppercase text-muted-foreground first:ml-0"
 					>
 						{hostOf(source.url).charAt(0)}
 					</span>
@@ -503,7 +503,7 @@ function RunLine({
 					</span>
 				)}
 			</span>
-			<span className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums">
+			<span className="flex shrink-0 items-center gap-2 text-2xs tabular-nums">
 				{run.model && (
 					<span className="hidden max-w-32 truncate font-mono sm:inline" title={run.model}>
 						{run.model.includes("/") ? run.model.slice(run.model.indexOf("/") + 1) : run.model}
@@ -590,7 +590,7 @@ function AgentLine({ view, fallback }: { view: ToolView; fallback: ReactNode }) 
 						type="button"
 						variant="ghost"
 						size="xs"
-						className="h-5 shrink-0 px-1.5 text-[11px] text-muted-foreground"
+						className="h-5 shrink-0 px-1.5 text-2xs text-muted-foreground"
 						title={t("subagents.toBackgroundHint")}
 						onClick={() => links.background?.(record)}
 					>
@@ -617,7 +617,7 @@ function AgentLine({ view, fallback }: { view: ToolView; fallback: ReactNode }) 
 				)}
 			</span>
 			{record.delivery === "held" && (
-				<span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-600 dark:text-amber-400">
+				<span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-px text-3xs font-medium text-amber-600 dark:text-amber-400">
 					{t("subagents.delivery.held")}
 				</span>
 			)}

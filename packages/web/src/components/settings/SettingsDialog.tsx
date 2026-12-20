@@ -200,7 +200,7 @@ export function SettingsContent() {
 	return (
 		<>
 			<nav className="flex w-13 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border/70 bg-sidebar px-2 py-4 sm:w-[224px] sm:px-3">
-				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-3 text-[15px] font-semibold tracking-[-0.015em] text-sidebar-foreground">
+				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-3 text-[length:calc(var(--ui-font-size)+2px)] font-semibold tracking-[-0.015em] text-sidebar-foreground">
 					{t("settings.title")}
 				</div>
 				<div className="relative mb-3 max-sm:hidden">
@@ -243,7 +243,7 @@ export function SettingsContent() {
 					.map(({ group, items }, groupIndex) => (
 						<div key={group} className={cn("flex flex-col gap-0.5", groupIndex === 0 ? "mt-1" : "mt-3.5")}>
 							{groupIndex > 0 && <div className="mx-2 my-1 border-t border-border/60 sm:hidden" />}
-							<div className="max-sm:hidden px-2.5 pb-1 text-[11.5px] font-medium text-muted-foreground/80">
+							<div className="max-sm:hidden px-2.5 pb-1 text-xs font-medium text-muted-foreground/80">
 								{t(`settings.groups.${group}`)}
 							</div>
 							{items.map(({ id, icon: Icon, title }) => {
@@ -256,7 +256,7 @@ export function SettingsContent() {
 										onClick={() => setSection(id)}
 										aria-current={active ? "page" : undefined}
 										className={cn(
-											"group/nav flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+											"group/nav flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-left text-sm outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring",
 											active
 												? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] ring-1 ring-foreground/[0.05] dark:ring-white/[0.07]"
 												: "text-sidebar-foreground/75 hover:bg-foreground/[0.045] hover:text-sidebar-foreground dark:hover:bg-white/[0.05]",
@@ -287,8 +287,8 @@ export function SettingsContent() {
 				<div key={current?.id} className="min-h-0 flex-1 overflow-y-auto">
 					<div className="@container/settings mx-auto max-w-[680px] px-5 pt-8 pb-12 sm:px-9">
 						<header className="mb-6 pr-8">
-							<h2 className="text-[20px] leading-7 font-semibold tracking-[-0.02em]">{current?.title}</h2>
-							<DialogDescription className="mt-1 text-[13px] leading-5">{current?.description}</DialogDescription>
+							<h2 className="text-xl leading-7 font-semibold tracking-[-0.02em]">{current?.title}</h2>
+							<DialogDescription className="mt-1 text-sm leading-5">{current?.description}</DialogDescription>
 						</header>
 						{Content && <Content />}
 					</div>
@@ -424,7 +424,7 @@ function DefaultModel() {
 			placeholder={t("settings.general.notSet")}
 			onChange={(defaultModel) => void updatePi({ defaultModel })}
 			manageProviders={false}
-			className="max-w-64 rounded-lg text-[13.5px] hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]"
+			className="max-w-64 rounded-lg text-sm hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]"
 		/>
 	);
 }

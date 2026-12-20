@@ -225,7 +225,7 @@ export function SubagentsSection() {
 			<fieldset disabled={locked} className={cn("min-w-0", locked && "opacity-60")}>
 				<section className="mb-6 last:mb-0">
 					<div className="mb-2 flex items-center justify-between gap-2">
-						<h3 className="text-[13px] font-medium text-muted-foreground">{t("settings.subagents.agentsTitle")}</h3>
+						<h3 className="text-sm font-medium text-muted-foreground">{t("settings.subagents.agentsTitle")}</h3>
 						{canManage && (
 							<Button type="button" variant="outline" size="sm" onClick={() => setEditor({ mode: "create" })}>
 								<Plus className="size-3.5" />
@@ -273,22 +273,22 @@ export function SubagentsSection() {
 														className="text-sm font-medium"
 													/>
 													{agent.displayName && (
-														<span className="font-mono text-[11px] text-muted-foreground">{agent.name}</span>
+														<span className="font-mono text-2xs text-muted-foreground">{agent.name}</span>
 													)}
-													<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+													<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
 														{agent.builtin
 															? t("settings.subagents.source.builtin")
 															: t(`settings.subagents.source.${agent.source}`)}
 													</span>
 													{isModifiedBuiltin && (
-														<span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
+														<span className="rounded bg-primary/10 px-1.5 py-0.5 text-2xs font-medium text-primary">
 															{customizeCapable
 																? t("settings.subagents.modifiedBadge")
 																: t("settings.subagents.customizedBadge")}
 														</span>
 													)}
 													{disabled && (
-														<span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+														<span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
 															{t("settings.subagents.disabledBadge")}
 														</span>
 													)}
@@ -296,7 +296,7 @@ export function SubagentsSection() {
 												{agent.description && (
 													<p className="mt-1 text-xs leading-relaxed text-muted-foreground">{agent.description}</p>
 												)}
-												<div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
+												<div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-muted-foreground">
 													<span className="font-mono">
 														{agent.tools?.join(", ") || t("settings.subagents.allTools")}
 													</span>
@@ -307,7 +307,7 @@ export function SubagentsSection() {
 													{agent.permissionMode === "read-only" && <span>{t("chat.readOnly")}</span>}
 												</div>
 												{isProject && canManage && (
-													<p className="mt-1 text-[11px] text-muted-foreground">
+													<p className="mt-1 text-2xs text-muted-foreground">
 														{t("settings.subagents.projectReadOnlyHint")}
 													</p>
 												)}
@@ -594,7 +594,7 @@ export function SubagentEditorDialog({
 								spellCheck={false}
 							/>
 							{isBuiltinEdit && (
-								<p className="text-[11px] text-muted-foreground">{t("settings.subagents.editor.nameBuiltinHint")}</p>
+								<p className="text-2xs text-muted-foreground">{t("settings.subagents.editor.nameBuiltinHint")}</p>
 							)}
 						</div>
 
@@ -684,7 +684,7 @@ export function SubagentEditorDialog({
 										className="font-mono text-xs"
 										spellCheck={false}
 									/>
-									<p className="text-[11px] text-muted-foreground">{t("settings.subagents.editor.toolsCustomHint")}</p>
+									<p className="text-2xs text-muted-foreground">{t("settings.subagents.editor.toolsCustomHint")}</p>
 								</div>
 							)}
 						</div>
@@ -734,7 +734,7 @@ export function SubagentEditorDialog({
 								<div className="flex items-center justify-between gap-4">
 									<div className="min-w-0">
 										<div className="text-xs font-medium">{t("settings.subagents.editor.inheritContext")}</div>
-										<div className="text-[11px] text-muted-foreground">
+										<div className="text-2xs text-muted-foreground">
 											{t("settings.subagents.editor.inheritContextDesc")}
 										</div>
 									</div>

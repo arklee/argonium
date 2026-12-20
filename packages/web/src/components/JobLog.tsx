@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { parseAnsi } from "@/lib/ansi";
+import { readTerminalFont } from "@/lib/fonts";
 import { getClient, useApp } from "@/stores/app";
 
 const maxChars = 256 * 1024;
@@ -33,12 +34,20 @@ export function JobLog({ sessionId, jobId, tty }: { sessionId: string; jobId: st
 					cols: 100,
 					rows: 30,
 					scrollback: 4000,
-					fontSize: 12,
+					...readTerminalFont(),
 					theme: { background: "#18181b", foreground: "#e4e4e7" },
 				})
 			: undefined;
 		element.replaceChildren();
 		terminal?.open(element);
+		const fonts =
+			terminal &&
+			new MutationObserver(() => {
+				const font = readTerminalFont();
+				if (font.fontFamily !== terminal.options.fontFamily || font.fontSize !== terminal.options.fontSize)
+					terminal.options = font;
+			});
+		fonts?.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
 		text.current = "";
 
 		setPartial(false);
@@ -81,6 +90,7 @@ export function JobLog({ sessionId, jobId, tty }: { sessionId: string; jobId: st
 		return () => {
 			closed = true;
 			clearTimeout(timer);
+			fonts?.disconnect();
 			terminal?.dispose();
 		};
 	}, [connected, sessionId, jobId, tty, error]);
@@ -133,7 +143,7 @@ export function JobLog({ sessionId, jobId, tty }: { sessionId: string; jobId: st
 			<div className="relative min-h-0 flex-1 bg-zinc-900 text-zinc-200">
 				<div
 					ref={viewport}
-					className="absolute inset-0 select-text overflow-auto p-3 font-mono text-xs leading-5 break-all whitespace-pre-wrap [&_.xterm]:w-max"
+					className="fs-code absolute inset-0 select-text overflow-auto p-3 font-mono leading-(--code-line-height) break-all whitespace-pre-wrap [&_.xterm]:w-max"
 				/>
 				{!hasOutput && !error && (
 					<span className="pointer-events-none absolute top-3 left-3 text-xs text-zinc-400">{t("jobs.noOutput")}</span>

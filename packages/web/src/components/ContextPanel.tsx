@@ -45,7 +45,7 @@ function BreakdownRow({ name, group }: { name: Category; group?: ContextBreakdow
 				disabled={!canOpen}
 				onClick={() => setExpanded(!expanded)}
 				className={cn(
-					"flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left text-[13px] enabled:hover:bg-muted",
+					"flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left text-sm enabled:hover:bg-muted",
 					!group && "text-muted-foreground",
 				)}
 			>
@@ -109,10 +109,13 @@ function SessionContext({ session }: { session: SessionState }) {
 		<div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
 			<div className="mx-auto max-w-md space-y-4">
 				<div className="rounded-xl border border-border/75 bg-card p-4 shadow-2xs dark:bg-white/[0.02]">
-					<h2 className="text-[13px] font-medium text-muted-foreground">{t("context.window")}</h2>
+					<h2 className="text-sm font-medium text-muted-foreground">{t("context.window")}</h2>
 					<div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
 						<span
-							className={cn("text-[26px] font-semibold tracking-tight tabular-nums", used >= 90 && "text-destructive")}
+							className={cn(
+								"text-[length:calc(var(--ui-font-size)*2)] font-semibold tracking-tight tabular-nums",
+								used >= 90 && "text-destructive",
+							)}
 						>
 							{windowSize ? formatPercent(used, 1) : "—"}
 						</span>
@@ -154,10 +157,10 @@ function SessionContext({ session }: { session: SessionState }) {
 						)}
 					</div>
 				) : !snapshot.categories.length ? (
-					<p className="px-1 text-[13px] text-muted-foreground">{t("context.empty")}</p>
+					<p className="px-1 text-sm text-muted-foreground">{t("context.empty")}</p>
 				) : (
 					<section className="space-y-2">
-						<h3 className="px-1 text-[12.5px] font-medium text-muted-foreground">{t("context.composition")}</h3>
+						<h3 className="px-1 text-xs font-medium text-muted-foreground">{t("context.composition")}</h3>
 						<div className="rounded-xl border border-border/75 bg-card px-2 py-1.5 shadow-2xs dark:bg-white/[0.02]">
 							{categories.map((k) => (
 								<BreakdownRow key={k} name={k} group={groups.get(k)} />
@@ -168,7 +171,7 @@ function SessionContext({ session }: { session: SessionState }) {
 				)}
 				{auto && (
 					<section className="space-y-2.5 rounded-xl border border-border/75 bg-card p-4 shadow-2xs dark:bg-white/[0.02]">
-						<div className="flex items-center justify-between gap-3 text-[13px] font-medium">
+						<div className="flex items-center justify-between gap-3 text-sm font-medium">
 							{t("context.auto")}
 							<span className="text-xs text-muted-foreground">
 								{!auto.enabled

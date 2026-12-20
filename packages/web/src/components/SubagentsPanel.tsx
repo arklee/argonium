@@ -101,7 +101,7 @@ function LegacyRunRow({ run, selected, onOpen }: { run: SubagentRunItem; selecte
 					<SubagentRunBadge run={run} />
 					<span className="min-w-0 flex-1 truncate font-medium text-foreground">{firstLine || statusText}</span>
 					{run.durationMs ? (
-						<span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+						<span className="shrink-0 tabular-nums text-2xs text-muted-foreground">
 							{formatDuration(run.durationMs)}
 						</span>
 					) : null}
@@ -109,14 +109,14 @@ function LegacyRunRow({ run, selected, onOpen }: { run: SubagentRunItem; selecte
 				</div>
 				{metaParts.length > 0 && (
 					<div
-						className="truncate text-[11px] text-muted-foreground"
+						className="truncate text-2xs text-muted-foreground"
 						title={run.model ? `${run.model} · ${metaParts.join(" · ")}` : metaParts.join(" · ")}
 					>
 						{metaParts.join(" · ")}
 					</div>
 				)}
 				{run.status === "failed" && run.error && (
-					<div className="truncate text-[11px] text-destructive" title={run.error}>
+					<div className="truncate text-2xs text-destructive" title={run.error}>
 						{run.error}
 					</div>
 				)}
@@ -145,7 +145,7 @@ function SubagentRows({
 				return (
 					<div key={entry.id} className={cn("px-2 pb-0.5", index === 0 && "pt-2")}>
 						{heading && (
-							<div className={cn("px-2.5 pb-1 text-[11px] font-medium text-muted-foreground", !running && "pt-2.5")}>
+							<div className={cn("px-2.5 pb-1 text-2xs font-medium text-muted-foreground", !running && "pt-2.5")}>
 								{t(running ? "tools.subagent.sectionRunning" : "tools.subagent.sectionFinished")}
 							</div>
 						)}
@@ -179,7 +179,7 @@ function ListView({
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
-			<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 text-[11px] text-muted-foreground">
+			<div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 text-2xs text-muted-foreground">
 				<span>
 					{active.length > 0
 						? t("tools.subagent.panelSummaryActive", { running: active.length, finished: finished.length })
@@ -190,7 +190,7 @@ function ListView({
 						type="button"
 						variant="ghost"
 						size="xs"
-						className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+						className="h-5 px-1.5 text-2xs text-muted-foreground hover:text-destructive"
 						onClick={stopAll}
 					>
 						<Square className="mr-1 size-2 fill-current" />
@@ -199,14 +199,14 @@ function ListView({
 				)}
 			</div>
 			{heldCount > 0 && (
-				<div className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+				<div className="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-2xs text-muted-foreground">
 					<Inbox className="size-3.5 shrink-0" />
 					<span className="min-w-0 flex-1 truncate">{t("subagents.dock.held", { count: heldCount })}</span>
 					<Button
 						type="button"
 						variant="outline"
 						size="xs"
-						className="h-6 px-2 text-[11px]"
+						className="h-6 px-2 text-2xs"
 						disabled={busy || !deliver}
 						onClick={deliver}
 					>
@@ -267,7 +267,7 @@ function SubagentTabStrip({
 				type="button"
 				variant="ghost"
 				size="xs"
-				className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground"
+				className="h-6 shrink-0 gap-1 px-1.5 text-2xs text-muted-foreground"
 				title={t("tools.subagent.showList")}
 				aria-label={t("tools.subagent.showList")}
 				onClick={onShowList}
@@ -291,7 +291,7 @@ function SubagentTabStrip({
 						title={tab.title || tab.label}
 						onClick={tab.onSelect}
 						className={cn(
-							"flex h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] transition-colors",
+							"flex h-6 max-w-40 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-2xs transition-colors",
 							tab.selected
 								? "bg-foreground/10 text-foreground"
 								: "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
@@ -365,7 +365,7 @@ export function SubagentsPanel({
 				{main ? (
 					<SubagentFacts record={selected} />
 				) : selected.round && selected.round > 1 ? (
-					<span className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">
+					<span className="shrink-0 rounded bg-muted px-1.5 py-px text-3xs text-muted-foreground">
 						{t("subagents.round", { round: selected.round })}
 					</span>
 				) : null}

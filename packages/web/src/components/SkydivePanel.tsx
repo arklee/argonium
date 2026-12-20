@@ -143,7 +143,7 @@ function SkydiveControls({ accounts }: { accounts: AiServiceChoice[] }) {
 					/>
 				</Row>
 			) : (
-				<p className="pt-3 text-[13px] leading-5 text-muted-foreground">{t("login")}</p>
+				<p className="pt-3 text-sm leading-5 text-muted-foreground">{t("login")}</p>
 			)}
 			<div className="space-y-3">
 				{source && (
@@ -162,10 +162,10 @@ function SkydiveControls({ accounts }: { accounts: AiServiceChoice[] }) {
 					</Row>
 				)}
 				{source && mode !== "read" && (
-					<p className="text-[13px] leading-5">{t(mode === "guide" ? "guideHint" : "controlHint")}</p>
+					<p className="text-sm leading-5">{t(mode === "guide" ? "guideHint" : "controlHint")}</p>
 				)}
 				{source && !phase && (
-					<div className="space-y-1 text-[13px] leading-5 text-muted-foreground">
+					<div className="space-y-1 text-sm leading-5 text-muted-foreground">
 						<p>{t(capture ? "notice" : "noDisplay")}</p>
 						<p>{t("usage")}</p>
 					</div>
@@ -173,7 +173,7 @@ function SkydiveControls({ accounts }: { accounts: AiServiceChoice[] }) {
 				{source && (
 					<div className="flex flex-wrap items-center justify-end gap-2">
 						{(phase || result) && (
-							<p role="status" className="min-w-40 flex-1 text-[13px] leading-5">
+							<p role="status" className="min-w-40 flex-1 text-sm leading-5">
 								{t(phase ?? result!)}
 							</p>
 						)}

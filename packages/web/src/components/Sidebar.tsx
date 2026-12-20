@@ -428,7 +428,7 @@ function CollapsedProjectStatus({ sessions }: { sessions: SessionSummary[] }) {
 		return running ? ("running" as const) : ("idle" as const);
 	});
 	return (
-		<span className="mr-1 flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground/70">
+		<span className="mr-1 flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground/70">
 			{status === "awaiting" ? (
 				<span
 					role="img"
@@ -592,12 +592,14 @@ export function Sidebar() {
 						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
 					>
 						<Mark className="size-4 text-foreground/90 @max-[248px]/sidebar:hidden" />
-						<span className="text-[14.5px] font-semibold tracking-[-0.015em] text-sidebar-foreground">Argonium</span>
+						<span className="text-[length:calc(var(--ui-font-size)+2px)] font-semibold tracking-[-0.015em] text-sidebar-foreground">
+							Argonium
+						</span>
 					</div>
 					<div className="space-y-2 px-3 pt-1 pb-3">
 						<button
 							type="button"
-							className="flex h-9 w-full items-center gap-2 rounded-lg bg-card px-3 text-[13px] font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-foreground/[0.06] transition-[background-color,box-shadow,transform] duration-150 hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.08)] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-white/[0.06] dark:ring-white/[0.08] dark:hover:bg-white/[0.09]"
+							className="flex h-9 w-full items-center gap-2 rounded-lg bg-card px-3 text-sm font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-foreground/[0.06] transition-[background-color,box-shadow,transform] duration-150 hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.08)] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-white/[0.06] dark:ring-white/[0.08] dark:hover:bg-white/[0.09]"
 							aria-label={t("common.newSession")}
 							title={t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
 							onClick={() => {
@@ -608,7 +610,7 @@ export function Sidebar() {
 						>
 							<SquarePen className="size-3.5 text-foreground/75" />
 							{t("common.newSession")}
-							<kbd className="ml-auto rounded-md bg-foreground/[0.045] px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground/80">
+							<kbd className="ml-auto rounded-md bg-foreground/[0.045] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground/80">
 								{shortcutLabels.newSession}
 							</kbd>
 						</button>
@@ -786,7 +788,7 @@ export function Sidebar() {
 															}}
 															onDragEnd={endDrag}
 															className={cn(
-																"flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium tracking-[-0.005em] text-muted-foreground/85 transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+																"flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium tracking-[-0.005em] text-muted-foreground/85 transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
 																(canMoveUp || canMoveDown) && "cursor-grab",
 															)}
 															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}

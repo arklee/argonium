@@ -8,12 +8,13 @@ export type FontRole = "text" | "code";
 export type TextDensity = "compact" | "standard" | "comfortable" | "spacious";
 
 export const TEXT_DENSITIES: readonly TextDensity[] = ["compact", "standard", "comfortable", "spacious"];
-export const TEXT_DENSITY_PRESETS: Record<TextDensity, { text: number; code: number; lineHeight: number }> = {
-	compact: { text: 13, code: 12, lineHeight: 1.64 },
-	standard: { text: 14, code: 13, lineHeight: 1.72 },
-	comfortable: { text: 15, code: 14, lineHeight: 1.78 },
-	spacious: { text: 16, code: 15, lineHeight: 1.84 },
-};
+/** All values in CSS pixels, including the actual conversation and composer size. */
+export const TEXT_DENSITY_PRESETS = {
+	compact: { ui: 12, text: 14, lineHeight: 22, paragraph: 10, code: 12, codeLineHeight: 18 },
+	standard: { ui: 13, text: 15, lineHeight: 25, paragraph: 12, code: 13, codeLineHeight: 20 },
+	comfortable: { ui: 13, text: 16, lineHeight: 27, paragraph: 13, code: 14, codeLineHeight: 22 },
+	spacious: { ui: 14, text: 17, lineHeight: 29, paragraph: 14, code: 15, codeLineHeight: 23 },
+} satisfies Record<TextDensity, Record<string, number>>;
 
 export interface FontPref {
 	/** CSS font-family list; empty means the default stack. */
@@ -50,7 +51,8 @@ const platform =
 		: ((navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform ??
 			navigator.platform);
 export const DEFAULT_FAMILY = systemFonts(platform);
-export const DEFAULT_SIZE: Record<FontRole, number> = { text: 14, code: 13 };
+const standard = TEXT_DENSITY_PRESETS.standard;
+export const DEFAULT_SIZE: Record<FontRole, number> = { text: standard.text, code: standard.code };
 
 /** Families offered in the settings list (any installed font can still be typed). */
 export const FONT_SUGGESTIONS: Record<FontRole, string[]> = {
@@ -108,8 +110,11 @@ export function getFonts(): FontPrefs {
 			const value = stored[source];
 			if (typeof value?.family === "string") prefs[role].family = value.family.trim();
 			const keepsOldDefault = legacy && value?.size === LEGACY_DEFAULT_SIZE[source as keyof typeof LEGACY_DEFAULT_SIZE];
-			if (typeof value?.size === "number" && !keepsOldDefault)
-				prefs[role].size = clampFontSize(value.size, DEFAULT_SIZE[role]);
+			if (typeof value?.size === "number" && !keepsOldDefault) {
+				// Before v2 the conversation CSS added 1px to the stored text size.
+				const offset = source === "text" && !("version" in stored) ? 1 : 0;
+				prefs[role].size = clampFontSize(value.size + offset, DEFAULT_SIZE[role]);
+			}
 		}
 	} catch {
 		// Unavailable storage or bad JSON: defaults.
@@ -129,13 +134,6 @@ export function familyStack(role: FontRole, family: string): string {
 	return `${names.join(", ")}, ${DEFAULT_FAMILY[role]}`;
 }
 
-export function lineHeightForSize(size: number): number {
-	if (size <= 13) return TEXT_DENSITY_PRESETS.compact.lineHeight;
-	if (size === 14) return TEXT_DENSITY_PRESETS.standard.lineHeight;
-	if (size === 15) return TEXT_DENSITY_PRESETS.comfortable.lineHeight;
-	return TEXT_DENSITY_PRESETS.spacious.lineHeight;
-}
-
 export function densityForFonts(prefs: FontPrefs): TextDensity | undefined {
 	return TEXT_DENSITIES.find(
 		(density) =>
@@ -147,20 +145,40 @@ export function applyFonts(prefs: FontPrefs = getFonts()): void {
 	if (typeof document === "undefined") return;
 	const style = document.documentElement.style;
 	const textFont = familyStack("text", prefs.text.family);
+	const presets = Object.values(TEXT_DENSITY_PRESETS);
+	const text = prefs.text.size;
+	const code = prefs.code.size;
+	const body = presets.find((p) => p.text === text);
+	const mono = presets.find((p) => p.code === code);
 	style.setProperty("--ui-font", textFont);
 	style.setProperty("--content-font", textFont);
-	style.setProperty("--content-font-size", `${prefs.text.size}px`);
-	style.setProperty("--ui-font-size", `${Math.max(MIN_FONT_SIZE, prefs.text.size - 1)}px`);
-	style.setProperty("--content-line-height", String(lineHeightForSize(prefs.text.size)));
+	style.setProperty("--content-font-size", `${text}px`);
+	style.setProperty("--ui-font-size", `${body?.ui ?? Math.max(MIN_FONT_SIZE, text - 3)}px`);
+	// Unitless leading scales with smaller Markdown embedded in panels.
+	style.setProperty(
+		"--content-line-height",
+		String(body ? body.lineHeight / text : standard.lineHeight / standard.text),
+	);
+	style.setProperty("--paragraph-gap", `${body?.paragraph ?? Math.round(text * 0.8)}px`);
 	style.setProperty("--code-font", familyStack("code", prefs.code.family));
-	style.setProperty("--code-font-size", `${prefs.code.size}px`);
+	style.setProperty("--code-font-size", `${code}px`);
+	style.setProperty("--code-line-height", `${mono?.codeLineHeight ?? Math.round(code * 1.55)}px`);
+}
+
+/** xterm draws its own cells rather than inheriting the surrounding CSS. */
+export function readTerminalFont() {
+	const style = getComputedStyle(document.documentElement);
+	return {
+		fontFamily: style.getPropertyValue("--code-font").trim() || "monospace",
+		fontSize: Number.parseFloat(style.getPropertyValue("--code-font-size")) || DEFAULT_SIZE.code,
+	};
 }
 
 function saveFonts(prefs: FontPrefs): FontPrefs {
 	try {
 		const isDefault = FONT_ROLES.every((r) => !prefs[r].family && prefs[r].size === DEFAULT_SIZE[r]);
 		if (isDefault) localStorage.removeItem(storageKey);
-		else localStorage.setItem(storageKey, JSON.stringify(prefs));
+		else localStorage.setItem(storageKey, JSON.stringify({ version: 2, ...prefs }));
 		// The single text size it replaces no longer applies.
 		localStorage.removeItem(legacyKey);
 	} catch {

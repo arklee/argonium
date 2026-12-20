@@ -63,7 +63,7 @@ export function InteractionCard({
 				{interaction.subagent && (
 					<span
 						className={cn(
-							"shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-normal",
+							"shrink-0 rounded px-1.5 py-0.5 font-mono text-2xs font-normal",
 							!badgeBg && "bg-muted text-muted-foreground",
 						)}
 						style={badgeBg ? { backgroundColor: badgeBg, color: agentColorText(badgeBg) } : undefined}

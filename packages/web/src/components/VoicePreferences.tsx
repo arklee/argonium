@@ -194,7 +194,7 @@ export function VoiceSettings({ configureVoice }: { configureVoice: () => void }
 			<Collapsible className="border-t border-foreground/[0.06]">
 				<div className="flex flex-wrap items-center justify-between gap-x-3 py-2">
 					{advanced && (
-						<CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-2 text-[13px] text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+						<CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-2 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
 							<ChevronRight className="size-3.5 motion-safe:transition-transform group-data-[state=open]:rotate-90" />
 							{t("advanced")}
 						</CollapsibleTrigger>
@@ -227,7 +227,7 @@ export function VoiceSettings({ configureVoice }: { configureVoice: () => void }
 					</CollapsibleContent>
 				)}
 			</Collapsible>
-			<p className="flex gap-2 text-[13px] leading-5 text-muted-foreground">
+			<p className="flex gap-2 text-sm leading-5 text-muted-foreground">
 				<Info className="mt-0.5 size-3.5 shrink-0" />
 				{t("notice")}
 			</p>

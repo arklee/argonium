@@ -83,7 +83,7 @@ export function JsonFileEditor({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="flex h-[min(760px,90vh)] flex-col gap-0 p-0 sm:max-w-3xl">
 				<div className="border-b px-6 py-4 pr-12">
-					<DialogTitle className="text-base">{t("settings.modelsJson.title", { file: fileName })}</DialogTitle>
+					<DialogTitle>{t("settings.modelsJson.title", { file: fileName })}</DialogTitle>
 					<DialogDescription className="truncate font-mono text-xs" title={loaded?.path}>
 						{loaded?.path ?? fileName}
 					</DialogDescription>

@@ -214,7 +214,7 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 			</div>
 			{expanded && (
 				<div className="space-y-1 border-t bg-background/50 px-3 py-2 [overflow-wrap:anywhere]">
-					{state.explanation && <p className="mb-1.5 text-[11px] text-muted-foreground">{state.explanation}</p>}
+					{state.explanation && <p className="mb-1.5 text-2xs text-muted-foreground">{state.explanation}</p>}
 					{visible.map((item, idx) => (
 						<div
 							key={item.id ?? start + idx}

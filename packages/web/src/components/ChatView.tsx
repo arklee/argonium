@@ -71,7 +71,7 @@ function Frame({ session }: { session: SessionState }) {
 				>
 					{!empty && (
 						<div
-							className="hidden max-w-[30%] items-center gap-2 text-[12.5px] text-muted-foreground/85 @md/header:flex"
+							className="hidden max-w-[30%] items-center gap-2 text-xs text-muted-foreground/85 @md/header:flex"
 							title={displayPath(session.cwd, environment?.homeDir)}
 						>
 							<ProjectIcon className="size-3.5 shrink-0" />
@@ -94,7 +94,7 @@ function Frame({ session }: { session: SessionState }) {
 								title={[t("sessionMenu.clickToRename"), displayPath(session.cwd, environment?.homeDir)]
 									.filter(Boolean)
 									.join("\n")}
-								className="-ml-2 inline-flex max-w-full items-center rounded-lg px-2 py-1 text-left text-[13.5px] font-medium tracking-[-0.01em] text-foreground transition-colors hover:bg-foreground/[0.05]"
+								className="-ml-2 inline-flex max-w-full items-center rounded-lg px-2 py-1 text-left text-sm font-medium tracking-[-0.01em] text-foreground transition-colors hover:bg-foreground/[0.05]"
 							>
 								<span className="truncate">{headerTitle || t("common.untitledSession")}</span>
 							</button>
@@ -162,7 +162,7 @@ function Frame({ session }: { session: SessionState }) {
 
 						<PendingInteractions session={session} />
 						{!session.readOnly && !mayWork && (
-							<div className="mx-auto mb-4 flex w-full max-w-3xl items-center gap-2.5 rounded-2xl bg-foreground/[0.04] px-4 py-3 text-[13px] text-muted-foreground">
+							<div className="mx-auto mb-4 flex w-full max-w-3xl items-center gap-2.5 rounded-2xl bg-foreground/[0.04] px-4 py-3 text-sm text-muted-foreground">
 								<Eye className="size-4 shrink-0" />
 								{t("chat.viewOnly")}
 							</div>

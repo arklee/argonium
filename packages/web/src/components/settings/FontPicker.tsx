@@ -83,7 +83,7 @@ export function FontPicker({
 		>
 			<PopoverTrigger
 				aria-label={ariaLabel}
-				className="flex h-8 w-44 min-w-0 items-center gap-1.5 rounded-lg bg-foreground/[0.05] px-2.5 text-[13px] outline-none hover:bg-foreground/[0.08] focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:bg-muted dark:bg-input/30"
+				className="flex h-8 w-44 min-w-0 items-center gap-1.5 rounded-lg bg-foreground/[0.05] px-2.5 text-sm outline-none hover:bg-foreground/[0.08] focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:bg-muted dark:bg-input/30"
 			>
 				<span
 					className={cn("min-w-0 flex-1 truncate text-left", !value && "text-muted-foreground")}
@@ -221,7 +221,7 @@ export function TextDensityControl() {
 							setDensity(option);
 						}}
 						className={cn(
-							"rounded-md px-2.5 py-1 text-[12.5px] text-muted-foreground transition-[background-color,color,box-shadow] duration-150 hover:text-foreground",
+							"rounded-md px-2.5 py-1 text-xs text-muted-foreground transition-[background-color,color,box-shadow] duration-150 hover:text-foreground",
 							selected &&
 								"bg-card font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.06)] ring-1 ring-foreground/[0.05] dark:bg-white/[0.12] dark:ring-white/[0.08]",
 						)}

@@ -55,7 +55,7 @@ function Operation({ call, tool, agent, parentName, approval, live, onOpen }: Op
 			type="button"
 			data-execution-call={call.toolCallId}
 			onClick={onOpen}
-			className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left text-[13px] hover:bg-muted/70"
+			className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2.5 text-left text-sm hover:bg-muted/70"
 		>
 			{parentName && (
 				<CornerDownRight
@@ -103,7 +103,7 @@ function AgentLink({ agent, mention }: { agent: SubagentRecord; mention?: boolea
 				type="button"
 				disabled={!links}
 				onClick={() => links?.open(agent.id)}
-				className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] enabled:hover:bg-muted"
+				className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm enabled:hover:bg-muted"
 			>
 				<SubagentStatusIcon status={agent.status} waitingApproval={agent.waitingApproval} />
 				<span className="min-w-0 flex-1 truncate">
@@ -205,7 +205,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 							placeholder={t("execution.search")}
 							value={query}
 							onChange={(e) => filter(e.target.value, onlyFailed)}
-							className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+							className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
 						/>
 						{query && (
 							<button type="button" aria-label={t("execution.clear")} onClick={() => filter("", onlyFailed)}>
@@ -237,7 +237,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 						</section>
 					)}
 					{!turns.length && !visibleMentions.length && (
-						<div className="flex flex-col items-center gap-2 px-4 pt-16 text-center text-[13px] text-muted-foreground">
+						<div className="flex flex-col items-center gap-2 px-4 pt-16 text-center text-sm text-muted-foreground">
 							<ListTree className="size-6" />
 							<p className="font-medium text-foreground">
 								{filtering ? t("execution.noResults") : t("execution.empty")}
@@ -268,7 +268,7 @@ function ActivityLog({ session }: { session: SessionState }) {
 										type="button"
 										aria-expanded={open}
 										onClick={() => setChoices((s) => ({ ...s, [turn.id]: !open }))}
-										className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-2.5 text-left text-[13px] hover:bg-muted/60"
+										className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-2.5 text-left text-sm hover:bg-muted/60"
 									>
 										<ChevronRight className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90")} />
 										<span className="min-w-0 flex-1">

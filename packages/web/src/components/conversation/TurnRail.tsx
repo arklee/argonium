@@ -50,7 +50,7 @@ const TurnMark = memo(function TurnMark({
 				</button>
 			</TooltipTrigger>
 			<TooltipContent side="right" sideOffset={4} className="block max-w-64 py-2">
-				<div className="mb-1 text-[11px] tabular-nums opacity-70">{title}</div>
+				<div className="mb-1 text-2xs tabular-nums opacity-70">{title}</div>
 				<div className="line-clamp-3 wrap-anywhere">{text}</div>
 			</TooltipContent>
 		</Tooltip>

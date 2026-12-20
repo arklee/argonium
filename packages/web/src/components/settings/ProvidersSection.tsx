@@ -142,16 +142,21 @@ export function ProvidersSection() {
 								/>
 								<div className="min-w-0 flex-1">
 									<div className="flex items-center gap-2">
-										<span className={cn("truncate text-[14px] leading-5", !on && "text-muted-foreground")}>
+										<span
+											className={cn(
+												"truncate text-[length:calc(var(--ui-font-size)+1px)] leading-5",
+												!on && "text-muted-foreground",
+											)}
+										>
 											{provider.name}
 										</span>
 										{provider.typeName && provider.typeName !== provider.name && (
-											<span className="shrink-0 rounded-full border px-2 py-px text-[11px] text-muted-foreground">
+											<span className="shrink-0 rounded-full border px-2 py-px text-2xs text-muted-foreground">
 												{provider.typeName}
 											</span>
 										)}
 									</div>
-									<div className="mt-0.5 truncate text-[13px] text-muted-foreground">
+									<div className="mt-0.5 truncate text-sm text-muted-foreground">
 										{[
 											state,
 											provider.config?.baseUrl,
@@ -234,7 +239,7 @@ export function ProvidersSection() {
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
 	return (
 		<div className="block space-y-1.5">
-			<span className="text-[13px] font-medium">{label}</span>
+			<span className="text-sm font-medium">{label}</span>
 			{children}
 			{hint && <p className="text-xs leading-[1.45] text-muted-foreground">{hint}</p>}
 		</div>
@@ -268,7 +273,7 @@ function ProviderFields({
 	return (
 		<div className="space-y-4">
 			<details open={connection} className="space-y-3">
-				<summary className="cursor-pointer text-[13px] font-medium">{t("settings.providers.connection")}</summary>
+				<summary className="cursor-pointer text-sm font-medium">{t("settings.providers.connection")}</summary>
 				<Field label={t("settings.providers.name")}>
 					<Input value={value.name} onChange={(e) => set({ name: e.target.value })} />
 				</Field>

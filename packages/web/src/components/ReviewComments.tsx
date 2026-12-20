@@ -101,7 +101,7 @@ export function CommentBox({ id, onLayout }: { id: string; onLayout?: () => void
 					}}
 				/>
 				<div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/30 px-2.5 py-1.5">
-					<span className="flex items-center gap-2 text-[11px] text-muted-foreground">
+					<span className="flex items-center gap-2 text-2xs text-muted-foreground">
 						<span className="font-mono">{lineLabel}</span>
 						<span>{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl+↵"}</span>
 					</span>
@@ -122,7 +122,7 @@ export function CommentBox({ id, onLayout }: { id: string; onLayout?: () => void
 		<div className="group/comment flex items-start gap-2 rounded-lg border border-border/70 border-l-2 border-l-primary/70 bg-card/90 px-3 py-2 shadow-2xs">
 			<MessageSquare className="mt-0.5 size-3.5 shrink-0 text-primary/80" />
 			<div className="min-w-0 flex-1">
-				<span className="font-mono text-[11px] text-muted-foreground">{lineLabel}</span>
+				<span className="font-mono text-2xs text-muted-foreground">{lineLabel}</span>
 				<p className="text-sm leading-5 break-words whitespace-pre-wrap">{comment.body}</p>
 			</div>
 			<div className="flex shrink-0 gap-0.5 opacity-65 group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
