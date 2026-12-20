@@ -156,7 +156,10 @@ window.argonDesktop = {
 				trashItem: (path) => files("trash", path),
 			}
 		: {}),
-	setTheme: (theme) => invoke("theme", { theme }).catch(report),
+	setTheme: (theme) => {
+		const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+		return invoke("theme", { theme, dark }).catch(report);
+	},
 	setGatewayMode(mode) {
 		localStorage.setItem(remoteKey, String(mode === "remote" || active() !== boot.local));
 		// The shared connection switcher already reloads remote selections.

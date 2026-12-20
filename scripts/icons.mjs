@@ -1,6 +1,6 @@
 // Run with bun scripts/icons.mjs after editing packages/web/public/favicon.svg.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
 const packages = resolve(import.meta.dirname, "../packages");
 const desktop = join(packages, "desktop-tauri");
 const web = join(packages, "web/public");
+const icons = join(desktop, "src-tauri/icons");
+const mobile = join(packages, "mobile/assets");
 const cli = createRequire(join(desktop, "package.json")).resolve("@tauri-apps/cli/tauri.js");
 const source = readFileSync(join(web, "favicon.svg"), "utf8");
 const tmp = mkdtempSync(join(tmpdir(), "argonium-icons-"));
@@ -20,25 +22,60 @@ function render(name, svg, ...options) {
 	return out;
 }
 
+// Share the favicon's paths, but give small status symbols more space than the app mark.
+const paths = source.match(/<g id="mark"[^>]*>([\s\S]+?)<\/g>/)?.[1];
+if (!paths) throw new Error("Missing #mark in favicon.svg");
+function artwork(kind, background, ink) {
+	const dock = kind === "dock";
+	const tray = !background;
+	const scale = { dock: 0.74, desktop: 0.78, mobile: 0.74, template: 1, tray: 1.25 }[kind];
+	let tile = "";
+	if (kind === "mobile") {
+		// Phone launchers apply their own corner mask.
+		tile = `<rect width="100" height="100" fill="${background}"/>`;
+	} else if (!tray) {
+		if (dock) {
+			tile = `<defs><filter id="shadow"><feGaussianBlur stdDeviation="2.1"/></filter></defs>
+				<rect width="100" height="100" y="1.6" opacity=".2" rx="23" filter="url(#shadow)"/>`;
+		}
+		tile += `<rect x=".6" y=".6" width="98.8" height="98.8" rx="${dock ? 23 : 25}"
+			fill="${background}" stroke="${ink}" stroke-opacity=".1" stroke-width="1.2"/>`;
+	}
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="${dock ? "-12 -12 124 124" : "0 0 100 100"}">
+		${tile}
+		<g fill="${ink}" transform="translate(50 50) scale(${scale}) translate(-50 -49)">
+			${tray ? paths.replace('opacity=".65"', "") : paths}
+		</g>
+	</svg>`;
+}
+
+function png(name, svg, size, destination) {
+	const out = render(name, svg, "-p", String(size));
+	copyFileSync(join(out, `${size}x${size}.png`), destination);
+}
+
 try {
-	// Leave room around the tile in the Dock. Other desktops use the full canvas.
-	const mac = source.replace('viewBox="0 0 100 100"', 'viewBox="-12 -12 124 124"').replace(
-		"</defs>",
-		`<filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.1"/></filter>
-	</defs>
-	<rect width="100" height="100" y="1.6" opacity=".23" rx="22" filter="url(#shadow)"/>`,
-	);
-	// iOS masks the corners itself.
-	const touch = source.replace('rx="22"', 'rx="0"').replace(/<rect [^>]*stroke="url\(#rim\)"[^>]*\/>/, "");
-	const base = render("desktop", source);
-	const dock = render("dock", mac);
-	const ios = render("touch", touch, "-p", "180");
-	const icons = join(desktop, "src-tauri/icons");
+	mkdirSync(mobile, { recursive: true });
+	const light = ["#ffffff", "#1c1c1a"];
+	const dark = ["#1d1d1f", "#f2f2f0"];
+	const base = render("desktop", artwork("desktop", ...light));
 	for (const name of ["32x32.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.ico"]) {
 		copyFileSync(join(base, name), join(icons, name));
 	}
-	copyFileSync(join(dock, "icon.icns"), join(icons, "icon.icns"));
-	copyFileSync(join(ios, "180x180.png"), join(web, "apple-touch-icon.png"));
+	png("dark", artwork("desktop", ...dark), 128, join(icons, "128x128-dark.png"));
+	for (const [suffix, palette] of [
+		["", light],
+		["-dark", dark],
+	]) {
+		const dock = render(`dock${suffix}`, artwork("dock", ...palette));
+		copyFileSync(join(dock, "icon.icns"), join(icons, `icon${suffix}.icns`));
+		png(`mobile${suffix}`, artwork("mobile", ...palette), 1024, join(mobile, `icon${suffix}.png`));
+	}
+	png("touch", artwork("mobile", ...light), 180, join(web, "apple-touch-icon.png"));
+	png("template", artwork("template", null, "#000"), 44, join(icons, "tray-template.png"));
+	for (const color of ["black", "white"]) {
+		png(`tray-${color}`, artwork("tray", null, color), 32, join(icons, `tray-${color}.png`));
+	}
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

@@ -99,12 +99,42 @@ async fn bootstrap(
 }
 
 #[tauri::command]
-fn theme(app: AppHandle, theme: &str) {
+fn theme(app: AppHandle, theme: &str, dark: bool) -> tauri::Result<()> {
     app.set_theme(match theme {
         "dark" => Some(tauri::Theme::Dark),
         "light" => Some(tauri::Theme::Light),
         _ => None,
     });
+    #[cfg(target_os = "macos")]
+    app.run_on_main_thread(move || set_dock_icon(dark))?;
+    #[cfg(not(target_os = "macos"))]
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_icon(if dark {
+            tauri::include_image!("icons/128x128-dark.png")
+        } else {
+            tauri::include_image!("icons/128x128.png")
+        })?;
+    }
+    Ok(())
+}
+
+// The Dock belongs to the application, not to any individual window.
+#[cfg(target_os = "macos")]
+fn set_dock_icon(dark: bool) {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let mtm = MainThreadMarker::new().expect("Dock icon must be set on the main thread");
+    let bytes: &[u8] = if dark {
+        include_bytes!("../icons/icon-dark.icns")
+    } else {
+        include_bytes!("../icons/icon.icns")
+    };
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)) {
+        // SAFETY: AppKit receives a non-nil NSImage on the main thread.
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+    }
 }
 
 fn notification_clicked(response: &notify_rust::NotificationResponse) -> bool {
