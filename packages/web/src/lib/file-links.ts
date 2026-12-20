@@ -202,12 +202,18 @@ interface HastNode {
 	children?: HastNode[];
 }
 
-/** Rehype plugin, placed before Streamdown's own: wraps file hrefs (see wrapFileHref). */
-export function rehypeFileLinks() {
+/** Preserve file links through sanitization. Only native replies opt into image reads. */
+export function rehypeFileLinks({ images = false } = {}) {
 	const walk = (node: HastNode) => {
 		if (node.type === "element" && node.tagName === "a" && typeof node.properties?.href === "string") {
 			const wrapped = wrapFileHref(node.properties.href);
 			if (wrapped) node.properties.href = wrapped;
+			// The image preview is a button, so don't nest it inside another interactive control.
+			return;
+		}
+		if (images && node.tagName === "img" && typeof node.properties?.src === "string") {
+			const wrapped = wrapFileHref(node.properties.src);
+			if (wrapped) node.properties.src = wrapped;
 		}
 		for (const child of node.children ?? []) walk(child);
 	};

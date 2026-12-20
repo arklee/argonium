@@ -123,6 +123,23 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 	".svg": "image/svg+xml",
 };
 
+/** Unlike a clicked link, an image in a reply would read a file without a user gesture. */
+export async function readSessionImage(target: string, cwd: string | undefined) {
+	const denied = new RequestError("bad_request", "Expected an image inside the session directory");
+	if (!cwd || !isAbsolute(cwd)) throw denied;
+	const { path } = resolveDisplayTarget(target, cwd);
+	const inside = (root: string, file: string) => {
+		if (!IMAGE_MIME_TYPES[extname(file).toLowerCase()]) return false;
+		const rel = relative(root, file);
+		return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+	};
+	// Check before touching the path (including network shares), then again after resolving symlinks.
+	if (!inside(cwd, path)) throw denied;
+	const [root, file] = await Promise.all([realpath(cwd), realpath(path)]).catch(mapFsError);
+	if (!inside(root, file)) throw denied;
+	return readFileForDisplay(file, undefined, undefined, true);
+}
+
 /** Bounded reads for previews; paths and file IO belong exclusively to the gateway. */
 export async function readFileForDisplay(target: string, cwd: string | undefined): Promise<FileContent>;
 export async function readFileForDisplay(

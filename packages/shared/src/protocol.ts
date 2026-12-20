@@ -118,6 +118,7 @@ export type Capability =
 	| "fs.write"
 	| "fs.findFiles"
 	| "fs.search"
+	| "fs.inlineImage"
 	| "git"
 	| "git.commitDiff"
 	| "git.commitFiles"
@@ -2083,7 +2084,14 @@ export interface Methods {
 		result: { matches: SearchMatch[]; truncated: boolean };
 	};
 	"fs.readFile": {
-		params: { target: string; cwd?: string; literal?: boolean; ifChanged?: { size: number; modifiedAt: number } };
+		params: {
+			target: string;
+			cwd?: string;
+			literal?: boolean;
+			ifChanged?: { size: number; modifiedAt: number };
+			/** Automatic Markdown preview: only images inside this session's cwd. Requires fs.inlineImage. */
+			inlineImageSessionId?: string;
+		};
 		result: FileContent | FileUnchanged;
 	};
 	/*

@@ -11,6 +11,7 @@ import {
 } from "streamdown";
 import { MarkdownFileLink } from "@/components/FileLink";
 import { ImageContextMenu } from "@/components/Images";
+import { MarkdownImage } from "@/components/MarkdownImage";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { t } from "@/i18n";
 import { openWebLink } from "@/lib/external-links";
@@ -53,12 +54,18 @@ const revealWords = { animation: "fadeIn", duration: 160, easing: "ease-out", st
 
 // File links are wrapped before Streamdown's sanitize/harden steps would drop them (see file-links.ts).
 const rehypePlugins = [rehypeFileLinks, ...Object.values(defaultRehypePlugins)];
+const replyPlugins = [() => rehypeFileLinks({ images: true }), ...Object.values(defaultRehypePlugins)];
 
 /**
  * Streamdown's link, except file links (decisions D22): those open in the file panel, resolved
  * against `cwd` (the active session's when absent), instead of the external-link dialog.
  */
-function markdownComponents(cwd: string | undefined, remoteName: string | undefined, allowFiles: boolean): Components {
+function markdownComponents(
+	cwd: string | undefined,
+	remoteName: string | undefined,
+	allowFiles: boolean,
+	replySessionId?: string,
+): Components {
 	const DefaultLink = defaultComponents.a;
 	const DefaultImg = defaultComponents.img;
 	return {
@@ -97,6 +104,11 @@ function markdownComponents(cwd: string | undefined, remoteName: string | undefi
 			);
 		},
 		img: (props) => {
+			if (typeof props.src === "string" && isWrappedFileLink(props.src)) {
+				const target = fileLinkTarget(props.src);
+				if (!target || !allowFiles || !replySessionId) return <span>{props.alt}</span>;
+				return <MarkdownImage sessionId={replySessionId} cwd={cwd} target={target} alt={props.alt} />;
+			}
 			const element = DefaultImg ? <DefaultImg {...props} /> : <img {...props} alt={props.alt ?? ""} />;
 			// Only real image sources: while streaming, streamdown passes a placeholder src for incomplete images.
 			if (typeof props.src !== "string" || !/^(data:image\/|https?:|blob:)/i.test(props.src)) return element;
@@ -131,6 +143,8 @@ interface MarkdownProps {
 	cwd?: string;
 	/** Third-party conversation text carries no workspace authority, even for file:// links. */
 	allowFiles?: boolean;
+	/** Explicit opt-in: tools, external transcripts and arbitrary Markdown must not trigger file reads. */
+	replySessionId?: string;
 }
 
 /** Markdown that falls back to plain text if rendering fails (it never takes the transcript down with it). */
@@ -142,7 +156,7 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
 	);
 });
 
-function MarkdownContent({ text, streaming, reveal, cwd, allowFiles = true }: MarkdownProps) {
+function MarkdownContent({ text, streaming, reveal, cwd, allowFiles = true, replySessionId }: MarkdownProps) {
 	const { t } = useTranslation();
 	const smooth = useSmoothText(text, Boolean(streaming));
 	const animating = Boolean(streaming) || smooth.pending;
@@ -167,7 +181,10 @@ function MarkdownContent({ text, streaming, reveal, cwd, allowFiles = true }: Ma
 	);
 	const remoteName = useRemoteEnvironmentName();
 	const shikiTheme = useShikiThemes();
-	const components = useMemo(() => markdownComponents(cwd, remoteName, allowFiles), [cwd, remoteName, allowFiles]);
+	const components = useMemo(
+		() => markdownComponents(cwd, remoteName, allowFiles, replySessionId),
+		[cwd, remoteName, allowFiles, replySessionId],
+	);
 
 	return (
 		<Streamdown
@@ -182,7 +199,7 @@ function MarkdownContent({ text, streaming, reveal, cwd, allowFiles = true }: Ma
 			translations={translations}
 			controls={controls}
 			lineNumbers={false}
-			rehypePlugins={rehypePlugins}
+			rehypePlugins={allowFiles && replySessionId ? replyPlugins : rehypePlugins}
 			components={components}
 		>
 			{source}

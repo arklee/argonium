@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { GlobalEvent, MethodName, MethodParams, MethodResult, ServerFrame } from "@argonium/shared";
 import { afterEach, expect, it } from "vitest";
 import type { ClientConnection } from "../server.ts";
@@ -60,6 +60,29 @@ function connect() {
 		},
 	};
 }
+
+it("scopes automatic image reads to the named session, including symlink targets", async () => {
+	const dir = temp("argonium-inline-");
+	const { call, workspace, home } = setup({ sessionCwd: async (id) => (id === "child" ? dir : undefined) });
+	expect(workspace.capabilities).toContain("fs.inlineImage");
+	const path = join(dir, "demo 1.png");
+	const outside = join(home, "demo 1.png");
+	writeFileSync(path, "inside");
+	writeFileSync(outside, "outside");
+	writeFileSync(join(dir, "notes.txt"), "text");
+	const preview = (target: string, inlineImageSessionId = "child") =>
+		call("fs.readFile", { target, cwd: home, inlineImageSessionId });
+	for (const target of ["demo%201.png", path]) {
+		await expect(preview(target)).resolves.toMatchObject({ kind: "image", path, image: { mimeType: "image/png" } });
+	}
+	for (const target of ["notes.txt", outside, `../${basename(home)}/demo%201.png`])
+		await expect(preview(target)).rejects.toMatchObject({ code: "bad_request" });
+	await expect(preview("missing.png")).rejects.toMatchObject({ code: "not_found" });
+	await expect(preview(path, "missing")).rejects.toMatchObject({ code: "bad_request" });
+	symlinkSync(home, join(dir, "linked"), process.platform === "win32" ? "junction" : "dir");
+	await expect(preview("linked/demo%201.png")).rejects.toMatchObject({ code: "bad_request" });
+	await expect(call("fs.readFile", { target: outside })).resolves.toMatchObject({ path: outside, kind: "image" });
+});
 
 it("lists, writes, reads, manages, finds and searches files", async () => {
 	const { call, events, workspace, home } = setup();

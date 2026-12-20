@@ -20,6 +20,7 @@ import {
 	listPlaces,
 	pruneUploads,
 	readFileForDisplay,
+	readSessionImage,
 	renameEntry,
 	saveUpload,
 	writeTextFile,
@@ -135,7 +136,11 @@ export function createWorkspace(deps: WorkspaceDeps): {
 		"fs.places": () => listPlaces(),
 		"fs.findFiles": (params) => fileFinder.find(params.root, params.query, params.limit),
 		"fs.search": (params) => searchFiles(home, params),
-		"fs.readFile": (params) => readFileForDisplay(params.target, params.cwd, params.ifChanged, params.literal),
+		"fs.readFile": async (params) => {
+			if (params.inlineImageSessionId !== undefined)
+				return readSessionImage(params.target, await deps.sessionCwd(params.inlineImageSessionId));
+			return readFileForDisplay(params.target, params.cwd, params.ifChanged, params.literal);
+		},
 		"fs.writeFile": (params) => writeTextFile(params.path, params.text, params.expected, params.force),
 		"fs.downloadFile": (params) => downloadFile(params.path),
 		"fs.createFile": (params) =>
@@ -242,6 +247,7 @@ export function createWorkspace(deps: WorkspaceDeps): {
 			"fs.listDir.includeHidden",
 			"fs.places",
 			"fs.findFiles",
+			"fs.inlineImage",
 			// Searching runs ripgrep; fs.findFiles falls back to walking the tree without it.
 			...(findRipgrep(home) ? ["fs.search"] : []),
 			"fs.manage",

@@ -414,6 +414,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 							reveal={fresh}
 							cwd={session?.cwd}
 							allowFiles={!!session}
+							replySessionId={sessionId}
 						/>
 					</div>
 				);

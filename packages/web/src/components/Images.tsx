@@ -80,11 +80,15 @@ export function ImageContextMenu({
 export function Thumbnail({
 	src,
 	filename,
+	alt = "",
+	onError,
 	className,
 	imgClassName,
 }: {
 	src: string;
 	filename?: string;
+	alt?: string;
+	onError?: () => void;
 	className?: string;
 	imgClassName?: string;
 }) {
@@ -100,7 +104,7 @@ export function Thumbnail({
 					onClick={() => setOpen(true)}
 					className={cn("overflow-hidden rounded-lg border bg-muted", className)}
 				>
-					<img src={src} alt="" className={cn("size-full object-cover", imgClassName)} />
+					<img src={src} alt={alt} onError={onError} className={cn("size-full object-cover", imgClassName)} />
 				</button>
 			</ImageContextMenu>
 			<Dialog open={open} onOpenChange={setOpen}>
@@ -120,7 +124,7 @@ export function Thumbnail({
 						}
 					}}
 				>
-					<DialogTitle className="sr-only">{t("images.alt")}</DialogTitle>
+					<DialogTitle className="sr-only">{alt || t("images.alt")}</DialogTitle>
 					<div className="flex items-center justify-end gap-1">
 						<Button
 							variant="ghost"
@@ -147,7 +151,7 @@ export function Thumbnail({
 						</DialogClose>
 					</div>
 					<ImageContextMenu src={src} filename={filename}>
-						<img src={src} alt="" className="max-h-[82vh] w-full object-contain" />
+						<img src={src} alt={alt} className="max-h-[82vh] w-full object-contain" />
 					</ImageContextMenu>
 				</DialogContent>
 			</Dialog>

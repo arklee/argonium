@@ -133,6 +133,7 @@
 [Transcript](../packages/web/src/components/Transcript.tsx) 使用一条显示路径。先由 [projectSegments](../packages/web/src/lib/transcript/build.ts) 分轮和分组，再由 [projectRows](../packages/web/src/lib/transcript/rows.ts) 为用户消息、正文、过程、通知和轮次尾部等分配稳定的行键。工具展开只改变组内内容。`virtua` 按视窗挂载行，[useReading](../packages/web/src/components/conversation/useReading.ts) 管理跟随和定位，[视图缓存](../packages/web/src/lib/transcript/cache.ts) 保存高度与阅读位置。
 
 - **正文。** 顺序追加时复用不变的轮次和行，工具更新可使相关轮次重算。回放替换历史时允许重建。[Markdown](../packages/web/src/components/Markdown.tsx) 保留 Streamdown 和安全链接处理。流式期间[按块切分](../packages/web/src/lib/transcript/stream-blocks.ts)保留以空行结束的稳定前缀，重新解析尾部。常见管线表格暂缓展示最后一行的残片，未闭合代码块先用纯文本，结束后完整解析。单个超长段落仍会产生解析成本。
+- **回复中的项目图片。** `![预览](out/preview.png)` 由原会话所在的网关读取，不从浏览器所在机器取文件。支持 `fs.inlineImage` 的网关只自动读取会话目录内、解析符号链接后仍在目录内的 PNG、JPEG、GIF、WebP、SVG（最多 10 MiB）。历史消息显示文件的当前内容，不保存快照。文件不可用或网关不支持时显示文件链接。第三方对话和工具输出不触发自动读取。
 - **工具。** [网关投影](../packages/gateway/src/project.ts)提供工具语义与状态。[ProcessGroup](../packages/web/src/components/transcript/ProcessGroup.tsx) 展示连续调用的摘要与失败入口。[ToolCallCard](../packages/web/src/components/ToolCallCard.tsx) 展示单个操作和证据。[标题规则](../packages/web/src/lib/transcript/tool-title.ts)优先采用有效用途说明，审批时使用实际动作。脚本有子调用时按子调用计数，脚本自己的结果和错误仍可查。文件按路径去重，调用另计。内联媒体、子代理等仍可独立展示。
 
 - [任务入口](../packages/web/src/components/JobsPanel.tsx)显示运行中的命令。[本轮更改卡](../packages/web/src/components/transcript/TurnChangesCard.tsx)汇总成功的 `edit` 与 `write`。点文件跳到右栏差异，可[展开审阅](../packages/web/src/components/TurnReview.tsx)、逐行评论或切到工作区 Git 更改。仅 `edit` 支持有条件的撤销。[使用方式与限制](review-mode.md)

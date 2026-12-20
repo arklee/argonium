@@ -125,6 +125,32 @@ it("limits native controls to the active writable session and resolves child ima
 	expect(nested).toContain('data-attachment-base="/child"');
 	expect(nested).toContain('data-file-base="/child"');
 });
+it("keeps quoted paths as code and opens explicit Markdown links in the source workspace", () => {
+	const text = "See `packages/gateway/src/engine.ts` and [app.ts](src/app.ts#L42).";
+	const items: TranscriptItem[] = [user, { ...assistant, blocks: [{ type: "text", text }] }];
+	const html = renderToStaticMarkup(<Transcript session={{ ...child, items }} compact />);
+	expect(html).toContain("packages/gateway/src/engine.ts</code>");
+	expect(html).toContain('data-file-base="/child">src/app.ts#L42</button>');
+});
+
+it("previews reply images in tables only with a native session and a supporting gateway", () => {
+	const text = "| Light | Dark |\n| --- | --- |\n| ![Light](icons/a%201.png) | ![Dark](file:///child/b.png) |";
+	const items: TranscriptItem[] = [user, { ...assistant, blocks: [{ type: "text", text }] }];
+	const render = () => renderToStaticMarkup(<Transcript session={{ ...child, items }} compact />);
+	const legacy = render();
+	expect(legacy).toContain('data-file-base="/child">icons/a%201.png</button>');
+	expect(legacy).toContain('data-file-base="/child">file:///child/b.png</button>');
+	useApp.setState({ connection: { ...connection, capabilities: ["fs.inlineImage"] } });
+	const html = render();
+	expect(html).toContain('aria-label="Light"');
+	expect(html).toContain('aria-label="Dark"');
+	expect(html).not.toContain("argon-file.invalid");
+	expect(html).not.toContain('src="icons/');
+	const external = renderToStaticMarkup(<ReadonlyTranscript id="child" items={items} running={false} />);
+	expect(external).not.toContain('aria-label="Light"');
+	expect(external).not.toContain("data-file-base");
+});
+
 it("isolates controlled measurement caches from other views", () => {
 	const first = transcriptCache();
 	expect(transcriptCache()).not.toBe(first);

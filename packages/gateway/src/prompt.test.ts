@@ -12,6 +12,14 @@ import { context, openEngine } from "./engine.ts";
 import { promptRenderer, promptSettings } from "./prompt.ts";
 import { openSettings } from "./settings.ts";
 import { scriptDeclaration, toolRules, withGuidelines } from "./tool-prompt.ts";
+import { parseDisplayTarget } from "./workspace/path-target.ts";
+
+it("shows a resolvable file link and an inline image in the default rules", () => {
+	const { rules } = promptSections(promptSettings());
+	const link = rules?.match(/\[app\.ts\]\(([^)]+)\)/);
+	expect(parseDisplayTarget(link?.[1] ?? "")).toEqual({ target: "src/app.ts", line: 42 });
+	expect(rules).toContain("![Preview](out/preview.png)");
+});
 
 it("keeps trusted tool rules in declaration order without duplicating or promoting tool descriptions", () => {
 	const read = withGuidelines(createReadTool(), " first ", "", "shared");
