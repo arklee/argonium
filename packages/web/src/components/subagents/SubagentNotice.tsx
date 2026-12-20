@@ -26,7 +26,7 @@ export function SubagentNotice({ info, fallbackTitle }: { info: SubagentNoticeIn
 	const links = useSubagentLinks();
 	if (known.length === 0) {
 		return (
-			<div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-[0.93em] text-muted-foreground">
+			<div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
 				<Bot className="size-3.5 shrink-0" />
 				<span className="truncate">{fallbackTitle}</span>
 			</div>
@@ -39,7 +39,7 @@ export function SubagentNotice({ info, fallbackTitle }: { info: SubagentNoticeIn
 				? t("subagents.notice.held", { count: known.length })
 				: t("subagents.notice.results", { count: known.length });
 	return (
-		<div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed px-3 py-2 text-[0.93em] text-muted-foreground">
+		<div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
 			<Bot className="size-3.5 shrink-0" />
 			<span className="font-medium">{title}</span>
 			{known.map((record) => (
@@ -89,7 +89,7 @@ export function SubagentNoticeLine({ info }: { info: SubagentNoticeInfo }) {
 	const shown = known.slice(0, MAX_HANDLES);
 	const content = (
 		<>
-			<SubagentStatusIcon status={lead.status} waitingApproval={lead.waitingApproval} />
+			<SubagentStatusIcon status={lead.status} waitingApproval={lead.waitingApproval} className="size-[15px]" />
 			<span className="flex min-w-0 items-center gap-1 truncate">
 				{shown.map((record, i) => (
 					<span key={record.id} className="flex min-w-0 items-center">

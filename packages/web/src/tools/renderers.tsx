@@ -3,7 +3,7 @@
  */
 
 import type { FileDiff, SubagentRunItem, ToolDisplay } from "@argonium/shared";
-import { AlertCircle, ArrowUpRight, CheckCircle2, Clock, ImageIcon, Loader2, XCircle } from "lucide-react";
+import { ArrowUpRight, ImageIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SubagentRunBadge } from "@/components/AgentBadge";
@@ -104,7 +104,7 @@ function FileHeader({ path, file, diff }: { path: string; file: FileEntry | unde
 				</span>
 			)}
 			{op && (
-				<span className="shrink-0 rounded bg-muted px-1 font-sans text-[0.9em] text-muted-foreground">
+				<span className="shrink-0 rounded bg-muted px-1 font-sans text-2xs text-muted-foreground">
 					{t(`tools.fileOp.${op}`)}
 				</span>
 			)}
@@ -407,21 +407,6 @@ function formatDuration(ms: number): string {
 	return `${min}m ${rem}s`;
 }
 
-function RunStatusIcon({ status }: { status: SubagentRunItem["status"] }) {
-	switch (status) {
-		case "running":
-			return <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />;
-		case "queued":
-			return <Clock className="size-3.5 shrink-0 text-muted-foreground" />;
-		case "done":
-			return <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />;
-		case "failed":
-			return <XCircle className="size-3.5 shrink-0 text-destructive" />;
-		case "aborted":
-			return <AlertCircle className="size-3.5 shrink-0 text-amber-500" />;
-	}
-}
-
 /**
  * One subagent as one process line: status, verb, type, what it does, facts, and an arrow to its own
  * transcript. A running one gets a faint frame so it stands out until it settles.
@@ -444,8 +429,8 @@ function SubagentLine({
 	return (
 		<div
 			className={cn(
-				"group/sub -mx-1.5 flex h-7 min-w-0 items-center gap-1 rounded-md border px-1.5 text-[0.9em] leading-none text-muted-foreground transition-colors",
-				active ? "border-border/70 bg-muted/25" : "border-transparent",
+				"group/sub -mx-1.5 flex h-[var(--process-row-h)] min-w-0 items-center gap-1 rounded-md px-1.5 text-sm leading-none text-muted-foreground transition-colors",
+				active && "bg-muted/30 ring-1 ring-inset ring-border/70",
 				onOpen && "hover:bg-muted/45 hover:text-foreground",
 				className,
 			)}
@@ -492,18 +477,20 @@ function RunLine({
 			openTitle={canOpen ? t("tools.subagent.openTranscript") : statusText}
 			className={className}
 		>
-			<RunStatusIcon status={run.status} />
+			<SubagentStatusIcon status={run.status} className="size-[15px]" />
 			{verb && <span className="shrink-0">{verb}</span>}
 			<SubagentRunBadge run={run} />
 			<span className="min-w-0 flex-1 truncate">
-				<span className="text-foreground/85">{firstLine || statusText}</span>
+				<span className="text-foreground/75 transition-colors group-hover/sub:text-foreground">
+					{firstLine || statusText}
+				</span>
 				{run.status === "failed" && run.error && (
 					<span className="ml-2 text-destructive" title={run.error}>
 						{run.error}
 					</span>
 				)}
 			</span>
-			<span className="flex shrink-0 items-center gap-2 text-2xs tabular-nums">
+			<span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground/80">
 				{run.model && (
 					<span className="hidden max-w-32 truncate font-mono sm:inline" title={run.model}>
 						{run.model.includes("/") ? run.model.slice(run.model.indexOf("/") + 1) : run.model}
@@ -537,7 +524,7 @@ function SubagentRunLine({ view, fallback }: { view: ToolView; fallback: ReactNo
 function SubagentRunsInline({ view }: { view: ToolView }) {
 	if (view.display.kind !== "subagent" || view.display.runs.length < 2) return null;
 	return (
-		<div className="ml-1.5 border-l pl-3">
+		<div className="ml-[7px] border-l border-border/65 pl-3.5">
 			{view.display.runs.map((run, idx) => (
 				<RunLine
 					id={isLegacySubagent(view.tool) ? `legacy:${view.toolCallId}:${idx}` : undefined}
@@ -599,11 +586,13 @@ function AgentLine({ view, fallback }: { view: ToolView; fallback: ReactNode }) 
 				) : undefined
 			}
 		>
-			<SubagentStatusIcon status={record.status} waitingApproval={record.waitingApproval} />
+			<SubagentStatusIcon status={record.status} waitingApproval={record.waitingApproval} className="size-[15px]" />
 			<span className="shrink-0">{verb(view.display, view.name, active)}</span>
 			<SubagentLabel record={record} hideHandle />
 			<span className="min-w-0 flex-1 truncate" title={`@${record.handle}`}>
-				<span className="text-foreground/85">{description || statusText(record)}</span>
+				<span className="text-foreground/75 transition-colors group-hover/sub:text-foreground">
+					{description || statusText(record)}
+				</span>
 				{secondary && (
 					<span
 						className={cn(
@@ -621,7 +610,7 @@ function AgentLine({ view, fallback }: { view: ToolView; fallback: ReactNode }) 
 					{t("subagents.delivery.held")}
 				</span>
 			)}
-			<SubagentFacts record={record} />
+			<SubagentFacts record={record} className="text-xs text-muted-foreground/80" />
 		</SubagentLine>
 	);
 }

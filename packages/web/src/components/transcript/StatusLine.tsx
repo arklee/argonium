@@ -1,4 +1,4 @@
-import { Loader2, RotateCw } from "lucide-react";
+import { Layers, RotateCw } from "lucide-react";
 import { useEffect, useReducer } from "react";
 import { useTranslation } from "react-i18next";
 import { Mark } from "@/components/conversation/Mark";
@@ -35,8 +35,8 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 			.filter(Boolean)
 			.join(" · ");
 		return (
-			<div className="flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[0.9em] text-muted-foreground">
-				<RotateCw className="size-3.5 shrink-0 motion-safe:animate-spin text-amber-600 [animation-duration:2s] dark:text-amber-400" />
+			<div className="flex max-w-full min-w-0 min-h-[var(--process-row-h)] items-center gap-2 text-sm leading-none text-muted-foreground">
+				<RotateCw className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
 				<span role="status" className="shrink-0">
 					{t("chat.retrying", { attempt: status.attempt, max: status.maxAttempts })}
 				</span>
@@ -53,10 +53,10 @@ export function StatusLine({ status, startedAt }: { status: LiveStatus; startedA
 		<div
 			role="status"
 			aria-label={text ?? t("chat.working")}
-			className="flex max-w-full min-w-0 items-center gap-2 py-0.5 text-[0.9em] text-muted-foreground"
+			className="flex max-w-full min-w-0 min-h-[var(--process-row-h)] items-center gap-2 text-sm leading-none text-muted-foreground"
 		>
 			{status.type === "compacting" ? (
-				<Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" />
+				<Layers className="size-3.5 shrink-0" />
 			) : (
 				<Mark className="size-3.5 shrink-0 text-primary" />
 			)}

@@ -75,21 +75,41 @@ describe("getFonts legacy migration", () => {
 
 describe("text density presets", () => {
 	it.each([
-		["compact", 12, 14, 22, 10, 12, 18],
-		["standard", 13, 15, 25, 12, 13, 20],
-		["comfortable", 13, 16, 27, 13, 14, 22],
-		["spacious", 14, 17, 29, 14, 15, 23],
-	] as const)("applies %s typography", (density, ui, text, line, gap, code, codeLine) => {
+		["compact", 12, 14, 21, 8, 12, 17, 24, 2, 12, 24, 7, 13],
+		["standard", 13, 15, 25, 12, 13, 20, 28, 3, 16, 32, 10, 16],
+		["comfortable", 13, 16, 27, 13, 14, 22, 30, 4, 18, 36, 10, 16],
+		["spacious", 14, 17, 29, 14, 15, 23, 32, 5, 22, 40, 12, 18],
+	] as const)(
+		"applies %s typography and layout density",
+		(density, ui, text, line, gap, code, codeLine, rowH, gapProcess, gapReply, gapUser, bubbleY, bubbleX) => {
+			const vars = new Map<string, string>();
+			vi.stubGlobal("document", { documentElement: { style: { setProperty: vars.set.bind(vars) } } });
+			setTextDensity(density);
+			expect(densityForFonts(getFonts())).toBe(density);
+			expect(vars.get("--ui-font-size")).toBe(`${ui}px`);
+			expect(vars.get("--content-font-size")).toBe(`${text}px`);
+			expect(Number(vars.get("--content-line-height")) * text).toBeCloseTo(line);
+			expect(vars.get("--paragraph-gap")).toBe(`${gap}px`);
+			expect(vars.get("--code-font-size")).toBe(`${code}px`);
+			expect(vars.get("--code-line-height")).toBe(`${codeLine}px`);
+			expect(vars.get("--process-row-h")).toBe(`${rowH}px`);
+			expect(vars.get("--row-gap-process")).toBe(`${gapProcess}px`);
+			expect(vars.get("--row-gap-reply")).toBe(`${gapReply}px`);
+			expect(vars.get("--row-gap-user")).toBe(`${gapUser}px`);
+			expect(vars.get("--bubble-py")).toBe(`${bubbleY}px`);
+			expect(vars.get("--bubble-px")).toBe(`${bubbleX}px`);
+		},
+	);
+
+	it("falls back layout density by nearest text size for custom font sizes", () => {
 		const vars = new Map<string, string>();
 		vi.stubGlobal("document", { documentElement: { style: { setProperty: vars.set.bind(vars) } } });
-		setTextDensity(density);
-		expect(densityForFonts(getFonts())).toBe(density);
-		expect(vars.get("--ui-font-size")).toBe(`${ui}px`);
-		expect(vars.get("--content-font-size")).toBe(`${text}px`);
-		expect(Number(vars.get("--content-line-height")) * text).toBeCloseTo(line);
-		expect(vars.get("--paragraph-gap")).toBe(`${gap}px`);
-		expect(vars.get("--code-font-size")).toBe(`${code}px`);
-		expect(vars.get("--code-line-height")).toBe(`${codeLine}px`);
+		setFont("text", { family: "", size: 12 });
+		expect(vars.get("--process-row-h")).toBe("24px");
+		expect(vars.get("--row-gap-process")).toBe("2px");
+		setFont("text", { family: "", size: 20 });
+		expect(vars.get("--process-row-h")).toBe("32px");
+		expect(vars.get("--row-gap-process")).toBe("5px");
 	});
 
 	it("maps presets symmetrically and preserves custom font families", () => {

@@ -1,4 +1,10 @@
-import type { BranchPoint, SessionState, TodoSnapshot, TranscriptItem } from "@argonium/shared";
+import {
+	type BranchPoint,
+	type SessionState,
+	sessionUserCount,
+	type TodoSnapshot,
+	type TranscriptItem,
+} from "@argonium/shared";
 import { ArrowDown, CircleAlert, Compass, MessageCircleQuestion } from "lucide-react";
 import { type HTMLAttributes, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,9 +20,10 @@ import { InteractionSummary } from "@/components/transcript/InteractionSummary";
 import { Notice } from "@/components/transcript/Notice";
 import { ProcessGroup, sameTools } from "@/components/transcript/ProcessGroup";
 import { StatusLine } from "@/components/transcript/StatusLine";
-import { rowGap } from "@/components/transcript/spacing";
+import { type ProcessRailPosition, processRailPosition, rowGap } from "@/components/transcript/spacing";
 import { TaskHistory } from "@/components/transcript/TaskHistory";
 import { TurnFooter } from "@/components/transcript/TurnFooter";
+import { TurnSummary } from "@/components/transcript/TurnSummary";
 import { UserMessage } from "@/components/transcript/UserMessage";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,13 +39,14 @@ import { useLinger } from "@/lib/steady";
 import { type TranscriptActions, transcriptActions } from "@/lib/transcript/actions";
 import { projectSegments, turnCalls, turnDiffFor } from "@/lib/transcript/build";
 import { readingPosition } from "@/lib/transcript/cache";
+import { useSummaryChoices } from "@/lib/transcript/disclosure";
 import { transcriptPage } from "@/lib/transcript/page";
 import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import type { CallRef, Row, Tools, Turn } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
 import { useSlot } from "@/slots/hooks";
-import { useApp } from "@/stores/app";
+import { loadHistory, useApp } from "@/stores/app";
 import { childToolsOf } from "@/tools/registry";
 
 const emptyTools: Tools = {};
@@ -106,16 +114,19 @@ interface Projection {
 function TranscriptRow({
 	row,
 	appended,
+	rail,
 	render,
 	...props
 }: HTMLAttributes<HTMLDivElement> & {
 	row: Row;
 	appended: boolean;
+	rail?: ProcessRailPosition;
 	render: (row: Row, fresh: boolean) => ReactNode;
 }) {
 	const { t } = useTranslation();
 	// Latch once per keyed mount: token updates must neither restart nor cut short the entrance.
 	const [fresh] = useState(() => appended && !reducedMotion());
+	const content = render(row, fresh);
 	return (
 		<div {...props} data-arriving={fresh || undefined}>
 			<RenderBoundary
@@ -126,7 +137,13 @@ function TranscriptRow({
 					</div>
 				)}
 			>
-				{render(row, fresh)}
+				{rail ? (
+					<div className="process-rail" data-rail={rail}>
+						{content}
+					</div>
+				) : (
+					content
+				)}
 			</RenderBoundary>
 		</div>
 	);
@@ -159,10 +176,10 @@ export function Transcript({ session, compact }: { session: SessionState; compac
 	const sending = useApp((s) => (s.sendingPrompt?.sessionId === session.sessionId ? s.sendingPrompt : undefined));
 	const sendingItem = useMemo((): Extract<TranscriptItem, { kind: "user" }> | undefined => {
 		if (!sending) return undefined;
-		const users = session.items.reduce((n, item) => n + Number(item.kind === "user"), 0);
+		const users = sessionUserCount(session);
 		if (users !== sending.userCount) return undefined;
 		return { kind: "user", id: "sending", text: sending.text, imageCount: 0, timestamp: Date.now() };
-	}, [sending, session.items]);
+	}, [sending, session]);
 	return (
 		<TranscriptView
 			key={session.sessionId}
@@ -181,6 +198,7 @@ interface ViewProps extends Conversation {
 		SessionState,
 		| "sessionId"
 		| "extensionStates"
+		| "history"
 		| "cwd"
 		| "tools"
 		| "userBranches"
@@ -204,7 +222,9 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const compacting = session?.compacting ?? false;
 	// Anchor the window once, not to the moving tail: appends must never evict a visible turn.
 	const initialPage = () =>
-		!compact && sessionId && readingPosition(sessionId) ? transcriptPage(items, 0) : transcriptPage(items);
+		session?.history || (!compact && sessionId && readingPosition(sessionId))
+			? transcriptPage(items, 0)
+			: transcriptPage(items);
 	const [boundary, setPage] = useState(() => (items.length ? initialPage() : undefined));
 	const page = boundary ?? initialPage();
 	const { start } = page;
@@ -212,12 +232,19 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	// An edit or replacement can truncate the history or invalidate the boundary.
 	if (start && items[start]?.kind !== "user") setPage(transcriptPage(items, 0));
 	const visible = useMemo(() => (start ? items.slice(start) : items), [items, start]);
-	const omitted = page.omitted;
-	const reveal = start ? (all: boolean) => setPage(transcriptPage(items, all ? 0 : start)) : undefined;
+	const omitted = page.omitted + (session?.history?.remaining ?? 0);
+	const reveal = start
+		? (all: boolean) => {
+				setPage(transcriptPage(items, all ? 0 : start));
+				return undefined;
+			}
+		: session?.history && sessionId
+			? () => loadHistory(sessionId)
+			: undefined;
 	const branches = useMemo(() => {
 		const points = new Map<string, BranchPoint>();
 		if (session?.userBranches?.length) {
-			let ordinal = 0;
+			let ordinal = session.history?.remaining ?? 0;
 			for (const item of items) {
 				if (item.kind !== "user") continue;
 				const point = session.userBranches[ordinal++];
@@ -225,7 +252,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 			}
 		}
 		return points;
-	}, [items, session?.userBranches]);
+	}, [items, session?.userBranches, session?.history]);
 	const sendingNow = sendingItem !== undefined;
 	const pendingApprovals = useMemo(
 		() => new Set(session?.pendingInteractions.flatMap((i) => (i.kind === "tool_approval" ? [i.toolCallId] : []))),
@@ -300,10 +327,11 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				? tail.turn.liveStartedAt
 				: items.findLast((item) => item.kind === "user")?.timestamp
 			: undefined);
+	const open = useSummaryChoices(sessionId);
 	const rowProjection = useMemo(() => {
 		const prev = committed.current;
-		return projectRows(segments, prev?.rows, status && { status, startedAt }, legacyTodo);
-	}, [segments, status, startedAt, legacyTodo]);
+		return projectRows(segments, prev?.rows, status && { status, startedAt }, legacyTodo, open);
+	}, [segments, status, startedAt, legacyTodo, open]);
 	useLayoutEffect(() => {
 		committed.current = { segments: projection, rows: rowProjection };
 	}, [projection, rowProjection]);
@@ -358,10 +386,14 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 		showScrollToBottom,
 		scrollToBottom,
 		events,
+		pageStatus,
+		retryPage,
 	} = useReading(rows, turns, sessionId, compact, !!sendingItem, reveal, omitted);
 	const lastFooterKey = rows.findLast((row) => row.kind === "footer")?.key;
 	const renderRow = (row: Row, fresh: boolean) => {
 		switch (row.kind) {
+			case "summary":
+				return <TurnSummary row={row} snapshot={row.turn.todo?.snapshot ?? todo} />;
 			case "todo": {
 				const saved = row.turn.todo;
 				if (
@@ -381,7 +413,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 						<SessionContent key={entry.id} component={entry.component} sessionId={sessionId} />
 					));
 				const snapshot = saved?.snapshot ?? todo;
-				return snapshot ? <TaskHistory callId={saved?.callId ?? row.turn.id} snapshot={snapshot} /> : null;
+				return snapshot ? <TaskHistory snapshot={snapshot} /> : null;
 			}
 			case "user":
 			case "notice":
@@ -437,6 +469,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 				const last = row.key === lastFooterKey && row.last;
 				return (
 					<TurnFooter
+						summarized={row.summarized}
 						sessionId={sessionId}
 						turn={row.turn}
 						tools={turnTools(row.turn)}
@@ -455,6 +488,20 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 
 	return (
 		<div className="@container/transcript relative flex min-h-0 flex-1 flex-col">
+			{pageStatus && reveal && (
+				<div
+					className="absolute inset-x-0 top-1 z-10 mx-auto w-fit rounded-full bg-background px-3 text-xs shadow-sm"
+					role="status"
+				>
+					{pageStatus === "loading" ? (
+						t("common.loading")
+					) : (
+						<Button size="sm" variant="ghost" onClick={retryPage}>
+							{t("common.retry")}
+						</Button>
+					)}
+				</div>
+			)}
 			<section
 				aria-label={t("chat.transcript")}
 				{...events}
@@ -469,12 +516,14 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 							const row = rows[index];
 							if (!row) return <div key={`missing-${index}`} />;
 							// A page boundary is an ordinary user gap even before its predecessor mounts.
-							const gap = rowGap(row, index === 0 && start ? row : rows[index - 1]);
+							const gap = rowGap(row, index === 0 && reveal ? row : rows[index - 1]);
+							const rail = processRailPosition(rows, index);
 							return (
 								<TranscriptRow
 									key={row.key}
 									row={row}
 									appended={isAppendedRow(rows, index, committed.current?.rows.rows)}
+									rail={rail}
 									render={renderRow}
 									data-row-key={row.key}
 									data-kind={row.kind}

@@ -4,7 +4,7 @@
  * when open), so swapping one for another never moves the rows around it.
  */
 export const PROCESS_ROW =
-	"-mx-1.5 flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-sm leading-none text-muted-foreground transition-colors";
+	"-mx-1.5 flex h-[var(--process-row-h)] w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-sm leading-none text-muted-foreground transition-colors";
 
 /** Added when the row opens something. */
 export const PROCESS_ROW_HOVER = "hover:bg-muted/45 hover:text-foreground";

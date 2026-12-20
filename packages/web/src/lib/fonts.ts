@@ -10,10 +10,70 @@ export type TextDensity = "compact" | "standard" | "comfortable" | "spacious";
 export const TEXT_DENSITIES: readonly TextDensity[] = ["compact", "standard", "comfortable", "spacious"];
 /** All values in CSS pixels, including the actual conversation and composer size. */
 export const TEXT_DENSITY_PRESETS = {
-	compact: { ui: 12, text: 14, lineHeight: 22, paragraph: 10, code: 12, codeLineHeight: 18 },
-	standard: { ui: 13, text: 15, lineHeight: 25, paragraph: 12, code: 13, codeLineHeight: 20 },
-	comfortable: { ui: 13, text: 16, lineHeight: 27, paragraph: 13, code: 14, codeLineHeight: 22 },
-	spacious: { ui: 14, text: 17, lineHeight: 29, paragraph: 14, code: 15, codeLineHeight: 23 },
+	compact: {
+		ui: 12,
+		text: 14,
+		lineHeight: 21,
+		paragraph: 8,
+		code: 12,
+		codeLineHeight: 17,
+		processRowHeight: 24,
+		gapProcess: 2,
+		gapReply: 12,
+		gapUser: 24,
+		gapNotice: 16,
+		gapMisc: 6,
+		bubbleY: 7,
+		bubbleX: 13,
+	},
+	standard: {
+		ui: 13,
+		text: 15,
+		lineHeight: 25,
+		paragraph: 12,
+		code: 13,
+		codeLineHeight: 20,
+		processRowHeight: 28,
+		gapProcess: 3,
+		gapReply: 16,
+		gapUser: 32,
+		gapNotice: 20,
+		gapMisc: 8,
+		bubbleY: 10,
+		bubbleX: 16,
+	},
+	comfortable: {
+		ui: 13,
+		text: 16,
+		lineHeight: 27,
+		paragraph: 13,
+		code: 14,
+		codeLineHeight: 22,
+		processRowHeight: 30,
+		gapProcess: 4,
+		gapReply: 18,
+		gapUser: 36,
+		gapNotice: 24,
+		gapMisc: 8,
+		bubbleY: 10,
+		bubbleX: 16,
+	},
+	spacious: {
+		ui: 14,
+		text: 17,
+		lineHeight: 29,
+		paragraph: 14,
+		code: 15,
+		codeLineHeight: 23,
+		processRowHeight: 32,
+		gapProcess: 5,
+		gapReply: 22,
+		gapUser: 40,
+		gapNotice: 28,
+		gapMisc: 10,
+		bubbleY: 12,
+		bubbleX: 18,
+	},
 } satisfies Record<TextDensity, Record<string, number>>;
 
 export interface FontPref {
@@ -149,6 +209,15 @@ export function applyFonts(prefs: FontPrefs = getFonts()): void {
 	const text = prefs.text.size;
 	const code = prefs.code.size;
 	const body = presets.find((p) => p.text === text);
+	const layout =
+		body ??
+		(text <= 14
+			? TEXT_DENSITY_PRESETS.compact
+			: text === 15
+				? TEXT_DENSITY_PRESETS.standard
+				: text === 16
+					? TEXT_DENSITY_PRESETS.comfortable
+					: TEXT_DENSITY_PRESETS.spacious);
 	const mono = presets.find((p) => p.code === code);
 	style.setProperty("--ui-font", textFont);
 	style.setProperty("--content-font", textFont);
@@ -160,6 +229,14 @@ export function applyFonts(prefs: FontPrefs = getFonts()): void {
 		String(body ? body.lineHeight / text : standard.lineHeight / standard.text),
 	);
 	style.setProperty("--paragraph-gap", `${body?.paragraph ?? Math.round(text * 0.8)}px`);
+	style.setProperty("--process-row-h", `${layout.processRowHeight}px`);
+	style.setProperty("--row-gap-process", `${layout.gapProcess}px`);
+	style.setProperty("--row-gap-reply", `${layout.gapReply}px`);
+	style.setProperty("--row-gap-user", `${layout.gapUser}px`);
+	style.setProperty("--row-gap-notice", `${layout.gapNotice}px`);
+	style.setProperty("--row-gap-misc", `${layout.gapMisc}px`);
+	style.setProperty("--bubble-py", `${layout.bubbleY}px`);
+	style.setProperty("--bubble-px", `${layout.bubbleX}px`);
 	style.setProperty("--code-font", familyStack("code", prefs.code.family));
 	style.setProperty("--code-font-size", `${code}px`);
 	style.setProperty("--code-line-height", `${mono?.codeLineHeight ?? Math.round(code * 1.55)}px`);

@@ -59,7 +59,7 @@ function RequestFailure({
 	const error = message ? humanizeError(message) : undefined;
 	const showRaw = error !== undefined && error.raw.trim() !== error.message;
 	return (
-		<div className="mt-2 select-text text-[0.93em]">
+		<div className="mt-2 select-text text-sm">
 			<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 				<CircleAlert className="size-4 shrink-0 text-destructive" />
 				<span className="font-medium">{t("chat.requestFailed")}</span>
@@ -109,13 +109,13 @@ function RequestFailure({
 }
 
 /** Time and output speed of a finished turn. */
-function TurnMeta({ turn }: { turn: Turn }) {
+function TurnMeta({ turn, summarized }: { turn: Turn; summarized?: boolean }) {
 	const { t } = useTranslation();
 	const timing = turn;
 	const last = turn.items.at(-1);
 	const parts: ReactNode[] = [];
 
-	if (timing.workMs && timing.workMs >= 1000)
+	if (!summarized && timing.workMs && timing.workMs >= 1000)
 		parts.push(
 			<span key="time" className="flex items-center gap-1">
 				<Clock className="size-3" />
@@ -142,6 +142,7 @@ function TurnMeta({ turn }: { turn: Turn }) {
 }
 
 interface TurnFooterProps {
+	summarized?: boolean;
 	sessionId?: string;
 	turn: Turn;
 	tools: Tools;
@@ -156,7 +157,17 @@ interface TurnFooterProps {
 }
 
 /** Under a turn that is not running: failure or stop notice, changed files, then actions and time. */
-function TurnFooterView({ sessionId, turn, tools, turnDiff, cwd, last, regenerate, continueTurn }: TurnFooterProps) {
+function TurnFooterView({
+	sessionId,
+	turn,
+	tools,
+	turnDiff,
+	cwd,
+	last,
+	regenerate,
+	continueTurn,
+	summarized,
+}: TurnFooterProps) {
 	const { t } = useTranslation();
 	const replies = turn.entries.flatMap((entry) => (entry.type === "reply" ? [entry] : []));
 	const finals = replies.filter((reply) => reply.final);
@@ -196,7 +207,7 @@ function TurnFooterView({ sessionId, turn, tools, turnDiff, cwd, last, regenerat
 					{regenerate && !failed && <IconAction title={t("chat.regenerate")} icon={RotateCcw} onClick={regenerate} />}
 					{command && cwd && sessionId && <WorkspaceChanges cwd={cwd} sessionId={sessionId} />}
 				</div>
-				<TurnMeta turn={turn} />
+				<TurnMeta turn={turn} summarized={summarized} />
 			</div>
 		</div>
 	);
@@ -206,6 +217,7 @@ export const TurnFooter = memo(
 	TurnFooterView,
 	(prev, next) =>
 		prev.sessionId === next.sessionId &&
+		prev.summarized === next.summarized &&
 		prev.last === next.last &&
 		prev.cwd === next.cwd &&
 		prev.turnDiff === next.turnDiff &&

@@ -1,8 +1,8 @@
-import { Brain, ChevronRight } from "lucide-react";
+import { Sparkle } from "@openai/apps-sdk-ui/components/Icon";
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
 import { Markdown } from "@/components/Markdown";
-import { ShimmerText } from "@/components/ShimmerText";
 import { PROCESS_ROW, PROCESS_ROW_HOVER } from "@/components/transcript/row";
 import { useSteady } from "@/lib/steady";
 import { thoughtTitle } from "@/lib/transcript/build";
@@ -33,12 +33,11 @@ export function ThinkingBlock({ id, text, streaming }: { id: string; text: strin
 				aria-expanded={open}
 				className={cn("group/think", PROCESS_ROW, PROCESS_ROW_HOVER)}
 			>
-				<Brain className="size-3.5 shrink-0" />
-				{streaming ? (
-					<ShimmerText className="shrink-0">{t("chat.thinkingInProgress")}</ShimmerText>
-				) : (
-					<span className="shrink-0">{t("chat.thought")}</span>
-				)}
+				<Sparkle
+					aria-hidden="true"
+					className={cn("size-[15px] shrink-0 transition-colors", streaming && "text-foreground")}
+				/>
+				<span className="shrink-0">{t(streaming ? "chat.thinkingInProgress" : "chat.thought")}</span>
 				{heading && <span className="min-w-0 truncate text-muted-foreground/75">· {heading}</span>}
 				<ChevronRight
 					className={cn(
@@ -49,7 +48,7 @@ export function ThinkingBlock({ id, text, streaming }: { id: string; text: strin
 			</button>
 			<Collapse
 				open={open}
-				className="mt-1.5 mb-1 ml-1.5 select-text border-l-2 border-border/75 pl-3.5 text-[0.94em] text-muted-foreground"
+				className="mt-1.5 mb-1 ml-[7px] select-text border-l border-border/65 pl-3.5 text-sm leading-relaxed text-muted-foreground"
 			>
 				<Markdown text={text} streaming={streaming} />
 			</Collapse>

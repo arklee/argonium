@@ -1,4 +1,5 @@
-import { ChevronRight, Layers2 } from "lucide-react";
+import { Stack } from "@openai/apps-sdk-ui/components/Icon";
+import { ChevronRight } from "lucide-react";
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { Collapse } from "@/components/Collapse";
@@ -11,6 +12,7 @@ import { useToolLevel } from "@/lib/transcript/tool-level";
 import { actionTitle } from "@/lib/transcript/tool-title";
 import type { CallRef, Group, Step, Tools } from "@/lib/transcript/types";
 import { cn } from "@/lib/utils";
+import { PROCESS_ROW, PROCESS_ROW_HOVER } from "./row";
 
 export function sameTools(a: Tools, b: Tools) {
 	if (a === b) return true;
@@ -90,50 +92,75 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 		for (const { call } of failed) setItemOpen(id, `call:${call.toolCallId}`, true);
 	};
 	return (
-		<div data-activity="" className="text-xs">
-			<div className="flex min-h-8 items-center gap-2">
+		<div data-activity="">
+			<div className="flex min-w-0 items-center gap-1">
 				<button
 					type="button"
 					aria-expanded={open}
 					onClick={toggle}
-					className="-ml-2 flex min-h-8 min-w-0 items-center gap-2 rounded-xl px-2 text-left text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+					className={cn("group/group", PROCESS_ROW, PROCESS_ROW_HOVER, failed.length > 0 && "mr-0")}
 				>
-					<Layers2
+					<Stack
+						aria-hidden="true"
 						className={cn(
-							"size-3.5 shrink-0 text-muted-foreground/80",
-							running && "text-foreground motion-safe:animate-pulse",
+							"size-[15px] shrink-0 transition-colors",
+							running ? "text-foreground" : "text-muted-foreground/80",
 						)}
 					/>
 					{approval ? (
-						<span className="text-amber-700 dark:text-amber-400">{t("tools.waitingApproval")}</span>
+						<span className="min-w-0 flex-1 truncate text-amber-700 dark:text-amber-400">
+							{t("tools.waitingApproval")}
+						</span>
 					) : waiting ? (
-						<ToolWaitLabel names={waiting} />
+						<span className="min-w-0 flex-1 truncate">
+							<ToolWaitLabel names={waiting} />
+						</span>
+					) : group.taskTitle ? (
+						<>
+							<span
+								className="min-w-0 flex-1 truncate text-foreground/75 transition-colors group-hover/group:text-foreground"
+								title={summary ? `${group.taskTitle} · ${summary}` : group.taskTitle}
+							>
+								{group.taskTitle}
+							</span>
+							{calls > 0 ? (
+								<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
+									{t("tools.calls", { count: calls })}
+								</span>
+							) : running ? (
+								<span className="shrink-0 text-xs text-muted-foreground/80">{t("chat.working")}</span>
+							) : null}
+						</>
 					) : (
 						<>
-							{group.taskTitle && (
-								<span className="max-w-[55%] truncate font-medium text-foreground" title={group.taskTitle}>
-									{group.taskTitle}
-								</span>
-							)}
-							<span className="truncate">{summary || (running ? t("chat.working") : t("chat.thought"))}</span>
+							<span className="min-w-0 flex-1 truncate">
+								{summary || (running ? t("chat.working") : t("chat.thought"))}
+							</span>
 							{calls > 0 && (
-								<span className="shrink-0 text-xs tabular-nums">· {t("tools.calls", { count: calls })}</span>
+								<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
+									{t("tools.calls", { count: calls })}
+								</span>
 							)}
 						</>
 					)}
-					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+					<ChevronRight
+						className={cn(
+							"size-3.5 shrink-0 opacity-60 transition-opacity group-hover/group:opacity-100 motion-safe:transition-[transform,opacity]",
+							open && "rotate-90 opacity-100",
+						)}
+					/>
 				</button>
 				{failed.length > 0 && (
 					<button
 						type="button"
 						onClick={revealFailure}
-						className="shrink-0 rounded-md px-1.5 py-1 text-xs tabular-nums text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+						className="shrink-0 rounded-md px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground transition-colors hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 					>
 						{t("tools.failures", { count: failed.length })}
 					</button>
 				)}
 			</div>
-			<Collapse open={open} moveRows className="my-1 ml-1.5 space-y-0.5 border-l border-border/80 pl-4">
+			<Collapse open={open} moveRows className="my-1 ml-[7px] space-y-0.5 border-l border-border/65 pl-3.5">
 				{() =>
 					group.steps.map((step) =>
 						step.type === "thought" ? (

@@ -170,7 +170,10 @@ function HeaderTarget({
 	const title = actionTitle(view.display, view.args, view.name, t, approval);
 	if (title)
 		return (
-			<span className="min-w-0 flex-1 truncate text-foreground" title={target.full}>
+			<span
+				className="min-w-0 flex-1 truncate text-foreground/75 transition-colors group-hover/tool:text-foreground"
+				title={target.full}
+			>
 				{title}
 			</span>
 		);
@@ -179,7 +182,10 @@ function HeaderTarget({
 			<span className="shrink-0">{verb(view.display, view.name, active, view.source)}</span>
 			<span
 				title={target.full}
-				className={cn("min-w-0 flex-1 truncate text-foreground/85", target.mono && "font-mono fs-code")}
+				className={cn(
+					"min-w-0 flex-1 truncate text-foreground/75 transition-colors group-hover/tool:text-foreground",
+					target.mono && "font-mono fs-code",
+				)}
 			>
 				{target.text}
 			</span>
@@ -337,11 +343,16 @@ function ToolCard({
 					) : tool?.process?.status === "stopped" ? (
 						<span>{t("tools.processStopped")}</span>
 					) : (
-						<span className="shrink-0 text-xs tabular-nums">
+						<span className="shrink-0 text-xs tabular-nums text-muted-foreground/80">
 							{active ? t("chat.working") : duration !== undefined ? formatDuration(duration) : t("tools.completed")}
 						</span>
 					)}
-					<ChevronRight className={cn("size-3.5 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+					<ChevronRight
+						className={cn(
+							"size-3.5 shrink-0 opacity-60 transition-opacity group-hover/tool:opacity-100 motion-safe:transition-[transform,opacity]",
+							open && "rotate-90 opacity-100",
+						)}
+					/>
 				</button>
 				{!completion && tool?.process?.status === "running" ? (
 					<ProcessControl process={tool.process} />

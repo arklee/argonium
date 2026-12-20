@@ -71,7 +71,7 @@ export function UserMessage({
 				</div>
 			)}
 			{body && (
-				<div className="conversation-text max-w-[85%] select-text rounded-2xl bg-foreground/[0.05] px-4 py-2.5 text-foreground ring-1 ring-inset ring-foreground/[0.04] whitespace-pre-wrap wrap-anywhere dark:bg-white/[0.075] dark:ring-white/[0.06]">
+				<div className="conversation-text max-w-[85%] select-text rounded-2xl bg-foreground/[0.05] px-[var(--bubble-px)] py-[var(--bubble-py)] text-foreground ring-1 ring-inset ring-foreground/[0.04] whitespace-pre-wrap wrap-anywhere dark:bg-white/[0.075] dark:ring-white/[0.06]">
 					{body}
 				</div>
 			)}

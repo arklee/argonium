@@ -25,9 +25,9 @@
 	--font-sans: var(--ui-font);
 	--font-mono: var(--code-font);
 	--text-sm: var(--ui-font-size);
-	--text-xs: calc(var(--ui-font-size) - 1px);
-	--text-2xs: calc(var(--ui-font-size) - 2px);
-	--text-3xs: max(10px, var(--ui-font-size) - 3px);
+	--text-xs: max(11px, calc(var(--ui-font-size) - 1px));
+	--text-2xs: max(11px, calc(var(--ui-font-size) - 2px));
+	--text-3xs: max(10px, calc(var(--ui-font-size) - 3px));
 	--text-lg: calc(var(--ui-font-size) + 5px);
 	--text-xl: calc(var(--ui-font-size) + 7px);
 	--text-2xl: calc(var(--ui-font-size) + 11px);
@@ -214,6 +214,14 @@
 	--content-font-size: 15px;
 	--content-line-height: calc(25 / 15);
 	--paragraph-gap: 12px;
+	--process-row-h: 28px;
+	--row-gap-process: 3px;
+	--row-gap-reply: 16px;
+	--row-gap-user: 32px;
+	--row-gap-notice: 20px;
+	--row-gap-misc: 8px;
+	--bubble-py: 10px;
+	--bubble-px: 16px;
 	--code-font-size: 13px;
 	--code-line-height: 20px;
 }
@@ -254,6 +262,42 @@ body {
 }
 .argon-chat :is(code, pre, kbd, samp) {
 	font-family: var(--code-font);
+}
+
+/* Subtle left guide rail that groups execution steps and recedes them behind prose. */
+.process-rail {
+	position: relative;
+	padding-left: 0.875rem;
+}
+.process-rail::before {
+	content: "";
+	position: absolute;
+	left: 2px;
+	width: 2px;
+	background: color-mix(in oklab, var(--foreground) 12%, transparent);
+	pointer-events: none;
+}
+.dark .process-rail::before {
+	background: color-mix(in oklab, var(--foreground) 14%, transparent);
+}
+.process-rail[data-rail="only"]::before {
+	top: 5px;
+	bottom: 5px;
+	border-radius: 9999px;
+}
+.process-rail[data-rail="start"]::before {
+	top: 5px;
+	bottom: 0;
+	border-radius: 9999px 9999px 0 0;
+}
+.process-rail[data-rail="middle"]::before {
+	top: calc(-1 * var(--row-gap-process, 3px));
+	bottom: 0;
+}
+.process-rail[data-rail="end"]::before {
+	top: calc(-1 * var(--row-gap-process, 3px));
+	bottom: 5px;
+	border-radius: 0 0 9999px 9999px;
 }
 
 @keyframes argon-arrive {
@@ -322,13 +366,10 @@ body {
 	from {
 		transform: translateX(-33.3333%);
 	}
-	80%,
+	70%,
 	100% {
 		transform: translateX(33.3333%);
 	}
-}
-.argon-shimmer [data-text]::before {
-	content: attr(data-text);
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
 	.argon-shimmer {
@@ -359,11 +400,15 @@ body {
 			var(--shimmer-edge) 61%
 		);
 		opacity: var(--shimmer-opacity);
-		animation: argon-shimmer 2s linear infinite;
+		animation: argon-shimmer 3s linear 0.5s infinite backwards;
 		animation-play-state: inherit;
 	}
 }
 
+/* Restart on visibility changes so late arrivals and resumed rings realign to the same clock. */
+:is(:root[data-motion-paused], .window-sidebar[inert], .sliding-side-panel[inert]) .argon-loading-ring {
+	animation: none;
+}
 :is(:root[data-motion-paused], .window-sidebar[inert], .sliding-side-panel[inert])
 	:is(
 		.animate-spin,
@@ -419,7 +464,7 @@ body {
 	line-height: 1.4;
 	letter-spacing: -0.012em;
 	margin-top: calc(2 * var(--paragraph-gap));
-	margin-bottom: 8px;
+	margin-bottom: calc(var(--paragraph-gap) * 0.65);
 }
 .argon-markdown :is(h1, h2, h3, h4, h5, h6):first-child {
 	margin-top: 0;
@@ -437,7 +482,7 @@ body {
 	font-size: 1em;
 }
 .argon-markdown :is(ul, ol) {
-	margin-block: 0.6em;
+	margin-block: calc(var(--paragraph-gap) * 0.75);
 }
 .argon-markdown li + li {
 	margin-top: 0.25em;
@@ -463,7 +508,7 @@ body {
  */
 .argon-markdown [data-streamdown="code-block"] {
 	gap: 0;
-	margin-block: 0.85em;
+	margin-block: var(--paragraph-gap);
 	padding: 0;
 	border-radius: 0.75rem;
 	border: 1px solid color-mix(in oklab, var(--color-border) 75%, transparent);

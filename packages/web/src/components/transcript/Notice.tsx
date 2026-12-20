@@ -66,7 +66,7 @@ function JobBatch({ item }: { item: NoticeItem }) {
 					className={cn("ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
 				/>
 			</button>
-			<Collapse open={open} className="my-1 ml-1.5 space-y-0.5 border-l border-border/80 pl-4">
+			<Collapse open={open} className="my-1 ml-[7px] space-y-0.5 border-l border-border/65 pl-3.5">
 				{jobs.map((job) => (
 					<Notice
 						key={job.title}
@@ -94,7 +94,7 @@ function PlainNotice({ item }: { item: NoticeItem }) {
 	const title = compaction ? t(item.remoteCheckpoint ? "chat.compactedRemote" : "chat.compacted") : item.title;
 	const text = compaction && item.remoteCheckpoint ? t("chat.compactedRemoteDetail") : item.text;
 	return (
-		<div className="rounded-lg border border-dashed px-3 py-2 text-[0.93em] text-muted-foreground">
+		<div className="rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground">
 			<button type="button" className="flex w-full items-center gap-2 text-left" onClick={() => setOpen((o) => !o)}>
 				<Icon className="size-3.5 shrink-0" />
 				<span className="min-w-0 flex-1 truncate font-medium">{title}</span>
@@ -106,7 +106,7 @@ function PlainNotice({ item }: { item: NoticeItem }) {
 				</Collapse>
 			) : (
 				text && (
-					<Collapse open={open} className="select-text pt-2 text-[0.93em] whitespace-pre-wrap">
+					<Collapse open={open} className="select-text pt-2 text-sm whitespace-pre-wrap">
 						{text}
 					</Collapse>
 				)
