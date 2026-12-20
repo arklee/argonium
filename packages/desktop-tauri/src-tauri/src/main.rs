@@ -5,6 +5,8 @@ mod gateway;
 #[cfg(target_os = "linux")]
 mod linux;
 mod overlays;
+#[cfg(target_os = "macos")]
+mod pointer;
 
 use gateway::{err, Gateway};
 use serde_json::{json, Value};
@@ -40,13 +42,18 @@ async fn bootstrap(
     active: Option<String>,
 ) -> Result<Value, String> {
     require_main(&window)?;
+    #[cfg(target_os = "macos")]
+    pointer::invalidate();
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let host = app.state::<Host>();
         let mut gateway = host.gateway.lock().unwrap();
         host.local.store(false, Ordering::Release);
         let local = gateway.url();
-        let mut result = json!({"local":local,"smoke":host.smoke,"chrome":window_chrome()});
+        let mut result = json!({
+            "local": local, "smoke": host.smoke, "chrome": window_chrome(),
+            "edition": if gateway.runtime.is_some() { "desktop" } else { "client" },
+        });
         #[cfg(target_os = "linux")]
         {
             result["systemTitleBar"] = json!(gateway.settings.system_title_bar);
@@ -61,6 +68,7 @@ async fn bootstrap(
                 Ok(token) => {
                     host.local.store(true, Ordering::Release);
                     result["token"] = json!(token);
+                    result["managed"] = json!(gateway.owns_running());
                 }
                 Err(e) => {
                     result["error"] = json!(e);
@@ -210,6 +218,26 @@ fn require_main(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+fn require_local(window: &WebviewWindow) -> Result<(), String> {
+    require_main(window)?;
+    let host = window.state::<Host>();
+    if host.local.load(Ordering::Acquire) && !host.closing.load(Ordering::Acquire) {
+        Ok(())
+    } else {
+        Err("Local gateway required".into())
+    }
+}
+
+// Local paths may belong to another local gateway. Desktop automation may not.
+fn require_managed(window: &WebviewWindow) -> Result<(), String> {
+    require_local(window)?;
+    let host = window.state::<Host>();
+    if !host.gateway.try_lock().is_ok_and(|mut g| g.owns_running()) {
+        return Err("Desktop-managed gateway required".into());
+    }
+    Ok(())
+}
+
 // Both explicit actions and WebView popup requests use the same browser policy.
 // Never include an authorization URL in an error returned to the page or a dialog.
 fn external(url: &tauri::Url) -> bool {
@@ -350,6 +378,8 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .on_navigation(trusted)
         .on_page_load(|window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                #[cfg(target_os = "macos")]
+                pointer::invalidate();
                 overlays::close_all(window.app_handle());
             }
         })
@@ -489,6 +519,12 @@ fn main() {
             downloads::save_file,
             notify,
             focus_main,
+            #[cfg(target_os = "macos")]
+            pointer::skydive_pointer,
+            #[cfg(target_os = "macos")]
+            pointer::skydive_pointer_commit,
+            #[cfg(target_os = "macos")]
+            pointer::skydive_pointer_cancel,
             overlays::overlay_area,
             overlays::overlay_bounds,
             overlays::overlay_pass_through,
@@ -512,6 +548,8 @@ fn main() {
                 overlays::close_all(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(target_os = "macos")]
+                pointer::invalidate();
                 let host = window.state::<Host>();
                 let keep = host.gateway.try_lock().map_or_else(
                     |_| host.keep_during_transition.load(Ordering::Acquire),

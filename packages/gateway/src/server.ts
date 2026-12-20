@@ -38,6 +38,7 @@ export interface ClientConnection {
 	readonly userId: string;
 	readonly via: "direct" | "relay";
 	readonly loopback?: boolean;
+	readonly localDesktop?: boolean;
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
 	/** Run when this client goes away, to drop what it subscribed to. */
@@ -46,6 +47,7 @@ export interface ClientConnection {
 
 /** One client's byte pipe, whatever carries it: a WebSocket, or an encrypted relay tunnel. */
 export interface Transport {
+	readonly desktopOrigin?: boolean;
 	send(text: string): void;
 	close(code?: number, reason?: string): void;
 	onMessage(listener: (text: string) => void): void;
@@ -82,6 +84,7 @@ export function createGatewayServer(options: {
 	devices: DeviceStore;
 	environment: EnvironmentInfo;
 	capabilities: string[];
+	desktopMethods: readonly MethodName[];
 	handle: RequestHandler;
 }): GatewayServer {
 	const { config, devices } = options;
@@ -161,6 +164,7 @@ export function createGatewayServer(options: {
 				onMessage: (listener) => void ws.on("message", (data) => listener(String(data))),
 				onClose: (listener) => void ws.on("close", listener),
 				remote: request.socket.remoteAddress ?? "unknown",
+				desktopOrigin: DESKTOP_ORIGINS.has(request.headers.origin ?? ""),
 				via: "direct",
 			});
 		});
@@ -210,6 +214,7 @@ export function createGatewayServer(options: {
 				if (!user) return refuse("Unknown user");
 				const role = roleOf(user);
 				if (device) devices.touch(device.id);
+				const loopback = transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, ""));
 				client = {
 					id: randomUUID(),
 					name: String(frame.clientName ?? "client"),
@@ -217,7 +222,8 @@ export function createGatewayServer(options: {
 					...(device ? { deviceId: device.id } : {}),
 					userId: device ? devices.userOf(device) : OWNER_ID,
 					via: transport.via,
-					loopback: transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, "")),
+					loopback,
+					localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
 					send: (pushed) => {
 						if (clients.has(transport)) sendFrame(transport, pushed);
 					},
@@ -244,23 +250,23 @@ export function createGatewayServer(options: {
 						role === "member"
 							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member"]
 							: [
-									...options.capabilities.filter((c) =>
-										c === "skydive.offer"
-											? role === "owner" && client?.loopback
-											: role === "owner" ||
-												![
-													"aiServices",
-													"network.proxy",
-													"settings.prompt",
-													"onboarding",
-													"subagents.customize",
-													"plugins",
-													"providers.account",
-													"providers.multiAccount",
-													"mcp",
-													"projects.trust",
-													"sessions.reloadResources",
-												].includes(c),
+									...(client.localDesktop ? options.desktopMethods : []),
+									...options.capabilities.filter(
+										(c) =>
+											role === "owner" ||
+											![
+												"aiServices",
+												"network.proxy",
+												"settings.prompt",
+												"onboarding",
+												"subagents.customize",
+												"plugins",
+												"providers.account",
+												"providers.multiAccount",
+												"mcp",
+												"projects.trust",
+												"sessions.reloadResources",
+											].includes(c),
 									),
 									"collaboration.roles",
 									...(role === "owner" ? ["collaboration.owner"] : []),
@@ -276,6 +282,15 @@ export function createGatewayServer(options: {
 			}
 			if (frame.kind !== "request") return;
 			const { id, method, params } = frame;
+			if (!client.localDesktop && options.desktopMethods.includes(method)) {
+				sendFrame(transport, {
+					kind: "response",
+					id,
+					ok: false,
+					error: { code: "forbidden", message: "Local Desktop required." },
+				});
+				return;
+			}
 			options.handle(method, params ?? {}, client).then(
 				(result) => {
 					if (clients.has(transport)) sendFrame(transport, { kind: "response", id, ok: true, result });

@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
 export interface GatewayConfig {
+	/** Set only by the entrypoint when Desktop owns the gateway lifetime. */
+	desktopPipe?: boolean;
 	home: string;
 	/** How this gateway shows up in clients; the hostname when unset. */
 	name?: string;

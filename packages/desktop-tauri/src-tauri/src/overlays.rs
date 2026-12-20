@@ -176,11 +176,35 @@ fn axis(offset: f64, length: f64, origin: i32, span: u32, scale: f64) -> (i32, u
 pub fn overlay_bounds(
     window: WebviewWindow,
     id: String,
-    monitor: String,
-    bounds: Rect,
+    monitor: Option<String>,
+    bounds: Option<Rect>,
+    aspect: Option<f64>,
 ) -> Result<(), String> {
     let view = target(&window, &id)?;
-    let screen = display(&window, Some(&monitor))?;
+    if let Some(aspect) = aspect {
+        super::require_managed(&window)?;
+        // A capture track does not identify a Tauri monitor. Never guess which
+        // screen to annotate. Use the full display, not the pet's work area.
+        let screens = window.available_monitors().map_err(err)?;
+        let [screen] = screens.as_slice() else {
+            return Err("Expected one screen".into());
+        };
+        let size = *screen.size();
+        let ratio = size.width as f64 / size.height as f64;
+        if !aspect.is_finite() || (aspect / ratio - 1.).abs() > 0.005 {
+            return Err("Display geometry mismatch".into());
+        }
+        view.set_ignore_cursor_events(true).map_err(err)?;
+        view.set_focusable(false).map_err(err)?;
+        view.set_size(size).map_err(err)?;
+        view.set_position(*screen.position()).map_err(err)?;
+        if !window.state::<Host>().smoke {
+            view.show().map_err(err)?;
+        }
+        return Ok(());
+    }
+    let bounds = bounds.ok_or("Missing bounds")?;
+    let screen = display(&window, monitor.as_deref())?;
     let scale = screen.scale_factor();
     let area = screen.work_area();
     let (x, width) = axis(

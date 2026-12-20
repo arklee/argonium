@@ -71,6 +71,8 @@ export interface DesktopWorkArea {
 }
 export interface DesktopOverlayWindow {
 	popup: Window;
+	/** Single monitor only. Show without focus, with all mouse events passed through. */
+	showAnnotations?(aspect: number): Promise<void>;
 	setBounds(monitor: string, bounds: DesktopOverlayBounds): Promise<void>;
 	/** Pass through blank space until the cursor leaves or enters a marked region. */
 	passThrough(hits: DesktopOverlayBounds[]): Promise<void>;
@@ -91,6 +93,16 @@ export interface DesktopOverlaysBridge {
 }
 
 export interface ArgonDesktopBridge {
+	/** A Desktop can also run against a remote or independently started gateway. */
+	readonly edition?: "desktop" | "client";
+	/** True only when the local gateway was started and is owned by this shell. */
+	readonly managed?: boolean;
+	/** macOS local host. Approval alone never injects input. */
+	skydivePointer?: {
+		approve(request: { action: "move" | "click"; x: number; y: number; aspect: number }): Promise<string>;
+		commit(token: string): Promise<void>;
+		cancel(): Promise<void>;
+	};
 	/** D59. macOS / Windows only. */
 	overlays?: DesktopOverlaysBridge;
 	notifications?: DesktopNotificationsBridge;

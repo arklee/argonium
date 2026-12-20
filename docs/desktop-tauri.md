@@ -47,6 +47,16 @@ tar -xzf argonium-gateway-0.1.1-offline-linux-x64.tar.gz
 
 ## 宿主边界
 
+新增功能时先区分**用户所在的桌面**与**提供项目和账户的网关**，不要把连接地址、客户端名称或操作系统当成授权。Web 通过 [hostFeatures](../packages/web/src/lib/host-features.ts) 读取当前能力；权限敏感的操作在调用时重新检查，并由原生层或网关独立判定。
+
+| 能力                                            | Desktop 自带网关                 | Desktop 复用本机独立网关 | Desktop 远程 / Client | 浏览器或仅安装 Gateway |
+| ----------------------------------------------- | -------------------------------- | ------------------------ | --------------------- | ---------------------- |
+| 桌面壳提供的原生另存为、悬浮窗（视平台）        | 可用                             | 可用                     | 可用                  | 无原生桥               |
+| 直接打开、定位、移入废纸篓等本机路径操作        | 可用                             | 可用                     | 不可用                | 不可用                 |
+| [Skydive](live-voice.md#skydive-桌面助手实验性) | macOS、Windows，鼠标操作仅 macOS | 不可用                   | 不可用                | 不可用                 |
+
+`edition` 区分完整版 Desktop 和不带网关的 Client；`isLocalGateway()` 复核当前连接和启动凭据；`managed` 标识该网关由当前壳启动。原生 IPC 分别使用 `require_main`、`require_local`、`require_managed`。需要配套信令时，将方法登记在网关的 `DESKTOP_METHODS`，不要放入通用 `CAPABILITIES`。只有桌面托管进程、内嵌来源、直连回环、非配对的创建者连接能看到和调用这些方法。桌面采集和操作留在本地，不能将原生命令注册为网关方法。
+
 - Tauri 主窗口使用普通不透明窗口。独立原生壳的 Liquid Glass、Mica、`native.css` 和 `native-host.js` 不参与 Tauri 构建。冒烟测试检查实际页面、侧栏与工作区的背景滤镜，以及是否误加载原生材质样式。
 - macOS、Windows 的 Desktop 和 Client 可在「设置 → 桌宠 → 显示位置」选择「桌面」或「窗口内」，也可右键桌宠切换。桌面模式使用[透明置顶窗口](../packages/desktop-tauri/src-tauri/src/overlays.rs)，由主窗口通过 React portal 渲染，共用会话和提醒。主窗口最小化或关窗常驻时仍可用，退出应用时一起关闭。Linux 和浏览器只提供窗口内模式。
 - 两种位置分别记忆。拖到左右边缘松手可收成挂签，提醒以圆点显示。点击仍可查看会话，拖离边缘恢复原大小。面板向内展开，上方空间不足时会优先使用下方空间。
@@ -68,7 +78,7 @@ bun run package:client --skip-web --bundles app
 bun run smoke:desktop:mac
 ```
 
-测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。[桌面启动检查](../packages/desktop-tauri/smoke-webview.ts)会验证窗口控件和麦克风 API，并用非法网址和无效下载数据实际调用原生命令，确认请求被拒绝。它不会请求录音或弹出保存框。
+测试用临时目录、动态端口和隐私窗口，检查真实 WebView 渲染、Web Crypto、WebSocket 认证、本机文件权限和网关退出归属。[桌面启动检查](../packages/desktop-tauri/smoke-webview.ts)验证四种连接下的 Skydive 能力、侧栏入口和面板，检查窗口控件和麦克风 API，并用非法网址和无效下载数据实际调用原生命令，确认请求被拒绝。macOS 自带网关模式还会在同一 WebView 内用[两个本地 WebRTC 对端](../packages/desktop-tauri/smoke-media.ts)验证数据通道、合成画面的 H.264 编解码、视频尺寸读取和合成音轨挂接与移除。它不会创建 Skydive 在线会话、采集屏幕、操作鼠标、请求录音或弹出保存框。
 
 开发时可先运行 `bun run check`（包含桌面桥的类型检查）。再用 `bun run client --prepare` 准备资源，运行 `cargo test --manifest-path packages/desktop-tauri/src-tauri/Cargo.toml --locked --all-features`。打包工作流也在各目标平台运行 Rust 测试。
 

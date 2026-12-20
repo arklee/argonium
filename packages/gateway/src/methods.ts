@@ -38,13 +38,15 @@ export type Handlers = {
 	[M in MethodName]?: (params: MethodParams<M>, client: ClientConnection) => Promise<MethodResult<M>> | MethodResult<M>;
 };
 
+/** Signaling for the owning Desktop only. Native operations never go here. */
+export const DESKTOP_METHODS: MethodName[] = skydivePlatform ? ["skydive.offer"] : [];
+
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
 	"aiServices",
 	"network.proxy",
 	"settings.prompt",
 	"audio.live",
-	...(skydivePlatform ? ["skydive.offer"] : []),
 	"audio.transcribe",
 	"permissions.scopes",
 	"heartbeat",
@@ -212,7 +214,7 @@ export function createHandler(options: {
 		...sharing,
 		...audioHandlers(engine.services),
 		...liveHandlers(engine.services),
-		...skydiveHandlers(engine.services),
+		...(config.desktopPipe && skydivePlatform ? skydiveHandlers(engine.services) : {}),
 		...magpieHandlers(engine.models.magpie, auth, broadcast),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),

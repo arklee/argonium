@@ -1,7 +1,8 @@
 import type { AiServiceChange, AiServiceChoice, AiServiceInfo, AiServiceKind } from "@argonium/shared";
-import { Globe, ImageIcon, Mic } from "lucide-react";
+import { Globe, ImageIcon, Mic, MonitorPlay } from "lucide-react";
 import { type Ref, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useOpenSkydive } from "@/components/SkydiveHost";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectGroup, SelectItem, SelectLabel } from "@/components/ui/select";
@@ -9,47 +10,22 @@ import { Switch } from "@/components/ui/switch";
 import { VoiceSettings } from "@/components/VoicePreferences";
 import { type Dictation, dictationHint, startDictation } from "@/lib/dictation";
 import { cn } from "@/lib/utils";
+import { useAiServices } from "@/stores/ai-services";
 import { getClient, useApp } from "@/stores/app";
 import { useSettings } from "@/stores/settings";
 import { ImageModelPicker, imageModelFor } from "./ImageModelPicker";
 import { Group, Row, SettingsSelect } from "./parts";
 import { ServiceRow } from "./ServiceRow";
-import { SkydiveSection } from "./SkydiveSection";
 
 const icons = { search: Globe, voice: Mic, image: ImageIcon };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function AiServicesSection() {
 	const { t } = useTranslation();
-	const [services, set] = useState<AiServiceInfo[]>();
-	const [error, fail] = useState("");
+	const { services, set, error, connection } = useAiServices();
+	const openSkydive = useOpenSkydive();
 	const [open, expand] = useState<AiServiceKind>();
 	const dictation = useRef<HTMLButtonElement>(null);
-	const connection = useApp((s) => s.connection);
-	useEffect(() => {
-		const client = getClient();
-		let revision = 0;
-		const load = async () => {
-			const request = ++revision;
-			try {
-				const result = await client.request("aiServices.list", {});
-				if (request === revision) {
-					set(result.services);
-					fail("");
-				}
-			} catch (e) {
-				if (request === revision) fail(message(e));
-			}
-		};
-		if (connection?.status === "connected") void load();
-		const off = client.onGlobalEvent((e) => {
-			if (e.type === "ai_services_changed" || e.type === "providers_changed") void load();
-		});
-		return () => {
-			revision++;
-			off();
-		};
-	}, [connection]);
 	if (error)
 		return (
 			<p role="alert" className="text-sm text-destructive">
@@ -58,7 +34,6 @@ export function AiServicesSection() {
 		);
 	if (!services) return <p className="text-sm text-muted-foreground">{t("settings.aiServices.load")}</p>;
 	const live = connection?.status === "connected" && connection.capabilities.includes("audio.live");
-	const skydive = connection?.status === "connected" && connection.capabilities.includes("skydive.offer");
 	function configureVoice() {
 		expand("voice");
 		requestAnimationFrame(() => {
@@ -68,13 +43,24 @@ export function AiServicesSection() {
 	}
 	return (
 		<>
-			{(live || skydive) && (
+			{(live || openSkydive) && (
 				<Group title={t("settings.aiServices.interactive")}>
 					{live && <VoiceSettings configureVoice={configureVoice} />}
-					{skydive && (
-						<SkydiveSection
-							accounts={services.find((s) => s.kind === "voice")?.choices.filter((c) => c.ready && c.codexOAuth) ?? []}
-						/>
+					{openSkydive && (
+						<Row label={t("skydive.title")} description={t("skydive.hint")}>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								onClick={() => {
+									useSettings.getState().close();
+									if (!useSettings.getState().open) openSkydive();
+								}}
+							>
+								<MonitorPlay />
+								{t("skydive.open")}
+							</Button>
+						</Row>
 					)}
 				</Group>
 			)}

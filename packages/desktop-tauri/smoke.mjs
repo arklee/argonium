@@ -52,7 +52,7 @@ const online = async () =>
 		(r) => r.ok,
 		() => false,
 	);
-function check(binary, fragment) {
+function check(binary, fragment, managed = false) {
 	const output = execFileSync(binary, ["--smoke"], {
 		env: fragment ? { ...env, ARGONIUM_OPEN_FRAGMENT: fragment } : env,
 		encoding: "utf8",
@@ -63,12 +63,19 @@ function check(binary, fragment) {
 	assert.equal(result.chrome, "darwin");
 	assert.equal(result.nativeBackdrop, false, "Unexpected native shell material or backdrop filter");
 	assert.equal(result.local, !fragment);
+	assert.equal(result.edition, binary.endsWith("argonium-client") ? "client" : "desktop");
+	assert.equal(result.managed, managed);
+	assert.equal(result.skydiveOffer, managed);
+	assert.equal(result.skydiveLauncher, managed);
+	assert.equal(result.skydivePanel, managed);
+	assert.equal(result.skydivePointer, managed);
+	if (managed) assert.equal(result.mediaLoopback, "ok");
 	console.log(binary.split("/").at(-1), result);
 }
 let gateway;
 try {
 	const full = join(desktop, "MacOS/argonium");
-	check(full);
+	check(full, undefined, true);
 	assert(!(await online()), "The desktop left its own gateway running");
 	gateway = spawn(executable, [...flags, "serve"], { env, stdio: "ignore" });
 	for (let i = 0; i < 80 && !(await online()); i++) await wait(100);

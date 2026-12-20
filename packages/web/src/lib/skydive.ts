@@ -1,7 +1,15 @@
 import type { AgentClient } from "@argonium/shared";
+import { hostFeatures } from "./host-features";
+import { annotation, type Frame, type Mark, pointerRequest, readyCommands, updateMarks } from "./skydive-commands";
+import { type SkydiveMicState, skydiveMic } from "./skydive-mic";
+import { videoMonitor } from "./skydive-video";
 
-export type SkydivePhase = "preparing" | "choosing" | "signaling" | "connecting" | "waiting" | "sharing";
+export type SkydiveMode = "read" | "guide" | "control";
+export type SkydivePhase =
+	"preparing" | "choosing" | "signaling" | "connecting" | "waiting" | "sending" | "sharing" | "stalled";
 export type SkydiveResult =
+	| "noVideo"
+	| "needMonitor"
 	| "success"
 	| "unsupported"
 	| "denied"
@@ -17,8 +25,15 @@ export type SkydiveResult =
 
 export interface ScreenSession {
 	ask: (text: string) => boolean;
+	preview?: MediaStream;
+	setMic?: (enabled: boolean) => Promise<void>;
+	clear: () => void;
 }
 interface ScreenCallbacks {
+	mode?: SkydiveMode;
+	mic?: (state: SkydiveMicState) => void;
+	marks?: (marks: Mark[]) => void;
+	overlay?: (aspect: number) => Promise<boolean>;
 	ready: (session: ScreenSession) => void;
 	accepted: () => void;
 	label: (text: string) => void;
@@ -31,32 +46,6 @@ function send(channel: RTCDataChannel, event: Record<string, unknown>) {
 	return id;
 }
 
-// Never dispatch commands to the OS, development session or tools. Only final
-// labels become plain text in the panel. Confirmation requests are not acks.
-function readCommands(channel: RTCDataChannel, screen: ScreenCallbacks, updates: unknown): SkydiveResult | undefined {
-	if (!Array.isArray(updates) || updates.length > 128) return "protocol";
-	const results = [];
-	for (const update of updates) {
-		if (update?.op !== "ready") continue;
-		const { command_id, command } = update;
-		if (typeof command_id !== "string" || !command_id || command_id.length > 128 || typeof command?.type !== "string")
-			return "protocol";
-		if (command.type === "computer.hangup") return "stopped";
-		if (command.type === "computer.confirm") return "blocked";
-		let status = "skipped";
-		if (command.type === "computer.label" && typeof command.text === "string" && command.text.trim()) {
-			screen.label(command.text.slice(0, 4096));
-			status = "succeeded";
-		} else if (command.type === "computer.stop") {
-			status = "succeeded";
-		} else {
-			screen.skipped();
-		}
-		results.push({ command_id, status, timestamp: performance.now() / 1000 });
-	}
-	if (results.length) send(channel, { type: "computer.command.results", results });
-}
-
 /** Without screen callbacks this is a device-free probe, closed on session.created. */
 export async function runSkydive(
 	client: AgentClient,
@@ -66,15 +55,21 @@ export async function runSkydive(
 	screen?: ScreenCallbacks,
 ): Promise<SkydiveResult> {
 	signal.throwIfAborted();
-	if (typeof RTCPeerConnection !== "function") return "unsupported";
-	if (screen && !globalThis.navigator?.mediaDevices?.getDisplayMedia) return "noDisplay";
 	const connection = client.connection;
 	if (connection.status !== "connected") return "network";
+	const features = hostFeatures(connection);
+	if (!features.skydive) return "unsupported";
+	if (typeof RTCPeerConnection !== "function") return "unsupported";
+	if (screen && !globalThis.navigator?.mediaDevices?.getDisplayMedia) return "noDisplay";
 	const pc = new RTCPeerConnection({ iceServers: [] });
 	let closed = false;
 	let pending: string | undefined;
 	let track: MediaStreamTrack | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let expiry: ReturnType<typeof setTimeout> | undefined;
+	let retry: ReturnType<typeof setTimeout> | undefined;
+	let watch: ReturnType<typeof setInterval> | undefined;
+	let monitor: ReturnType<typeof videoMonitor> | undefined;
 	let finish!: (result: SkydiveResult) => void;
 	const done = new Promise<SkydiveResult>((resolve) => {
 		finish = (result) => {
@@ -88,21 +83,123 @@ export async function runSkydive(
 	const options = { signal: listeners.signal };
 	signal.addEventListener("abort", stop, options);
 	const view = globalThis.window;
+	const mode = screen?.mode ?? "read";
+	const pointer = mode === "control" ? features.pointer : undefined;
+	const authorized = () => client.connection === connection && hostFeatures(connection).skydive;
+	let armed = false;
+	let approving = false;
+	let queued = 0;
+	let sequence = Promise.resolve();
+	let sharing = false;
+	let marks: Mark[] = [];
+	const seen = new Set<string>();
+	const clear = () => {
+		marks = [];
+		screen?.marks?.(marks);
+	};
 	view?.addEventListener("pagehide", stop, options);
 	view?.addEventListener("argon-window-prepare-hide", stop, options);
 	view?.addEventListener("argon-window-hide", stop, options);
 	const off = client.onConnectionChange(abort);
+	view.addEventListener(
+		"storage",
+		() => {
+			if (!authorized()) stop();
+		},
+		options,
+	);
 
 	function ask(channel: RTCDataChannel, question: string) {
+		if (!authorized()) {
+			stop();
+			return false;
+		}
 		const text = question.trim();
-		if (closed || !text || new TextEncoder().encode(text).length > 8192) return false;
+		if (closed || queued || !text || new TextEncoder().encode(text).length > 8192) return false;
 		try {
+			armed = !!pointer;
 			pending = send(channel, { type: "input.text.append", source: "typed", text, submission_id: crypto.randomUUID() });
 			return true;
 		} catch {
 			abort();
 			return false;
 		}
+	}
+
+	function commands(channel: RTCDataChannel, updates: unknown) {
+		if (!screen) return;
+		const ready = readyCommands(updates, seen);
+		if (!ready) return finish("protocol");
+		if (!ready.length) return;
+		if (ready.some(({ command }) => command.type === "computer.confirm")) return finish("blocked");
+		if (ready.some(({ command }) => command.type === "computer.hangup")) return stop();
+		if (!sharing) return;
+		// Serialize bursts of drawings, but never queue input behind a native prompt.
+		if (approving || queued >= 16) return finish("blocked");
+		queued++;
+		sequence = sequence
+			.then(() => dispatch(channel, ready))
+			.catch(() => finish("protocol"))
+			.finally(() => queued--);
+	}
+
+	async function dispatch(channel: RTCDataChannel, ready: NonNullable<ReturnType<typeof readyCommands>>) {
+		if (closed || !screen) return;
+		const frame = mode === "read" ? undefined : await monitor?.read();
+		if (closed) return;
+		if (!authorized()) return stop();
+		if (pointer && (!frame || !monitor?.fresh())) return finish("noVideo");
+		const request = armed && frame && pointerRequest(ready, frame);
+		let executed = false;
+		if (pointer && request && track) {
+			if (queued !== 1) return finish("blocked");
+			approving = true;
+			armed = false;
+			const live = () =>
+				!closed &&
+				track?.readyState === "live" &&
+				!track.muted &&
+				track.getSettings().displaySurface === "monitor" &&
+				authorized();
+			if (!live()) return finish("blocked");
+			try {
+				// Never let model-supplied text or shapes obscure the system confirmation.
+				clear();
+				screen.marks?.([{ kind: "target", id: "target", at: request }]);
+				timer = setTimeout(() => finish("blocked"), 30000);
+				const token = await pointer.approve(request);
+				if (closed) return;
+				clearTimeout(timer);
+				clear();
+				const latest = await monitor?.read();
+				if (!live() || !monitor?.fresh() || latest?.width !== frame.width || latest?.height !== frame.height)
+					return finish("blocked");
+				await pointer.commit(token);
+				executed = true;
+				approving = false;
+			} catch {
+				return finish("blocked");
+			}
+		}
+		if (closed) return;
+		const results = ready.map(({ command_id, command }) => {
+			let success = executed || command.type === "computer.stop";
+			if (command.type === "computer.label" && typeof command.text === "string" && command.text.trim()) {
+				screen.label(command.text.slice(0, 4096));
+				success = true;
+			}
+			const change = frame && annotation(command_id, command, frame);
+			if (change && screen.marks) {
+				marks = updateMarks(marks, change);
+				screen.marks(marks);
+				success = true;
+			}
+			if (!success) screen.skipped();
+			return { command_id, status: success ? "succeeded" : "skipped", timestamp: performance.now() / 1000 };
+		});
+		if (ready.some(({ command }) => ["computer.stop", "computer.move", "computer.click"].includes(command.type)))
+			armed = false;
+		send(channel, { type: "computer.command.results", results });
 	}
 
 	async function negotiate() {
@@ -123,10 +220,15 @@ export async function runSkydive(
 			for (const item of stream.getTracks()) if (item !== track) item.stop();
 			if (track?.readyState !== "live") return finish("captureFailed");
 			track.addEventListener("ended", stop, options);
+			track.addEventListener("mute", stop, options);
+			if (mode === "control") {
+				if (!pointer || !authorized() || track.getSettings().displaySurface !== "monitor") return finish("needMonitor");
+			}
+			if ("contentHint" in track) track.contentHint = "detail";
 			progress("preparing");
 		}
 		timer = setTimeout(() => finish("timeout"), 25000);
-		pc.addTransceiver("audio", { direction: "sendrecv" });
+		const audio = pc.addTransceiver("audio", { direction: "sendrecv" });
 		const video = pc.addTransceiver("video", { direction: "sendonly" });
 		const h264 = globalThis.RTCRtpSender?.getCapabilities?.("video")?.codecs.filter(
 			(c) => c.mimeType.toLowerCase() === "video/h264",
@@ -139,11 +241,15 @@ export async function runSkydive(
 			if (["failed", "disconnected", "closed"].includes(pc.connectionState)) abort();
 		};
 		await pc.setLocalDescription(await pc.createOffer());
-		if (closed || connection !== client.connection) return abort();
+		if (closed || !authorized()) return abort();
 		const sdp = pc.localDescription?.sdp;
 		if (!sdp || !/ H264\/90000/im.test(sdp) || !/ opus\/48000\/2/im.test(sdp)) return finish("unsupported");
 		progress("signaling");
-		const params = screen ? { source, sdp, readOnly: true as const } : { source, sdp };
+		const params = !screen
+			? { source, sdp }
+			: mode === "read"
+				? { source, sdp, readOnly: true as const }
+				: { source, sdp, mode };
 		const answer = await client.request("skydive.offer", params, { timeoutMs: 20000 });
 		if (closed) return;
 		progress("connecting");
@@ -163,13 +269,66 @@ export async function runSkydive(
 					if (confirmed || event.session?.id !== answer.sessionId) return finish("protocol");
 					confirmed = true;
 					if (!screen) return finish("success");
-					if (track?.readyState !== "live") return stop();
+					if (track?.readyState !== "live" || !authorized()) return stop();
 					// No screen frames are attached before the matching session confirmation.
+					expiry = setTimeout(() => finish("expired"), 5 * 60_000);
 					await video.sender.replaceTrack(track);
 					if (closed) return;
 					clearTimeout(timer);
-					timer = setTimeout(() => finish("expired"), 5 * 60_000);
-					screen.ready({ ask: (text) => ask(channel, text) });
+					progress("sending");
+					timer = setTimeout(() => finish("noVideo"), 10000);
+					const videoStats = videoMonitor(pc, video.sender, track, mode !== "read");
+					monitor = videoStats;
+					let frame: Frame | undefined;
+					while (!closed) {
+						frame = await videoStats.read();
+						if (frame || closed) break;
+						await new Promise<void>((resolve) => {
+							retry = setTimeout(resolve, 250);
+						});
+					}
+					if (closed || !frame) return;
+					if (mode !== "read" && track.getSettings().displaySurface === "monitor") {
+						const opened = await screen.overlay?.(frame.width / frame.height);
+						if (closed) return;
+						if (!opened && mode === "control") return finish("needMonitor");
+					}
+					if (!authorized() || track.muted || track.readyState !== "live") return stop();
+					clearTimeout(timer);
+					let stalled = false;
+					let checking = false;
+					watch = setInterval(async () => {
+						if (closed) return;
+						if (!authorized() || track?.readyState !== "live" || track.muted) return stop();
+						// A static screen can legitimately stop producing frames. Warn
+						// for questions, but never allow a click on stale video.
+						if (!checking) {
+							checking = true;
+							await videoStats.read();
+							checking = false;
+						}
+						if (closed) return;
+						const idle = !videoStats.fresh();
+						if (idle && pointer) return finish("noVideo");
+						if (idle !== stalled) progress(idle ? "stalled" : "sharing");
+						stalled = idle;
+					}, 2000);
+					sharing = true;
+					screen.ready({
+						ask: (text) => ask(channel, text),
+						setMic:
+							mode !== "control" && screen.mic
+								? skydiveMic(
+										audio,
+										channel,
+										listeners.signal,
+										() => !closed && authorized() && track?.readyState === "live" && !track.muted,
+										screen.mic,
+									)
+								: undefined,
+						clear,
+						preview: mode === "read" ? undefined : new MediaStream([track]),
+					});
 					progress("sharing");
 					return;
 				}
@@ -178,8 +337,7 @@ export async function runSkydive(
 					pending = undefined;
 					screen.accepted();
 				} else if (event.type === "computer.commands") {
-					const result = readCommands(channel, screen, event.updates);
-					if (result) finish(result);
+					commands(channel, event.updates);
 				}
 			} catch {
 				finish("protocol");
@@ -190,7 +348,9 @@ export async function runSkydive(
 	try {
 		void negotiate().catch((error) => {
 			const message = error instanceof Error ? error.message : "";
-			if (/HTTP (401|403)\b/.test(message)) finish("denied");
+			const code = error instanceof Error && "code" in error ? error.code : undefined;
+			if (code === "unauthorized" || code === "forbidden" || /HTTP (401|403)\b/.test(message)) finish("denied");
+			else if (code === "timeout" || /timed out/i.test(message)) finish("timeout");
 			else if (/HTTP 429\b/.test(message)) finish("limited");
 			else if (/HTTP 4\d\d\b|Invalid Skydive/.test(message)) finish("protocol");
 			else finish("network");
@@ -199,7 +359,11 @@ export async function runSkydive(
 	} finally {
 		off();
 		clearTimeout(timer);
+		clearTimeout(expiry);
+		clearTimeout(retry);
+		clearInterval(watch);
 		listeners.abort();
+		void pointer?.cancel().catch(() => {});
 		track?.stop();
 		pc.close();
 	}

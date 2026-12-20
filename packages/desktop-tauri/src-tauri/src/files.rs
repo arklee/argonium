@@ -1,5 +1,5 @@
-use super::{err, require_main, Host};
-use std::{path::Path, sync::atomic::Ordering};
+use super::{err, require_local};
+use std::path::Path;
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::{open_path, reveal_item_in_dir};
@@ -70,10 +70,7 @@ pub async fn files(
     action: String,
     path: Option<String>,
 ) -> Result<Option<String>, String> {
-    require_main(&window)?;
-    if !window.state::<Host>().local.load(Ordering::Acquire) {
-        return Err("Local gateway required".into());
-    }
+    require_local(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = path.as_deref().map(Path::new).filter(|p| p.is_absolute());
         if action == "pick" {

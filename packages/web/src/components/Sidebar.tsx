@@ -7,6 +7,7 @@ import {
 	FolderOpen,
 	FolderPlus,
 	MessageSquare,
+	MonitorPlay,
 	PanelLeft,
 	Pin,
 	Plus,
@@ -22,6 +23,7 @@ import { Mark } from "@/components/conversation/Mark";
 import { EnvironmentSwitcher } from "@/components/EnvironmentSwitcher";
 import { ResizeHandle } from "@/components/ResizeHandle";
 import { SessionContextMenu, SessionNameInput, useSessionActions } from "@/components/SessionMenu";
+import { useOpenSkydive } from "@/components/SkydiveHost";
 import { preloadSettings } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
 import {
@@ -467,6 +469,7 @@ export function Sidebar() {
 	const newSession = useApp((s) => s.newSession);
 	const projects = useApp((s) => s.projects);
 	const search = useApp((s) => s.search);
+	const openSkydive = useOpenSkydive();
 	const updateProject = useApp((s) => s.updateProject);
 	const removeProject = useApp((s) => s.removeProject);
 	const canFolderless = useApp(
@@ -968,6 +971,19 @@ export function Sidebar() {
 
 					<div className="flex items-center gap-2 border-t border-sidebar-border/60 px-3 py-2.5 text-xs text-muted-foreground">
 						<EnvironmentSwitcher />
+						{openSkydive && (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								className="rounded-lg"
+								data-skydive-launcher=""
+								aria-label={t("skydive.title")}
+								title={t("skydive.title")}
+								onClick={openSkydive}
+							>
+								<MonitorPlay />
+							</Button>
+						)}
 						<Button
 							variant="ghost"
 							size="icon-sm"

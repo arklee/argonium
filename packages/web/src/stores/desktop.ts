@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 import { gatewayHost, isLoopbackGateway } from "@/lib/connection";
+import { hostFeatures } from "@/lib/host-features";
 import { useApp } from "@/stores/app";
 
 interface DesktopState {
@@ -16,11 +17,8 @@ interface DesktopState {
 	revealLocalPath(path: string): Promise<boolean>;
 }
 
-const desktopBridge = typeof window === "undefined" ? undefined : window.argonDesktop;
-
 export function localFiles() {
-	if (desktopBridge?.isLocalGateway?.() === false) return;
-	return desktopBridge;
+	return hostFeatures().files;
 }
 
 export function useDesktopActions() {
@@ -82,5 +80,7 @@ export const useDesktop = create<DesktopState>(() => ({
 export function useRemoteEnvironmentName(): string | undefined {
 	const environmentName = useApp((s) => s.environment?.name);
 	const url = useApp((s) => s.gatewayUrl);
-	return desktopBridge && url && !isLoopbackGateway(url) ? (environmentName ?? gatewayHost(url)) : undefined;
+	return hostFeatures().edition !== "web" && url && !isLoopbackGateway(url)
+		? (environmentName ?? gatewayHost(url))
+		: undefined;
 }

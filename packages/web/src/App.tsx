@@ -11,6 +11,7 @@ import { MemberWorkspace } from "@/components/MemberWorkspace";
 import { Onboarding } from "@/components/Onboarding";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { Sidebar, SidebarToggle } from "@/components/Sidebar";
+import { SkydiveHost } from "@/components/SkydiveHost";
 import { StatusBanner } from "@/components/StatusBanner";
 import { SettingsDialog } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
@@ -132,12 +133,14 @@ function Shell() {
 			<AdminSetup />
 			{/* One question at a time: the tour waits until the administrator has a name. */}
 			{!needsSetup && connection?.status === "connected" && <Onboarding key={connection.instanceId} />}
-			<SettingsDialog />
-			<GuiDialogHost />
-			<OverlayHost />
-			<DesktopOverlayHost />
-			<AddProjectDialog />
-			<Sidebar />
+			<SkydiveHost>
+				<SettingsDialog />
+				<GuiDialogHost />
+				<OverlayHost />
+				<DesktopOverlayHost />
+				<AddProjectDialog />
+				<Sidebar />
+			</SkydiveHost>
 			<main inert={drawer} className="window-workspace workspace-frame flex min-w-0 flex-1 flex-col">
 				<div className="workspace-sheet flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
 					<div className="window-offline-banner">

@@ -1808,7 +1808,7 @@ export interface Methods {
 	"audio.liveOffer": { params: { source: string; sdp: string }; result: { sdp: string } };
 	/** Local signaling only. Screen consent, video and typed questions stay on the WebRTC client. */
 	"skydive.offer": {
-		params: { source: string; sdp: string; readOnly?: true };
+		params: { source: string; sdp: string; readOnly?: true; mode?: "guide" | "control" };
 		result: { sessionId: string; sdp: string };
 	};
 	/**

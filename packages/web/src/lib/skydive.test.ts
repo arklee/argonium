@@ -1,13 +1,14 @@
 import type { AgentClient } from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { runSkydive, type ScreenSession } from "./skydive";
+import { prepareMicrophone } from "./microphone";
+import { runSkydive, type ScreenSession, type SkydiveMode } from "./skydive";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
-function fixture() {
+function fixture(mode: SkydiveMode = "read") {
 	vi.useFakeTimers();
 	const send = vi.fn((_text: string) => {});
 	const dc = { send, onopen: () => {}, onmessage: (_event: { data: unknown }) => {} };
@@ -16,13 +17,53 @@ function fixture() {
 	const close = vi.fn();
 	const progress = vi.fn();
 	const createDataChannel = vi.fn(() => dc);
-	const track = Object.assign(new EventTarget(), { stop: vi.fn(), readyState: "live" });
+	const track = Object.assign(new EventTarget(), {
+		stop: vi.fn(),
+		readyState: "live",
+		contentHint: "",
+		getSettings: vi.fn(() => ({ displaySurface: "monitor" })),
+	});
+	const stats = {
+		type: "outbound-rtp",
+		kind: "video",
+		frameWidth: 1280,
+		frameHeight: 720,
+		bytesSent: 4096,
+		framesSent: 1,
+	};
+	const getStats = vi.fn(async () => [stats]);
 	const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
 	const capture = vi.fn(async () => stream);
-	const mic = vi.fn();
+	const voice = Object.assign(new EventTarget(), { enabled: true, readyState: "live", stop: vi.fn() });
+	const micStream = { getTracks: () => [voice], getAudioTracks: () => [voice] };
+	const mic = vi.fn(async () => micStream);
+	const audio = { currentDirection: "sendrecv", sender: { replaceTrack: vi.fn(async (_track: unknown) => {}) } };
 	const replaceTrack = vi.fn();
-	const screen = { ready: vi.fn<(_: ScreenSession) => void>(), accepted: vi.fn(), label: vi.fn(), skipped: vi.fn() };
-	vi.stubGlobal("window", new EventTarget());
+	const screen = {
+		mode,
+		mic: vi.fn(),
+		marks: vi.fn(),
+		overlay: vi.fn(async () => true),
+		ready: vi.fn<(_: ScreenSession) => void>(),
+		accepted: vi.fn(),
+		label: vi.fn(),
+		skipped: vi.fn(),
+	};
+	const pointer = {
+		approve: vi.fn(async () => "ticket"),
+		commit: vi.fn(async () => {}),
+		cancel: vi.fn(async () => {}),
+	};
+	const local = vi.fn(() => true);
+	vi.stubGlobal(
+		"window",
+		Object.assign(new EventTarget(), {
+			argonDesktop: { edition: "desktop", managed: true, isLocalGateway: local, skydivePointer: pointer },
+		}),
+	);
+	vi.stubGlobal("MediaStream", class {});
+	vi.stubGlobal("AudioContext", class {});
+	vi.stubGlobal("AudioWorkletNode", class {});
 	vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia: capture, getUserMedia: mic } });
 	vi.stubGlobal(
 		"RTCPeerConnection",
@@ -30,7 +71,7 @@ function fixture() {
 			close = close;
 			createDataChannel = createDataChannel;
 			addTransceiver(kind: string) {
-				return kind === "video" ? { sender: { replaceTrack } } : {};
+				return kind === "video" ? { sender: { replaceTrack, getStats } } : audio;
 			}
 			createOffer() {}
 			setLocalDescription() {}
@@ -45,7 +86,7 @@ function fixture() {
 	let disconnect = () => {};
 	const client = {
 		request,
-		connection: { status: "connected" },
+		connection: { status: "connected", capabilities: ["skydive.offer"] },
 		onConnectionChange: (listener: () => void) => {
 			disconnect = listener;
 			return () => {};
@@ -54,6 +95,13 @@ function fixture() {
 	const start = (share = false) =>
 		runSkydive(client as unknown as AgentClient, "codex", c.signal, progress, share ? screen : undefined);
 	return {
+		audio,
+		voice,
+		micStream,
+		getStats,
+		pointer,
+		local,
+		stats,
 		start,
 		dc,
 		request,
@@ -113,6 +161,19 @@ it("closes stalled connections and does not retry", async () => {
 	expect(await result).toBe("timeout");
 	expect(f.request).toHaveBeenCalledOnce();
 	expect(f.close).toHaveBeenCalledOnce();
+});
+
+it.each([
+	["unauthorized", "denied"],
+	["forbidden", "denied"],
+	["timeout", "timeout"],
+])("reports signaling error %s without leaking details or retrying", async (code, expected) => {
+	const f = fixture();
+	f.request.mockRejectedValueOnce(Object.assign(new Error("private details"), { code }));
+	expect(await f.start(true)).toBe(expected);
+	expect(f.request).toHaveBeenCalledOnce();
+	expect(f.track.stop).toHaveBeenCalledOnce();
+	expect(f.replaceTrack).not.toHaveBeenCalled();
 });
 
 it("does not signal after cancellation", async () => {
@@ -198,6 +259,7 @@ it("only attaches video after confirmation, sends typed questions and skips desk
 			{ op: "ready", command_id: "c", command: { type: "computer.text", text: "never type this" } },
 		],
 	});
+	await vi.advanceTimersByTimeAsync(0);
 	expect(f.screen.label.mock.calls).toEqual([["Top right"]]);
 	expect(f.screen.skipped).toHaveBeenCalled();
 	expect(JSON.parse(f.send.mock.calls[1]![0])).toMatchObject({
@@ -217,6 +279,287 @@ it("only attaches video after confirmation, sends typed questions and skips desk
 	expect(f.send).toHaveBeenCalledTimes(2);
 	expect(f.track.stop).toHaveBeenCalledOnce();
 	expect(f.close).toHaveBeenCalledOnce();
+});
+
+it("requires Desktop's own local connection even for a probe", async () => {
+	const f = fixture();
+	f.local.mockReturnValue(false);
+	expect(await f.start()).toBe("unsupported");
+	expect(await f.start(true)).toBe("unsupported");
+	expect(f.capture).not.toHaveBeenCalled();
+	expect(f.request).not.toHaveBeenCalled();
+});
+
+it("does not attach a screen when local authority changes during signaling", async () => {
+	const f = fixture("guide");
+	const result = f.start(true);
+	await vi.advanceTimersByTimeAsync(0);
+	f.local.mockReturnValue(false);
+	f.confirm();
+	expect(await result).toBe("stopped");
+	expect(f.replaceTrack).not.toHaveBeenCalled();
+	expect(f.track.stop).toHaveBeenCalledOnce();
+});
+
+it("does not claim to share when the encoder sends no bytes", async () => {
+	const f = fixture();
+	f.stats.bytesSent = 0;
+	const result = f.start(true);
+	await vi.advanceTimersByTimeAsync(0);
+	f.confirm();
+	await vi.advanceTimersByTimeAsync(10000);
+	expect(await result).toBe("noVideo");
+	expect(f.screen.ready).not.toHaveBeenCalled();
+	expect(f.track.stop).toHaveBeenCalledOnce();
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+const move = { type: "computer.move", x: { absolute: 320 }, y: { absolute: 360 } };
+const click = { type: "computer.click", button: "left" };
+function batch(...commands: unknown[]) {
+	return {
+		type: "computer.commands",
+		updates: commands.map((command, i) => ({ op: "ready", command_id: String(i), command })),
+	};
+}
+
+async function share(mode: SkydiveMode) {
+	const f = fixture(mode);
+	const result = f.start(true);
+	await vi.advanceTimersByTimeAsync(0);
+	f.confirm();
+	await vi.advanceTimersByTimeAsync(0);
+	if (mode !== "read") {
+		expect(f.screen.overlay).toHaveBeenCalledWith(1280 / 720);
+		expect(f.request).toHaveBeenCalledWith("skydive.offer", expect.objectContaining({ mode }), expect.anything());
+	}
+	return { ...f, result, session: f.screen.ready.mock.calls[0]![0] };
+}
+
+it.each(["guide", "read"] as const)(
+	"streams mic only by explicit choice in %s and releases it on mute",
+	async (mode) => {
+		const f = await share(mode);
+		expect(f.mic).not.toHaveBeenCalled();
+		f.audio.sender.replaceTrack.mockImplementationOnce(async (track) => {
+			expect(track).toBe(f.voice);
+			expect(f.voice.enabled).toBe(false);
+		});
+		await f.session.setMic!(true);
+		await f.session.setMic!(true);
+		expect(f.mic).toHaveBeenCalledOnce();
+		expect(f.screen.mic.mock.calls).toEqual([["opening"], ["live"]]);
+		expect(f.voice.enabled).toBe(true);
+		await f.session.setMic!(false);
+		await f.session.setMic!(false);
+		expect(f.voice.stop).toHaveBeenCalledOnce();
+		expect(f.audio.sender.replaceTrack).toHaveBeenLastCalledWith(null);
+		expect(f.send).toHaveBeenCalledExactlyOnceWith('{"type":"audio_clear"}');
+		expect(f.screen.mic).toHaveBeenLastCalledWith("off");
+		expect(f.session.ask("still sharing")).toBe(true);
+		f.c.abort();
+		await f.result;
+		await f.session.setMic!(true);
+		expect(f.mic).toHaveBeenCalledOnce();
+	},
+);
+
+it("never offers a microphone in control mode", async () => {
+	const f = await share("control");
+	expect(f.session.setMic).toBeUndefined();
+	f.c.abort();
+	await f.result;
+});
+
+it("keeps typed questions usable after denial or an existing recording", async () => {
+	const f = await share("guide");
+	const dictation = prepareMicrophone();
+	await dictation.open({});
+	await f.session.setMic!(true);
+	expect(f.screen.mic).toHaveBeenLastCalledWith("busy");
+	expect(f.mic).toHaveBeenCalledOnce();
+	dictation.stop();
+	f.mic.mockRejectedValueOnce(new DOMException("denied", "NotAllowedError"));
+	await f.session.setMic!(true);
+	expect(f.screen.mic).toHaveBeenLastCalledWith("denied");
+	expect(f.audio.sender.replaceTrack).not.toHaveBeenCalled();
+	expect(f.session.ask("still sharing")).toBe(true);
+	f.c.abort();
+	await f.result;
+});
+
+it.each(["abort", "off", "timeout"])("discards a late mic grant on %s", async (reason) => {
+	const f = await share("guide");
+	let grant!: (value: typeof f.micStream) => void;
+	f.mic.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				grant = resolve;
+			}),
+	);
+	const start = f.session.setMic!(true);
+	if (reason === "abort") f.c.abort();
+	if (reason === "off") await f.session.setMic!(false);
+	if (reason === "timeout") await vi.advanceTimersByTimeAsync(30000);
+	grant(f.micStream);
+	await start;
+	expect(f.voice.stop).toHaveBeenCalledOnce();
+	expect(f.audio.sender.replaceTrack).not.toHaveBeenCalled();
+	expect(f.screen.mic).not.toHaveBeenCalledWith("live");
+	f.c.abort();
+	await f.result;
+});
+
+it.each(["hide", "mute", "authority"])("stops both devices on %s", async (reason) => {
+	const f = await share("guide");
+	await f.session.setMic!(true);
+	if (reason === "hide") window.dispatchEvent(new Event("argon-window-prepare-hide"));
+	if (reason === "mute") f.track.dispatchEvent(new Event("mute"));
+	if (reason === "authority") {
+		f.local.mockReturnValue(false);
+		await vi.advanceTimersByTimeAsync(2000);
+	}
+	expect(await f.result).toBe("stopped");
+	expect(f.voice.stop).toHaveBeenCalledOnce();
+	expect(f.track.stop).toHaveBeenCalledOnce();
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+it("marks a still feed as idle without ending guidance, then recovers on sent frames", async () => {
+	const f = await share("guide");
+	f.stats.bytesSent += 400;
+	await vi.advanceTimersByTimeAsync(12000);
+	expect(f.progress).toHaveBeenLastCalledWith("stalled");
+	f.stats.framesSent++;
+	await vi.advanceTimersByTimeAsync(4000);
+	expect(f.progress).toHaveBeenLastCalledWith("sharing");
+	f.c.abort();
+	await f.result;
+});
+
+it("stops control if WebView stops answering video stats requests", async () => {
+	const f = await share("control");
+	f.getStats.mockImplementationOnce(() => new Promise(() => {}));
+	await vi.advanceTimersByTimeAsync(12000);
+	expect(await f.result).toBe("noVideo");
+	expect(f.getStats).toHaveBeenCalledTimes(2);
+	expect(f.track.stop).toHaveBeenCalledOnce();
+});
+
+it("revokes pending mouse approval if frames stop advancing", async () => {
+	const f = await share("control");
+	let grant!: (token: string) => void;
+	f.pointer.approve.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				grant = resolve;
+			}),
+	);
+	f.session.ask("click");
+	f.receive(batch(move, click));
+	await vi.advanceTimersByTimeAsync(12000);
+	expect(await f.result).toBe("noVideo");
+	grant("late");
+	await vi.advanceTimersByTimeAsync(0);
+	expect(f.pointer.commit).not.toHaveBeenCalled();
+	expect(f.pointer.cancel).toHaveBeenCalledOnce();
+});
+
+it("ignores audio RTP and retries a failed video sample before announcing sharing", async () => {
+	const f = fixture("guide");
+	f.getStats.mockRejectedValueOnce(new Error("not ready")).mockResolvedValueOnce([{ ...f.stats, kind: "audio" }]);
+	const result = f.start(true);
+	await vi.advanceTimersByTimeAsync(0);
+	f.confirm();
+	await vi.advanceTimersByTimeAsync(490);
+	expect(f.screen.ready).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(10);
+	expect(f.screen.ready).toHaveBeenCalledOnce();
+	f.c.abort();
+	await result;
+});
+
+it("scales marks from encoded pixels, clears a canvas and never executes in guide mode", async () => {
+	const f = await share("guide");
+	f.session.ask("draw");
+	f.receive(
+		batch(
+			{ type: "computer.box", canvas_id: "a", from: [0, 0], to: [640, 360] },
+			{ type: "computer.label", canvas_id: "b", at: [320, 360], text: "<b>left</b>" },
+			{ type: "computer.annotations.clear", canvas_id: "a" },
+			{ type: "computer.line", from: [0, 0], to: [2000, 400] },
+			move,
+			click,
+		),
+	);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(f.screen.marks).toHaveBeenCalledTimes(3);
+	expect(f.screen.marks).toHaveBeenLastCalledWith([
+		expect.objectContaining({ kind: "label", text: "<b>left</b>", at: { x: 0.25, y: 0.5 } }),
+	]);
+	expect(f.pointer.approve).not.toHaveBeenCalled();
+	f.session.clear();
+	expect(f.screen.marks).toHaveBeenLastCalledWith([]);
+	f.c.abort();
+	await f.result;
+});
+
+it("rejects window control before signaling", async () => {
+	const f = fixture("control");
+	f.track.getSettings.mockReturnValue({ displaySurface: "window" });
+	expect(await f.start(true)).toBe("needMonitor");
+	expect(f.request).not.toHaveBeenCalled();
+	expect(f.track.stop).toHaveBeenCalledOnce();
+});
+
+it("commits a single confirmed click and rejects replay", async () => {
+	const f = await share("control");
+	f.session.ask("click");
+	f.receive(batch(move, click));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(f.pointer.approve).toHaveBeenCalledWith({ action: "click", x: 0.25, y: 0.5, aspect: 1280 / 720 });
+	expect(f.pointer.commit).toHaveBeenCalledWith("ticket");
+	expect(JSON.parse(f.send.mock.calls[1]![0]).results.map((r: { status: string }) => r.status)).toEqual([
+		"succeeded",
+		"succeeded",
+	]);
+	f.receive(batch(move, click));
+	expect(await f.result).toBe("protocol");
+	expect(f.pointer.commit).toHaveBeenCalledOnce();
+});
+
+it.each(["stop", "resize", "remote", "denied"])("never commits after %s during confirmation", async (reason) => {
+	const f = await share("control");
+	f.pointer.approve.mockImplementation(async () => {
+		if (reason === "stop") f.c.abort();
+		if (reason === "resize") f.stats.frameWidth = 720;
+		if (reason === "remote") f.local.mockReturnValue(false);
+		if (reason === "denied") throw new Error("denied");
+		return "late";
+	});
+	f.session.ask("move");
+	f.receive(batch(move));
+	expect(await f.result).toBe(reason === "stop" ? "stopped" : "blocked");
+	expect(f.pointer.commit).not.toHaveBeenCalled();
+	expect(f.pointer.cancel).toHaveBeenCalledOnce();
+});
+
+it.each([
+	[click],
+	[move, { ...click, button: "right" }],
+	[move, { ...click, count: 2 }],
+	[{ ...move, x: { relative: 1 } }],
+	[{ ...move, x: { absolute: 1500 } }],
+	[move, { type: "computer.text", text: "x" }],
+])("skips unsupported input %j", async (...commands) => {
+	const f = await share("control");
+	f.session.ask("act");
+	f.receive(batch(...commands));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(f.screen.skipped).toHaveBeenCalled();
+	expect(f.pointer.approve).not.toHaveBeenCalled();
+	f.c.abort();
+	await f.result;
 });
 
 it.each(["ended", "hide", "abort", "disconnect", "expiry", "server"])("stops capture on %s", async (reason) => {

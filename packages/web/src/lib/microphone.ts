@@ -1,6 +1,9 @@
 // Playback, device selection and WebRTC can throw the same DOM exceptions.
 // Preserve the original error but only label failures from capture itself.
 const captureErrors = new WeakSet<DOMException>();
+// Skydive and settings previews have no chat session to reserve. Share the
+// device lock with calls and dictation, including pending OS permission prompts.
+let owner: AbortSignal | undefined;
 
 function captureFailure(error: unknown): never {
 	if (error instanceof DOMException) captureErrors.add(error);
@@ -21,6 +24,7 @@ export function prepareMicrophone(parent?: AbortSignal, onHide?: () => void) {
 	const muted = new Set<MediaStreamTrack>();
 
 	function stop() {
+		if (owner === listeners.signal) owner = undefined;
 		listeners.abort();
 		for (const track of current?.getTracks() ?? []) track.stop();
 		current = undefined;
@@ -62,6 +66,8 @@ export function prepareMicrophone(parent?: AbortSignal, onHide?: () => void) {
 		if (consent) await consent;
 		listeners.signal.throwIfAborted();
 		try {
+			if (owner) throw new DOMException("Microphone already in use", "NotReadableError");
+			owner = listeners.signal;
 			current = await navigator.mediaDevices.getUserMedia({ audio });
 		} catch (error) {
 			stop();

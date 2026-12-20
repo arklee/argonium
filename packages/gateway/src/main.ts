@@ -21,7 +21,7 @@ if (desktopPipe) {
 	process.stdin.resume();
 }
 
-gateway = await startGateway(loadConfig());
+gateway = await startGateway({ ...loadConfig(), desktopPipe });
 const { config } = gateway;
 const address = gateway.server.http.address();
 const port = address && typeof address !== "string" ? address.port : config.port;

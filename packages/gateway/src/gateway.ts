@@ -10,7 +10,7 @@ import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
 import { defaultChatRoot } from "./folderless.ts";
 import { magpieCapabilities } from "./magpie/handlers.ts";
-import { CAPABILITIES, createHandler } from "./methods.ts";
+import { CAPABILITIES, createHandler, DESKTOP_METHODS } from "./methods.ts";
 import { connectRelay } from "./relay.ts";
 import { createGatewayServer, type GatewayServer } from "./server.ts";
 import { SessionRegistry, sessionPathOf } from "./sessions.ts";
@@ -139,6 +139,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		devices,
 		environment,
 		capabilities: [...CAPABILITIES, ...workspace.capabilities, ...(engine.models.magpie ? magpieCapabilities : [])],
+		desktopMethods: DESKTOP_METHODS,
 		handle: createHandler({
 			config,
 			engine,

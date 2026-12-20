@@ -12,6 +12,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { startSmoke } from "./smoke-webview";
 
 interface Bootstrap {
+	edition: "desktop" | "client";
+	managed?: boolean;
 	chrome: "win32" | "darwin" | "linux";
 	systemTitleBar?: boolean;
 	smoke: boolean;
@@ -42,6 +44,7 @@ if (boot.fragment) {
 }
 const isLocalGateway = () =>
 	!!boot.token && active() === boot.local && localStorage.getItem("argon.token") === boot.token;
+const isManaged = () => boot.edition === "desktop" && !!boot.managed && isLocalGateway();
 function files(action: "pick", path?: string): Promise<string | null>;
 function files(action: "open" | "reveal" | "trash", path: string): Promise<void>;
 function files(action: string, path?: string) {
@@ -106,6 +109,10 @@ const overlays: DesktopOverlaysBridge = {
 		if (!popup) return;
 		return {
 			popup,
+			showAnnotations: async (aspect) => {
+				if (!isManaged()) throw new Error("Desktop-managed gateway required");
+				await invoke("overlay_bounds", { id, aspect });
+			},
 			setBounds: (monitor, bounds) => invoke("overlay_bounds", { id, monitor, bounds }),
 			passThrough: (hits) => invoke("overlay_pass_through", { id, hits }),
 			close: () => invoke("overlay_close", { id }),
@@ -116,6 +123,25 @@ const overlays: DesktopOverlaysBridge = {
 };
 
 window.argonDesktop = {
+	edition: boot.edition,
+	managed: !!boot.managed,
+	skydivePointer:
+		boot.chrome === "darwin" && boot.managed
+			? {
+					async approve(request) {
+						if (!isManaged()) throw new Error("Desktop-managed gateway required");
+						return invoke<string>("skydive_pointer", {
+							...request,
+							chinese: document.documentElement.lang.startsWith("zh"),
+						});
+					},
+					async commit(token) {
+						if (!isManaged()) throw new Error("Desktop-managed gateway required");
+						await invoke("skydive_pointer_commit", { token });
+					},
+					cancel: () => invoke("skydive_pointer_cancel"),
+				}
+			: undefined,
 	overlays: boot.chrome === "linux" ? undefined : overlays,
 	isLocalGateway,
 	openExternal: (url) => invoke("open_external", { url }),

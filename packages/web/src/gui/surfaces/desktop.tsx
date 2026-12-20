@@ -2,6 +2,7 @@ import type { DesktopOverlaysBridge, DesktopOverlayWindow, DesktopWorkArea } fro
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { RenderBoundary } from "@/components/RenderBoundary";
+import { hostFeatures } from "@/lib/host-features";
 import { useSlot } from "@/slots/hooks";
 import type { SlotEntry } from "@/slots/registry";
 import { toggleOverlaysSuspended, useHiddenOverlays, useOverlaysSuspended } from "./hidden";
@@ -16,7 +17,7 @@ import { OverlayFrame, readAnchors } from "./overlay";
 export const DESKTOP_MAX_OPEN = 3;
 
 export function desktopOverlays(): DesktopOverlaysBridge | undefined {
-	return typeof window === "undefined" ? undefined : window.argonDesktop?.overlays;
+	return hostFeatures().overlays;
 }
 
 /** Elements a click-through window still reacts to. */

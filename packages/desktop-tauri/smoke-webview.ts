@@ -1,5 +1,6 @@
 import type { ArgonDesktopBridge, DesktopOverlayBounds } from "@argonium/shared";
 import { invoke } from "@tauri-apps/api/core";
+import { smokeMedia } from "./smoke-media";
 
 function hasNativeBackdrop() {
 	if (document.querySelector('[data-material], link[href$="/native.css"]')) return true;
@@ -36,11 +37,17 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 		};
 	}
 	let connected = false;
+	let skydiveOffer = false;
 	window.WebSocket = class extends WebSocket {
 		constructor(...args: ConstructorParameters<typeof WebSocket>) {
 			super(...args);
 			this.addEventListener("message", ({ data }) => {
-				if (typeof data === "string" && data.includes('"kind":"welcome"')) connected = true;
+				if (typeof data === "string" && data.includes('"kind":"welcome"')) {
+					const welcome = JSON.parse(data);
+					if (welcome.kind !== "welcome") return;
+					connected = true;
+					skydiveOffer = welcome.capabilities.includes("skydive.offer");
+				}
 			});
 		}
 	};
@@ -111,6 +118,14 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 			}
 		}
 		const local = host.isLocalGateway?.();
+		// Only open the account picker. Never start a session or ask for device permissions.
+		const launcher = document.querySelector<HTMLButtonElement>("[data-skydive-launcher]");
+		if (launcher && skydiveOffer) {
+			launcher.click();
+			while (!document.querySelector("[data-skydive-panel]") && performance.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 100));
+			}
+		}
 		const buttons = document.querySelectorAll(".window-controls button").length;
 		const state = await host.window?.get().catch(() => undefined);
 		const controls =
@@ -122,6 +137,14 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 		await invoke("smoke_result", {
 			result: {
 				connected,
+				edition: host.edition,
+				managed: host.managed,
+				skydiveOffer,
+				skydiveLauncher: !!launcher,
+				skydivePanel: !!document.querySelector("[data-skydive-panel]"),
+				skydivePointer: !!host.skydivePointer,
+				screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === "function",
+				mediaLoopback: host.managed && chrome === "darwin" ? await smokeMedia().catch((e) => String(e)) : undefined,
 				chrome,
 				controls,
 				saveDialog,

@@ -1,4 +1,5 @@
 import { toBase64 } from "./base64";
+import { hostFeatures } from "./host-features";
 
 type Download = { name: string; data: string; mimeType: string } | { name: string; data: Blob };
 
@@ -11,7 +12,7 @@ export function decodeBase64(data: string) {
 
 // A native cancellation or write error must never start a second, browser-managed download.
 export async function saveDownload(file: Download): Promise<"saved" | "cancelled" | "started"> {
-	const save = globalThis.window?.argonDesktop?.saveFile;
+	const save = hostFeatures().saveFile;
 	if (save) {
 		const data = typeof file.data === "string" ? file.data : toBase64(new Uint8Array(await file.data.arrayBuffer()));
 		return (await save(file.name, data)) ? "saved" : "cancelled";
