@@ -34,9 +34,11 @@ export interface ToolCallProps {
 	evidenceOnly?: boolean;
 }
 
-/** Whether a call must stay in view outside process folds (images, search sources, subagents). */
+/** Whether a call must stay in view outside process folds (images, prompts, subagents). */
 export function isPinnedCall(call: CallRef): boolean {
-	if (call.name === "ask" || call.name === "exit_plan_mode" || mediaKind(call.source, call.name)) return true;
+	if (call.name === "ask" || call.name === "exit_plan_mode") return true;
+	const media = mediaKind(call.source, call.name);
+	if (media) return media === "imagegen";
 	const view = { name: call.name, source: call.source, display: call.display } as ToolView;
 	const renderer = rendererFor(view);
 	return renderer.pinned ?? Boolean(renderer.Inline);

@@ -2523,6 +2523,8 @@ export const zhCN = {
 			read_other: "读取 {{count}} 个文件",
 			search_one: "搜索 {{count}} 次",
 			search_other: "搜索 {{count}} 次",
+			web_search_one: "联网搜索 {{count}} 次",
+			web_search_other: "联网搜索 {{count}} 次",
 			separator: "，",
 		},
 		verb: {

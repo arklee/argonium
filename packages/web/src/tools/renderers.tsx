@@ -371,7 +371,6 @@ function WebSearchSources({ sources }: { sources: { title: string; url: string }
 }
 
 const webSearchRenderer: ToolRenderer = {
-	pinned: true,
 	Trailing: WebSearchTrailing,
 	Preview: ({ view }) => <ArgsJson view={view} />,
 	Body: ({ view }) => {

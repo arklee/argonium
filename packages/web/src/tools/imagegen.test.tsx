@@ -88,7 +88,7 @@ it.each(["web_search", "web_run", "url_context"])("shows nested %s sources only 
 	};
 	const view = viewFor(ref, tool);
 	const { Body, Trailing } = rendererFor(view);
-	expect(isPinnedCall(ref)).toBe(true);
+	expect(isPinnedCall(ref)).toBe(false);
 	expect(render(Trailing && <Trailing view={view} />)).toContain("tools.webSearch.sources");
 	expect(render(<Body view={view} />)).toContain('href="https://example.org/"');
 	for (const source of ["git:other", undefined]) {

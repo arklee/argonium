@@ -633,6 +633,23 @@ describe("buildSegments", () => {
 		{ text: "none", expected: undefined },
 	])("extracts thought title", ({ text: value, expected }) => expect(thoughtTitle(value)).toBe(expected));
 
+	it("counts built-in web searches together alongside commands", () => {
+		const search = { source: "builtin", args: {}, display: { kind: "generic" as const, title: "Search" } };
+		expect(
+			summarizeCalls([
+				{ ...search, toolCallId: "1", name: "web_search" },
+				{ toolCallId: "2", name: "bash", args: {}, display: { kind: "shell", title: "Run", command: "pwd" } },
+				{ ...search, toolCallId: "3", name: "web_run" },
+				{ ...search, toolCallId: "4", name: "url_context" },
+				{ ...search, toolCallId: "5", name: "web_search", source: "git:other" },
+			]),
+		).toEqual([
+			{ category: "web_search", count: 3 },
+			{ category: "command", count: 1 },
+			{ category: "other", title: "Search", count: 1 },
+		]);
+	});
+
 	it("ranks stable summary ties and counts file changes", () => {
 		const display = (kind: "file_change" | "generic", title: string): CallRef["display"] =>
 			kind === "file_change" ? { kind, title, files: [{ path: "a" }, { path: "b" }] } : { kind, title };

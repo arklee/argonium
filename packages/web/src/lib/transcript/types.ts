@@ -43,7 +43,7 @@ export type Step =
 	| { type: "script"; key: string; call: CallRef; count: number };
 
 /** `process`: acting on a background command (its `CategoryCount.title` is the action). */
-export type ToolCategory = "read" | "search" | "list" | "command" | "edit" | "process" | "other";
+export type ToolCategory = "read" | "search" | "web_search" | "list" | "command" | "edit" | "process" | "other";
 
 export interface CategoryCount {
 	category: ToolCategory;

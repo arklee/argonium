@@ -2567,6 +2567,8 @@ export const en = {
 			read_other: "read {{count}} files",
 			search_one: "searched",
 			search_other: "{{count}} searches",
+			web_search_one: "{{count}} web search",
+			web_search_other: "{{count}} web searches",
 			separator: ", ",
 		},
 		verb: {

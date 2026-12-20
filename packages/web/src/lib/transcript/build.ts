@@ -1,6 +1,6 @@
 import type { FileDiff, SessionState, TodoSnapshot, ToolDisplay, TranscriptItem, TurnDiff } from "@argonium/shared";
 import { resolveFilePaths } from "@/lib/file-links";
-import { childToolsOf, displayFor } from "@/tools/registry";
+import { childToolsOf, displayFor, mediaKind } from "@/tools/registry";
 import { isJobNotice, type JobLinks, linkJobs } from "./jobs";
 import { combineReplacements } from "./review";
 import type {
@@ -542,7 +542,7 @@ export function summarizeCalls(calls: readonly CallRef[]): CategoryCount[] {
 	const counts = new Map<string, CategoryCount>();
 	const paths = new Map<string, Set<string>>();
 	for (const call of calls) {
-		const category = categoryOf(call.display);
+		const category = mediaKind(call.source, call.name) === "web_search" ? "web_search" : categoryOf(call.display);
 		// Process actions read differently (check output, send input, stop): count each on its own.
 		const title =
 			category === "other"
