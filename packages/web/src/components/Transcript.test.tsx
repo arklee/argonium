@@ -2,6 +2,7 @@ import { createEmptySessionState, type EnvironmentInfo, type TranscriptItem } fr
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { transcriptActions } from "@/lib/transcript/actions";
 import { clearTranscriptCache, transcriptCache } from "@/lib/transcript/cache";
 import { useApp } from "@/stores/app";
@@ -80,6 +81,23 @@ afterEach(() => {
 });
 
 const nativeActions = ["chat.fork", "chat.editAndResend", "chat.regenerate", "chat.continue"];
+it("marks each question once, with the latest current, only in multi-turn main views", () => {
+	const items = [user, assistant, { ...user, id: "u2", text: "@src/file.ts\n\nFollow up" }];
+	const session = { ...parent, items };
+	const html = renderToStaticMarkup(
+		<TooltipProvider>
+			<Transcript session={session} />
+		</TooltipProvider>,
+	);
+	const rail = html.match(/<nav[^>]*aria-label="chat.turnNavigation"[^>]*>(.*?)<\/nav>/s)?.[1];
+	expect(rail?.match(/chat.turnPosition/g)).toHaveLength(2);
+	expect(rail).toContain("chat.turnPosition · Question");
+	expect(rail).toContain('chat.turnPosition · Follow up" aria-current="location"');
+	expect(rail?.match(/aria-current/g)).toHaveLength(1);
+	expect(renderToStaticMarkup(<Transcript session={session} compact />)).not.toContain("chat.turnNavigation");
+	expect(renderToStaticMarkup(<Transcript session={parent} />)).not.toContain("chat.turnNavigation");
+});
+
 it("uses native rows for controlled text without inheriting files, images, optimistic messages, or actions", () => {
 	useApp.setState({ sendingPrompt: { sessionId: "parent", userCount: 1, text: "In flight" } });
 	const items = [{ ...user, text: "@private.ts\n\nQuestion" }, assistant];

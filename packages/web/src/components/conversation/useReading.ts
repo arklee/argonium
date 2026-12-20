@@ -6,6 +6,7 @@ import { reducedMotion } from "@/lib/smooth-text";
 import { readingPosition, rememberPosition, transcriptCache } from "@/lib/transcript/cache";
 import { isPrepend } from "@/lib/transcript/page";
 import { capturePosition, type ReadingPosition, resolvePosition } from "@/lib/transcript/reading-position";
+import { type TurnMark, turnAtRow } from "@/lib/transcript/rows";
 import type { Row } from "@/lib/transcript/types";
 
 import { useTreeView } from "@/stores/tree-view";
@@ -29,10 +30,12 @@ const SCROLL_TO_BOTTOM_THRESHOLD = 32;
 /** Read position belongs to this list. Only user gestures can synchronize a side view. */
 export function useReading(
 	rows: readonly Row[],
+	turns: readonly TurnMark[],
 	sessionId: string | undefined,
 	compact: boolean | undefined,
 	sending: boolean,
 	reveal: ((all: boolean) => void) | undefined,
+	omitted: number,
 ) {
 	const rowsRef = useRef(rows);
 	const previous = rowsRef.current;
@@ -59,6 +62,31 @@ export function useReading(
 	const countRef = useRef(count);
 	countRef.current = count;
 	const list = useRef<VirtualizerHandle>(null);
+	const locatingUntilRef = useRef(0);
+	const [located, setLocated] = useState<{ key: string; smooth: boolean }>();
+	const locatedTurn = useMemo(
+		() => (located ? turns.findIndex((turn) => turn.key === located.key) : -1),
+		[turns, located],
+	);
+	// Absolute ordinals stay stable when a page is prepended before the reading position.
+	const lastTurn = omitted + turns.length - 1;
+	const [readingTurn, setReadingTurn] = useState(lastTurn);
+	const syncTurn = useCallback(() => {
+		const handle = list.current;
+		if (compact || !turns.length || !handle?.viewportSize) return;
+		if (locatedTurn >= 0 && performance.now() < locatingUntilRef.current) {
+			setReadingTurn(omitted + locatedTurn);
+			return;
+		}
+		const bottom = handle.scrollSize - handle.scrollOffset - handle.viewportSize <= 2;
+		if (pinned.current || bottom) {
+			setReadingTurn(lastTurn);
+			return;
+		}
+		// Read just below the top edge so a question entering the viewport takes over from the previous reply.
+		const index = handle.findItemIndex(handle.scrollOffset + Math.min(80, handle.viewportSize / 4));
+		setReadingTurn(omitted + turnAtRow(turns, index));
+	}, [turns, locatedTurn, compact, omitted, lastTurn]);
 	const lastOffset = useRef(0);
 	const touchY = useRef<number>(undefined);
 	const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -75,8 +103,12 @@ export function useReading(
 	const syncScrollToBottom = useCallback((distance: number) => {
 		setShowScrollToBottom(!pinned.current && distance > SCROLL_TO_BOTTOM_THRESHOLD);
 	}, []);
-	const locatingUntilRef = useRef(0);
-	const [located, setLocated] = useState<{ key: string; smooth: boolean }>();
+	// The page loader closes over the latest items; don't invalidate the memoized rail on every token.
+	const pageLoader = useRef(reveal);
+	useLayoutEffect(() => {
+		pageLoader.current = reveal;
+	}, [reveal]);
+	const loadEarlier = useCallback(() => pageLoader.current?.(false), []);
 	const cancelLocate = useCallback(() => {
 		locatingUntilRef.current = 0;
 	}, []);
@@ -136,7 +168,9 @@ export function useReading(
 		// After a history truncation the remaining page may not even have a scrollbar.
 		if (reveal && handle?.viewportSize && handle.scrollSize <= handle.viewportSize) reveal(false);
 		follow();
+		syncTurn();
 	};
+	useLayoutEffect(syncTurn, [syncTurn]);
 
 	const home = useRef(false);
 	const prepend = useRef<ReadingPosition | undefined>(undefined);
@@ -159,6 +193,7 @@ export function useReading(
 		const handle = list.current;
 		if (!count || !handle) return;
 		pinned.current = true;
+		syncTurn();
 		setShowScrollToBottom(false);
 		clearSmoothScroll();
 		if (reducedMotion()) {
@@ -176,7 +211,26 @@ export function useReading(
 			const distance = currentHandle.scrollSize - currentHandle.scrollOffset - currentHandle.viewportSize;
 			if (distance > 2) currentHandle.scrollToIndex(latest - 1, { align: "end" });
 		}, 800);
-	}, [count, clearSmoothScroll, cancelLocate]);
+	}, [count, clearSmoothScroll, cancelLocate, syncTurn]);
+
+	const locate = useCallback(
+		(index: number) => {
+			const handle = list.current;
+			const row = rowsRef.current[index];
+			if (!handle || !row) return;
+			cancelLocate();
+			// A short final turn lands at the bottom. Keep following it as the reply grows.
+			const offset = handle.getItemOffset(index);
+			pinned.current = index === turns.at(-1)?.index && handle.scrollSize - offset <= handle.viewportSize + 2;
+			clearSmoothScroll();
+			locatingUntilRef.current = performance.now() + 900;
+			const distance = Math.abs(offset - handle.scrollOffset);
+			const smooth = !reducedMotion() && distance < handle.viewportSize * 1.5;
+			handle.scrollToIndex(index, { align: "start", smooth });
+			setLocated({ key: row.key, smooth });
+		},
+		[cancelLocate, clearSmoothScroll, turns],
+	);
 
 	// Background jobs can jump back to the corresponding tool call.
 	const scrollChatRequest = useTreeView((s) =>
@@ -198,20 +252,12 @@ export function useReading(
 				return seen++ === scrollChatRequest.userOrdinal;
 			});
 		}
-		const targetRow = rows[targetIndex];
 		// Handled once: the list remounts on every session switch, and a request left in the store would scroll
 		// it back to that entry each time. Kept until handled, since the list may not be mounted yet.
 		if (useTreeView.getState().scrollChatRequest?.nonce !== scrollChatRequest.nonce) return;
 		useTreeView.setState({ scrollChatRequest: undefined });
-		if (!targetRow) return;
-		pinned.current = false;
-		clearSmoothScroll();
-		locatingUntilRef.current = performance.now() + 900;
-		const distance = Math.abs(handle.getItemOffset(targetIndex) - handle.scrollOffset);
-		const smooth = !reducedMotion() && distance < handle.viewportSize * 1.5;
-		handle.scrollToIndex(targetIndex, { align: "start", smooth });
-		setLocated({ key: targetRow.key, smooth });
-	}, [scrollChatRequest, sessionId, count, clearSmoothScroll, rows, reveal]);
+		locate(targetIndex);
+	}, [scrollChatRequest, sessionId, count, locate, rows, reveal]);
 
 	// Keep the correction and highlight alive after the one-shot store request is consumed.
 	useEffect(() => {
@@ -219,7 +265,7 @@ export function useReading(
 		const correct = window.setTimeout(
 			() => {
 				const handle = list.current;
-				if (!handle || performance.now() >= locatingUntilRef.current) return;
+				if (!handle || pinned.current || performance.now() >= locatingUntilRef.current) return;
 				const index = rowsRef.current.findIndex((row) => row.key === located.key);
 				if (index < 0) return;
 				const offset = handle.getItemOffset(index);
@@ -266,6 +312,7 @@ export function useReading(
 		}
 		lastOffset.current = offset;
 		syncScrollToBottom(distance);
+		syncTurn();
 	};
 	const events: HTMLAttributes<HTMLElement> = {
 		onClickCapture: (event) => {
@@ -310,6 +357,7 @@ export function useReading(
 			if (event.deltaY < 0) unpin();
 		},
 		onTouchStart: (event) => {
+			cancelLocate();
 			touchY.current = event.touches[0]?.clientY;
 		},
 		onTouchMove: (event) => {
@@ -319,6 +367,9 @@ export function useReading(
 		},
 	};
 	return {
+		readingTurn: readingTurn < omitted || readingTurn > lastTurn ? lastTurn : readingTurn,
+		locate,
+		loadEarlier,
 		scroller,
 		events,
 		virtualizer: { ref: list, onResize, onScroll, cache, shift },

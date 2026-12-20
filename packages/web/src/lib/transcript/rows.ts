@@ -1,8 +1,27 @@
-import type { LiveStatus, Row, Segment } from "./types";
+import type { LiveStatus, Row, Segment, UserItem } from "./types";
+
+export interface TurnMark {
+	index: number;
+	key: string;
+	item: UserItem;
+}
+
+/** Last question at or before the reading line. Preamble belongs to the first question. */
+export function turnAtRow(turns: readonly TurnMark[], row: number) {
+	let low = 0;
+	let high = turns.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (turns[mid]!.index <= row) low = mid + 1;
+		else high = mid;
+	}
+	return Math.max(0, low - 1);
+}
 
 interface RowProjection {
 	blocks: { segment: Segment; last: boolean; legacy: boolean; rows: Row[] }[];
 	rows: Row[];
+	turns: TurnMark[];
 }
 
 /** Only animate appends, not virtual remounts, branch replacements or confirmation of an optimistic send. */
@@ -67,6 +86,10 @@ export function projectRows(
 ): RowProjection {
 	const lastIndex = segments.findLastIndex((segment) => segment.type === "turn");
 	const rows: Row[] = [];
+	// Build the index while projecting rows. A streaming tail normally leaves the entire index unchanged.
+	const prior = previous?.turns ?? [];
+	let turns: TurnMark[] | undefined;
+	let count = 0;
 	const blocks = segments.map((segment, index) => {
 		const last = index === lastIndex;
 		const legacy = segment === legacyTodo;
@@ -75,11 +98,21 @@ export function projectRows(
 			old?.segment === segment && old.last === last && old.legacy === legacy
 				? old
 				: { segment, last, legacy, rows: rowsOf(segment, last, legacy) };
-		for (const row of block.rows) rows.push(row);
+		for (const row of block.rows) {
+			if (row.kind === "user") {
+				const mark = prior[count];
+				if (turns || mark?.item !== row.item || mark.index !== rows.length) {
+					turns ??= prior.slice(0, count);
+					turns.push({ index: rows.length, key: row.key, item: row.item });
+				}
+				count++;
+			}
+			rows.push(row);
+		}
 		return block;
 	});
 	if (live) rows.push({ kind: "status", key: "status", ...live });
-	return { blocks, rows };
+	return { blocks, rows, turns: turns ?? (count === prior.length ? prior : prior.slice(0, count)) };
 }
 
 /** Resolves the single live status line from session state and send state. */

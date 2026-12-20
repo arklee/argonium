@@ -1,7 +1,7 @@
 import type { TranscriptItem } from "@argonium/shared";
 import { expect, it } from "vitest";
 import { projectSegments } from "./build";
-import { isPrepend, pageStart } from "./page";
+import { isPrepend, pageStart, transcriptPage } from "./page";
 import { projectRows } from "./rows";
 
 const user = (i: number): TranscriptItem => ({
@@ -37,6 +37,9 @@ it("prepends complete turns without losing rows, splitting replies or changing m
 	};
 	const last = pageStart(items);
 	const middle = pageStart(items, last);
+	expect(transcriptPage(items)).toEqual({ start: last, omitted: 93 });
+	expect(transcriptPage(items, last)).toEqual({ start: middle, omitted: 13 });
+	expect(transcriptPage(items, middle)).toEqual({ start: 0, omitted: 0 });
 	expect([items[last]?.id, items[middle]?.id, pageStart(items, middle)]).toEqual(["u93", "u13", 0]);
 	const recent = rows(last);
 	const expanded = rows(middle);

@@ -4,6 +4,7 @@ import { type HTMLAttributes, memo, type ReactNode, useLayoutEffect, useMemo, us
 import { useTranslation } from "react-i18next";
 import { Virtualizer } from "virtua";
 import { SessionContent } from "@/components/conversation/SessionContent";
+import { TurnRail } from "@/components/conversation/TurnRail";
 import { useReading } from "@/components/conversation/useReading";
 import { Markdown } from "@/components/Markdown";
 import { RenderBoundary } from "@/components/RenderBoundary";
@@ -31,7 +32,7 @@ import { useLinger } from "@/lib/steady";
 import { type TranscriptActions, transcriptActions } from "@/lib/transcript/actions";
 import { projectSegments, turnCalls, turnDiffFor } from "@/lib/transcript/build";
 import { readingPosition } from "@/lib/transcript/cache";
-import { pageStart } from "@/lib/transcript/page";
+import { transcriptPage } from "@/lib/transcript/page";
 import { isAppendedRow, liveStatus, projectRows } from "@/lib/transcript/rows";
 import { TranscriptSessionContext } from "@/lib/transcript/session-context";
 import type { CallRef, Row, Tools, Turn } from "@/lib/transcript/types";
@@ -201,14 +202,17 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const todo = session?.extensionStates?.["builtin:todo"] as (TodoSnapshot & { callId?: string }) | undefined;
 	const compacting = session?.compacting ?? false;
 	// Anchor the window once, not to the moving tail: appends must never evict a visible turn.
-	const initialStart = () => (!compact && sessionId && readingPosition(sessionId) ? 0 : pageStart(items));
-	const [boundary, setStart] = useState(() => (items.length ? initialStart() : undefined));
-	const start = boundary ?? initialStart();
-	if (boundary === undefined && items.length) setStart(start);
+	const initialPage = () =>
+		!compact && sessionId && readingPosition(sessionId) ? transcriptPage(items, 0) : transcriptPage(items);
+	const [boundary, setPage] = useState(() => (items.length ? initialPage() : undefined));
+	const page = boundary ?? initialPage();
+	const { start } = page;
+	if (boundary === undefined && items.length) setPage(page);
 	// An edit or replacement can truncate the history or invalidate the boundary.
-	if (start && items[start]?.kind !== "user") setStart(0);
+	if (start && items[start]?.kind !== "user") setPage(transcriptPage(items, 0));
 	const visible = useMemo(() => (start ? items.slice(start) : items), [items, start]);
-	const reveal = start ? (all: boolean) => setStart(all ? 0 : pageStart(items, start)) : undefined;
+	const omitted = page.omitted;
+	const reveal = start ? (all: boolean) => setPage(transcriptPage(items, all ? 0 : start)) : undefined;
 	const branches = useMemo(() => {
 		const points = new Map<string, BranchPoint>();
 		if (session?.userBranches?.length) {
@@ -302,7 +306,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	useLayoutEffect(() => {
 		committed.current = { segments: projection, rows: rowProjection };
 	}, [projection, rowProjection]);
-	const rows = rowProjection.rows;
+	const { rows, turns } = rowProjection;
 
 	/** The tool states a row shows (its calls and the calls they made), so rows re-render only for their own. */
 	const toolsFor = (ids: Iterable<string>): Tools => {
@@ -342,13 +346,18 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	const requestRegenerate = useMemo(() => (regenerate ? () => setConfirmRegenerate(true) : undefined), [regenerate]);
 
 	const count = rows.length;
-	const { virtualizer, scroller, located, anchorGroup, showScrollToBottom, scrollToBottom, events } = useReading(
-		rows,
-		sessionId,
-		compact,
-		!!sendingItem,
-		reveal,
-	);
+	const {
+		readingTurn,
+		locate,
+		loadEarlier,
+		virtualizer,
+		scroller,
+		located,
+		anchorGroup,
+		showScrollToBottom,
+		scrollToBottom,
+		events,
+	} = useReading(rows, turns, sessionId, compact, !!sendingItem, reveal, omitted);
 	const lastFooterKey = rows.findLast((row) => row.kind === "footer")?.key;
 	const renderRow = (row: Row, fresh: boolean) => {
 		switch (row.kind) {
@@ -443,7 +452,7 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 	};
 
 	return (
-		<div className="relative flex min-h-0 flex-1 flex-col">
+		<div className="@container/transcript relative flex min-h-0 flex-1 flex-col">
 			<section
 				aria-label={t("chat.transcript")}
 				{...events}
@@ -502,6 +511,15 @@ function TranscriptView({ items, running: active, compact, session, sendingItem,
 					</DialogContent>
 				</Dialog>
 			</section>
+			{!compact && turns.length > 0 && turns.length + omitted > 1 && (
+				<TurnRail
+					turns={turns}
+					current={readingTurn - omitted}
+					locate={locate}
+					omitted={omitted}
+					loadEarlier={reveal ? loadEarlier : undefined}
+				/>
+			)}
 			<Button
 				type="button"
 				variant="outline"

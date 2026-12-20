@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { capturePosition, resolvePosition } from "./reading-position";
-import { isAppendedRow, liveStatus, projectRows } from "./rows";
-import type { Group, Row, Turn } from "./types";
+import { isAppendedRow, liveStatus, projectRows, turnAtRow } from "./rows";
+import type { Group, Row, Segment, Turn } from "./types";
 
 const group: Group = { key: "g", steps: [], live: true, summary: { counts: [], failed: 0 } };
 const turn = (status: Turn["status"] = "done"): Turn => ({
@@ -54,6 +54,25 @@ describe("row entrances", () => {
 });
 
 describe("reading position", () => {
+	it("reuses the turn index during streaming and updates it when earlier rows move or disappear", () => {
+		const ask = (id: string): Segment => ({
+			type: "item",
+			item: { kind: "user", id, timestamp: 1, text: id, imageCount: 0 },
+		});
+		const first = ask("first");
+		const second = ask("second");
+		const reply = { type: "turn" as const, turn: turn("running") };
+		const before = projectRows([first, second, reply]);
+		const update = projectRows([first, second, { ...reply }], before);
+		expect(update.turns).toBe(before.turns);
+		const moved = projectRows([first, reply, second], update);
+		const last = moved.rows.length - 1;
+		expect(moved.turns.map((mark) => mark.index)).toEqual([0, last]);
+		expect(turnAtRow(moved.turns, last - 1)).toBe(0);
+		expect(turnAtRow(moved.turns, last)).toBe(1);
+		expect(turnAtRow(moved.turns, last + 20)).toBe(1);
+		expect(projectRows([first], moved).turns).toEqual([moved.turns[0]]);
+	});
 	it("keeps a legacy task list on its source turn instead of moving it to a later question", () => {
 		const original = { type: "turn" as const, turn: turn() };
 		const next = { type: "turn" as const, turn: { ...turn("running"), id: "other" } };
