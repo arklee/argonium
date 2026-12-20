@@ -108,6 +108,29 @@ fn theme(app: AppHandle, theme: &str) -> tauri::Result<()> {
     Ok(())
 }
 
+// Packaged .app bundles get their Dock icon from Assets.car / icon.icns; bare `cargo run` binaries do not.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn set_dev_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    if env::current_exe()
+        .ok()
+        .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+    {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let bytes = include_bytes!("../icons/icon.icns");
+    if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)) {
+        // SAFETY: AppKit receives a non-nil NSImage on the main thread.
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+    }
+}
+
 fn notification_clicked(response: &notify_rust::NotificationResponse) -> bool {
     use notify_rust::NotificationResponse::{Action, Default};
     matches!(response, Default | Action(_))
@@ -331,6 +354,8 @@ fn change_setting(app: &AppHandle, share: bool) -> Result<(), String> {
 }
 
 fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    set_dev_dock_icon();
     // Avoid mac-notification-sys asking macOS to locate an app named "use_default".
     #[cfg(target_os = "macos")]
     if let Err(error) = notify_rust::set_application(&app.config().identifier) {

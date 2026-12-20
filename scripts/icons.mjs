@@ -84,10 +84,7 @@ try {
 			join(iconPkg, "icon.json"),
 			JSON.stringify(
 				{
-					"fill-specializations": [
-						{ value: { solid: "srgb:1.00000,1.00000,1.00000,1.00000" } },
-						{ appearance: "dark", value: { solid: "srgb:0.11373,0.11373,0.12157,1.00000" } },
-					],
+					"fill-specializations": [{ value: "system-light" }, { appearance: "dark", value: "system-dark" }],
 					groups: [
 						{
 							layers: [
@@ -95,6 +92,7 @@ try {
 									name: "mark-light",
 									"image-name": "mark-light.svg",
 									"hidden-specializations": [
+										{ value: false },
 										{ appearance: "dark", value: true },
 										{ appearance: "tinted", value: true },
 									],
@@ -102,8 +100,8 @@ try {
 								{
 									name: "mark-dark",
 									"image-name": "mark-dark.svg",
-									hidden: true,
 									"hidden-specializations": [
+										{ value: true },
 										{ appearance: "dark", value: false },
 										{ appearance: "tinted", value: false },
 									],
