@@ -579,7 +579,7 @@ export function Sidebar() {
 				style={{ width, marginRight: collapsed && !narrow ? -savedWidth : 0 }}
 				className={cn(
 					"window-sidebar shrink-0 overflow-hidden bg-sidebar text-sidebar-foreground",
-					narrow ? "fixed inset-y-0 left-0 z-30 shadow-xl" : "relative z-10 border-r border-sidebar-border/75",
+					narrow ? "fixed inset-y-0 left-0 z-30 border-r border-sidebar-border/70 shadow-2xl" : "relative z-10",
 					!resizing && "panel-motion",
 				)}
 			>
@@ -588,13 +588,13 @@ export function Sidebar() {
 						data-tauri-drag-region="deep"
 						className="window-sidebar-header flex h-12 shrink-0 items-center gap-1.5 pr-3"
 					>
-						<Mark className="size-4.5 text-sidebar-primary @max-[248px]/sidebar:hidden" />
-						<span className="text-[15px] font-semibold tracking-tight">Argonium</span>
+						<Mark className="size-4 text-foreground/90 @max-[248px]/sidebar:hidden" />
+						<span className="text-[14.5px] font-semibold tracking-[-0.015em] text-sidebar-foreground">Argonium</span>
 					</div>
-					<div className="space-y-2 px-3 pt-1 pb-3.5">
+					<div className="space-y-2 px-3 pt-1 pb-3">
 						<button
 							type="button"
-							className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-sm font-medium transition-colors hover:bg-sidebar-foreground/5 focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+							className="flex h-9 w-full items-center gap-2 rounded-lg bg-card px-3 text-[13px] font-medium text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-foreground/[0.06] transition-[background-color,box-shadow,transform] duration-150 hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.08)] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-white/[0.06] dark:ring-white/[0.08] dark:hover:bg-white/[0.09]"
 							aria-label={t("common.newSession")}
 							title={t("sidebar.newSessionShortcut", { shortcut: shortcutLabels.newSession })}
 							onClick={() => {
@@ -603,9 +603,9 @@ export function Sidebar() {
 							}}
 							disabled={!environment}
 						>
-							<SquarePen className="size-4 text-sidebar-primary" />
+							<SquarePen className="size-3.5 text-foreground/75" />
 							{t("common.newSession")}
-							<kbd className="ml-auto text-[11px] font-normal text-muted-foreground/75">
+							<kbd className="ml-auto rounded-md bg-foreground/[0.045] px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground/80">
 								{shortcutLabels.newSession}
 							</kbd>
 						</button>
@@ -635,7 +635,7 @@ export function Sidebar() {
 						</div>
 					</div>
 					<div className="mb-2 flex items-center justify-between gap-2 px-3">
-						<div className="inline-flex items-center rounded-lg bg-foreground/[0.045] p-0.5">
+						<div className="inline-flex items-center rounded-lg bg-foreground/[0.045] p-0.5 dark:bg-white/[0.05]">
 							{[false, true].map((mode) => (
 								<button
 									key={String(mode)}
@@ -643,9 +643,9 @@ export function Sidebar() {
 									aria-pressed={byStatus === mode}
 									onClick={() => setByStatus(mode)}
 									className={cn(
-										"rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
+										"rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-[background-color,color,box-shadow] duration-150 hover:text-foreground",
 										byStatus === mode &&
-											"bg-background text-foreground shadow-2xs ring-1 ring-black/[0.04] dark:bg-white/[0.11] dark:ring-white/[0.06]",
+											"bg-card text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.06)] ring-1 ring-foreground/[0.05] dark:bg-white/[0.12] dark:ring-white/[0.08]",
 									)}
 								>
 									{t(mode ? "sidebar.byStatus" : "sidebar.projectsTitle")}
@@ -783,7 +783,7 @@ export function Sidebar() {
 															}}
 															onDragEnd={endDrag}
 															className={cn(
-																"flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-muted-foreground transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
+																"flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] font-medium tracking-[-0.005em] text-muted-foreground/85 transition-colors outline-none group-hover/project:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
 																(canMoveUp || canMoveDown) && "cursor-grab",
 															)}
 															title={folderless ? undefined : group.name ? `${displayName}\n${group.cwd}` : group.cwd}
@@ -971,6 +971,7 @@ export function Sidebar() {
 						<Button
 							variant="ghost"
 							size="icon-sm"
+							className="rounded-lg"
 							aria-label={t("settings.title")}
 							title={t("sidebar.settingsShortcut", { shortcut: shortcutLabels.settings })}
 							disabled={!environment}

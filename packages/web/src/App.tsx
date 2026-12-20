@@ -127,7 +127,7 @@ function Shell() {
 	if (member)
 		return connection?.status === "connected" ? <MemberWorkspace key={connection.instanceId} /> : <StatusBanner />;
 	return (
-		<div className="flex h-full">
+		<div className="flex h-full bg-sidebar">
 			<KeyboardShortcuts />
 			<AdminSetup />
 			{/* One question at a time: the tour waits until the administrator has a name. */}
@@ -138,11 +138,13 @@ function Shell() {
 			<DesktopOverlayHost />
 			<AddProjectDialog />
 			<Sidebar />
-			<main inert={drawer} className="window-workspace flex min-w-0 flex-1 flex-col">
-				<div className="window-offline-banner">
-					<StatusBanner />
+			<main inert={drawer} className="window-workspace workspace-frame flex min-w-0 flex-1 flex-col">
+				<div className="workspace-sheet flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+					<div className="window-offline-banner">
+						<StatusBanner />
+					</div>
+					<LiveVoiceHost>{hasActive ? <ActiveChat /> : <Welcome />}</LiveVoiceHost>
 				</div>
-				<LiveVoiceHost>{hasActive ? <ActiveChat /> : <Welcome />}</LiveVoiceHost>
 			</main>
 			<SidebarToggle />
 		</div>

@@ -96,9 +96,9 @@ export function TurnChangesCard({
 		<section
 			aria-label={title}
 			data-turn-changes
-			className="mt-3 overflow-hidden rounded-xl border border-border/75 bg-card shadow-2xs dark:bg-white/[0.02]"
+			className="mt-3 overflow-hidden rounded-2xl border border-border/70 bg-card shadow-[0_1px_3px_rgb(0_0_0/0.03),0_6px_16px_-10px_rgb(0_0_0/0.08)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.04)]"
 		>
-			<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 bg-muted/25 px-3 py-1.5">
+			<div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/55 bg-foreground/[0.02] px-3.5 py-2">
 				<button
 					type="button"
 					disabled={!files}
@@ -123,13 +123,13 @@ export function TurnChangesCard({
 				{visible.map(({ change, stats, display }) => (
 					<ContextMenu key={change.path}>
 						<ContextMenuTrigger asChild>
-							<li className="group/change flex items-center transition-colors hover:bg-muted/45">
+							<li className="group/change mx-1.5 flex items-center rounded-xl transition-colors hover:bg-foreground/[0.045]">
 								<button
 									type="button"
 									disabled={!files}
 									title={display.full}
 									onClick={() => openDiff(change)}
-									className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left disabled:cursor-default"
+									className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left disabled:cursor-default"
 								>
 									<FileIcon name={display.name} className="size-3.5 shrink-0" />
 									<span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden text-sm">

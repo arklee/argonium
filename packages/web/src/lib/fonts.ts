@@ -5,6 +5,15 @@
  */
 
 export type FontRole = "text" | "code";
+export type TextDensity = "compact" | "standard" | "comfortable" | "spacious";
+
+export const TEXT_DENSITIES: readonly TextDensity[] = ["compact", "standard", "comfortable", "spacious"];
+export const TEXT_DENSITY_PRESETS: Record<TextDensity, { text: number; code: number; lineHeight: number }> = {
+	compact: { text: 13, code: 12, lineHeight: 1.64 },
+	standard: { text: 14, code: 13, lineHeight: 1.72 },
+	comfortable: { text: 15, code: 14, lineHeight: 1.78 },
+	spacious: { text: 16, code: 15, lineHeight: 1.84 },
+};
 
 export interface FontPref {
 	/** CSS font-family list; empty means the default stack. */
@@ -20,12 +29,12 @@ export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 24;
 
 const SANS =
-	'-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
+	'"Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif';
 const MONO =
 	'ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", monospace';
 
 export const DEFAULT_FAMILY: Record<FontRole, string> = { text: SANS, code: MONO };
-export const DEFAULT_SIZE: Record<FontRole, number> = { text: 15, code: 13 };
+export const DEFAULT_SIZE: Record<FontRole, number> = { text: 14, code: 13 };
 
 /** Families offered in the settings list (any installed font can still be typed). */
 export const FONT_SUGGESTIONS: Record<FontRole, string[]> = {
@@ -86,20 +95,34 @@ export function familyStack(role: FontRole, family: string): string {
 	return `${names.join(", ")}, ${DEFAULT_FAMILY[role]}`;
 }
 
+export function lineHeightForSize(size: number): number {
+	if (size <= 13) return TEXT_DENSITY_PRESETS.compact.lineHeight;
+	if (size === 14) return TEXT_DENSITY_PRESETS.standard.lineHeight;
+	if (size === 15) return TEXT_DENSITY_PRESETS.comfortable.lineHeight;
+	return TEXT_DENSITY_PRESETS.spacious.lineHeight;
+}
+
+export function densityForFonts(prefs: FontPrefs): TextDensity | undefined {
+	return TEXT_DENSITIES.find(
+		(density) =>
+			prefs.text.size === TEXT_DENSITY_PRESETS[density].text && prefs.code.size === TEXT_DENSITY_PRESETS[density].code,
+	);
+}
+
 export function applyFonts(prefs: FontPrefs = getFonts()): void {
+	if (typeof document === "undefined") return;
 	const style = document.documentElement.style;
 	const textFont = familyStack("text", prefs.text.family);
 	style.setProperty("--ui-font", textFont);
 	style.setProperty("--content-font", textFont);
 	style.setProperty("--content-font-size", `${prefs.text.size}px`);
 	style.setProperty("--ui-font-size", `${Math.max(MIN_FONT_SIZE, prefs.text.size - 1)}px`);
+	style.setProperty("--content-line-height", String(lineHeightForSize(prefs.text.size)));
 	style.setProperty("--code-font", familyStack("code", prefs.code.family));
 	style.setProperty("--code-font-size", `${prefs.code.size}px`);
 }
 
-export function setFont(role: FontRole, pref: FontPref): FontPrefs {
-	const prefs = getFonts();
-	prefs[role] = { family: pref.family.trim(), size: clampFontSize(pref.size, DEFAULT_SIZE[role]) };
+function saveFonts(prefs: FontPrefs): FontPrefs {
 	try {
 		const isDefault = FONT_ROLES.every((r) => !prefs[r].family && prefs[r].size === DEFAULT_SIZE[r]);
 		if (isDefault) localStorage.removeItem(storageKey);
@@ -111,4 +134,18 @@ export function setFont(role: FontRole, pref: FontPref): FontPrefs {
 	}
 	applyFonts(prefs);
 	return prefs;
+}
+
+export function setFont(role: FontRole, pref: FontPref): FontPrefs {
+	const prefs = getFonts();
+	prefs[role] = { family: pref.family.trim(), size: clampFontSize(pref.size, DEFAULT_SIZE[role]) };
+	return saveFonts(prefs);
+}
+
+export function setTextDensity(density: TextDensity): FontPrefs {
+	const prefs = getFonts();
+	const preset = TEXT_DENSITY_PRESETS[density];
+	prefs.text = { ...prefs.text, size: preset.text };
+	prefs.code = { ...prefs.code, size: preset.code };
+	return saveFonts(prefs);
 }

@@ -32,7 +32,7 @@ import { openSettings } from "@/stores/settings";
 
 /** Shared look of the composer toolbar's pickers. */
 export const toolbarButton =
-	"h-7 rounded-lg px-2 text-xs font-normal text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground";
+	"h-7.5 rounded-full px-2.5 text-[12.5px] font-normal text-muted-foreground transition-colors hover:bg-foreground/[0.055] hover:text-foreground dark:hover:bg-white/[0.07]";
 
 export function ModelPicker({ session }: { session: SessionState }) {
 	const setModel = useApp((s) => s.setModel);

@@ -97,7 +97,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 		<>
 			<div
 				data-tauri-drag-region="deep"
-				className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/70 bg-sidebar/55 px-2.5"
+				className="window-side-panel-header flex h-12 shrink-0 items-center gap-1 border-b border-border/50 bg-background/85 px-2 backdrop-blur-md"
 			>
 				<div
 					ref={active}
@@ -136,9 +136,9 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 										data-tauri-drag-region="false"
 										draggable
 										className={cn(
-											"group/tab flex h-7.5 max-w-44 shrink-0 items-center rounded-lg text-[12.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground",
+											"group/tab flex h-7 max-w-44 shrink-0 items-center rounded-md text-[12.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground",
 											chosen &&
-												"bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/80 hover:bg-background dark:bg-white/[0.09] dark:ring-white/[0.08]",
+												"bg-foreground/[0.075] font-medium text-foreground hover:bg-foreground/[0.075] dark:bg-white/[0.11] dark:hover:bg-white/[0.11]",
 										)}
 										onDragStart={(e) => {
 											dragging.current = page.key;
@@ -209,7 +209,7 @@ function TabStrip({ cwd, slots }: { cwd: string; slots: SlotEntry<"sidePanel.tab
 											title={t("sidePanel.closeTab")}
 											onClick={close}
 											className={cn(
-												"mr-1 rounded p-0.5 hover:bg-foreground/10 focus-visible:opacity-100 group-hover/tab:opacity-100",
+												"mr-0.5 flex size-5 items-center justify-center rounded-sm text-muted-foreground/75 transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100 group-hover/tab:opacity-100",
 												!chosen && !unsaved && "opacity-0 max-sm:opacity-100",
 											)}
 										>
@@ -389,7 +389,7 @@ export const SidePanel = memo(function SidePanel({ cwd }: { cwd: string }) {
 					setOpen(false);
 				}}
 			>
-				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border/75 bg-background">
+				<div className="sliding-side-panel-content flex h-full flex-col border-l border-border/55 bg-background">
 					<div
 						className={cn(
 							"contents",

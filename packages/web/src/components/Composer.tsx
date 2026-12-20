@@ -369,10 +369,14 @@ export function Composer({ session }: { session: SessionState }) {
 						initialPastes={initialDraft.pastes}
 						initialFiles={initialInlineFiles}
 						placeholder={hint ?? (running ? t("composer.steerPlaceholder") : t("composer.placeholder"))}
-						className="conversation-text min-h-16 px-[18px] pt-4 pb-3 @max-md/panels:min-h-11 @max-md/panels:px-3.5 @max-md/panels:pt-2.5 @max-md/panels:pb-1.5"
+						className="conversation-text min-h-14 px-5 pt-4 pb-2.5 @max-md/panels:min-h-11 @max-md/panels:px-3.5 @max-md/panels:pt-2.5 @max-md/panels:pb-1.5"
 						autoFocus
 						onPasteFiles={(files) => void attachments.addFiles(files)}
 						onChange={(snapshot) => {
+							// Navigation may unmount us before React commits this edit.
+							latest.current.text = snapshot.text;
+							latest.current.pastes = snapshot.pastes;
+							latest.current.files = [...attachments.readyFiles, ...snapshot.files];
 							setText(snapshot.text);
 							setExpandedText(snapshot.expanded);
 							setPastes(snapshot.pastes);
@@ -435,7 +439,7 @@ export function Composer({ session }: { session: SessionState }) {
 							return false;
 						}}
 					/>
-					<div className="@container/toolbar flex items-center gap-1 px-3 pt-1 pb-3 @max-md/panels:px-2 @max-md/panels:pb-2">
+					<div className="@container/toolbar flex items-center gap-1 px-3.5 pt-1 pb-3 @max-md/panels:px-2 @max-md/panels:pb-2">
 						<div className="flex shrink-0 items-center gap-0.5">
 							<ComposerAddMenu
 								session={session}
@@ -473,7 +477,7 @@ export function Composer({ session }: { session: SessionState }) {
 							)}
 							<Button
 								size="icon-sm"
-								className="size-8 rounded-full disabled:bg-foreground/10 disabled:text-muted-foreground disabled:opacity-100 motion-safe:transition-colors"
+								className="size-8 rounded-full shadow-[0_1px_2px_rgb(0_0_0/0.12)] transition-[background-color,transform,opacity] duration-150 active:scale-95 disabled:bg-foreground/[0.08] disabled:text-muted-foreground/60 disabled:shadow-none disabled:opacity-100"
 								aria-label={t("common.send")}
 								disabled={
 									!connected ||

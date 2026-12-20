@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SIZE, getFonts } from "./fonts";
+import { DEFAULT_SIZE, densityForFonts, getFonts, setFont, setTextDensity, TEXT_DENSITY_PRESETS } from "./fonts";
 
 const store = new Map<string, string>();
 
@@ -37,5 +37,28 @@ describe("getFonts legacy migration", () => {
 	it("reads the current layout as is, including sizes of 13", () => {
 		save({ text: { family: "", size: 13 }, code: { family: "", size: 13 } });
 		expect(getFonts()).toEqual({ text: { family: "", size: 13 }, code: { family: "", size: 13 } });
+	});
+});
+
+describe("text density presets", () => {
+	it("maps presets symmetrically and preserves custom font families", () => {
+		setFont("text", { family: "Inter", size: DEFAULT_SIZE.text });
+		setTextDensity("comfortable");
+		expect(getFonts()).toEqual({
+			text: { family: "Inter", size: TEXT_DENSITY_PRESETS.comfortable.text },
+			code: { family: "", size: TEXT_DENSITY_PRESETS.comfortable.code },
+		});
+		expect(densityForFonts(getFonts())).toBe("comfortable");
+	});
+
+	it("clears storage when returning to standard without custom families and leaves custom sizes unmatched", () => {
+		setTextDensity("spacious");
+		expect(store.has("argon.fonts")).toBe(true);
+		setTextDensity("standard");
+		expect(store.has("argon.fonts")).toBe(false);
+		expect(densityForFonts(getFonts())).toBe("standard");
+
+		save({ text: { family: "", size: 17 }, code: { family: "", size: 13 } });
+		expect(densityForFonts(getFonts())).toBeUndefined();
 	});
 });

@@ -32,8 +32,8 @@ import { cn } from "@/lib/utils";
 
 function SchemeSwatch({ scheme }: { scheme: ColorScheme }) {
 	const [bg, sidebar, primary, fg] = scheme.preview;
-	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#343937" : "#e2e6e2");
-	const card = scheme.tokens?.card ?? (scheme.polarity === "dark" ? "#232626" : "#ffffff");
+	const border = scheme.tokens?.border ?? (scheme.polarity === "dark" ? "#29292c" : "#e7e7e3");
+	const card = scheme.tokens?.card ?? (scheme.polarity === "dark" ? "#1d1d1f" : "#ffffff");
 	const accent = scheme.tokens?.ring ?? primary;
 	return (
 		<div className="flex h-11 w-full overflow-hidden rounded-md border" style={{ borderColor: border }}>
@@ -97,8 +97,8 @@ function PolarityGrid({
 								aria-pressed={selected}
 								onClick={() => setSchemePreference(polarity, scheme.id)}
 								className={cn(
-									"flex w-full flex-col rounded-xl p-2 text-left outline-none ring-1 transition-shadow ring-inset hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/60",
-									selected ? "bg-primary/5 ring-2 ring-primary/75" : "ring-foreground/[0.08]",
+									"flex w-full flex-col rounded-xl bg-card p-2.5 text-left shadow-[0_1px_2px_rgb(0_0_0/0.025)] ring-1 transition-[box-shadow,transform] duration-150 outline-none hover:bg-card hover:shadow-[0_4px_12px_-4px_rgb(0_0_0/0.08)] active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring/60",
+									selected ? "ring-[1.5px] ring-primary/70" : "ring-foreground/[0.06] dark:ring-white/[0.08]",
 								)}
 							>
 								<SchemeSwatch scheme={scheme} />
@@ -138,9 +138,9 @@ export function ColorSchemeGroup() {
 	const darkSchemes = useMemo(() => allSchemes.filter((s) => s.polarity === "dark"), [allSchemes]);
 
 	return (
-		<section className="mb-8 last:mb-0">
-			<div className="flex min-h-7 items-center justify-between gap-3 px-1">
-				<h3 className="text-sm font-semibold">{t("settings.general.colorScheme")}</h3>
+		<section className="mb-7 last:mb-0">
+			<div className="flex min-h-7 items-center justify-between gap-3 px-0.5 pb-2">
+				<h3 className="text-[12.5px] font-medium text-muted-foreground">{t("settings.general.colorScheme")}</h3>
 				<Button variant="ghost" size="xs" onClick={() => setImportOpen(true)}>
 					<Plus />
 					{t("settings.general.importScheme")}

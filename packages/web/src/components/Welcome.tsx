@@ -28,24 +28,27 @@ export function Welcome() {
 	}, [autoStart, opening, environment, newSession]);
 	if (autoStart && (opening || tried.current !== environment?.id)) return <div className="flex-1" />;
 	return (
-		<div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
-			<div className="space-y-2">
-				<Mark className="mx-auto size-12 text-primary" />
-				<h1 className="text-3xl font-semibold tracking-tight">Argonium</h1>
+		<div className="flex flex-1 flex-col items-center justify-center gap-5 p-8 text-center">
+			<div className="space-y-2.5">
+				<div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-card shadow-[0_2px_12px_-3px_rgb(0_0_0/0.08),0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-foreground/[0.06] dark:ring-white/[0.08]">
+					<Mark className="size-6.5 text-foreground" />
+				</div>
+				<h1 className="text-3xl font-semibold tracking-[-0.025em]">Argonium</h1>
 				<p className="text-muted-foreground">
 					{environment ? t("welcome.connected", { environment: environment.name }) : t("welcome.connecting")}
 				</p>
 				<ModelSetupHint />
 			</div>
-			<div className="flex gap-2">
+			<div className="flex gap-2.5">
 				{canStartSession && (
-					<Button size="lg" onClick={() => void newSession()} disabled={!environment}>
+					<Button size="lg" className="rounded-xl" onClick={() => void newSession()} disabled={!environment}>
 						<SquarePen /> {t("common.newSession")}
 					</Button>
 				)}
 				<Button
 					size="lg"
 					variant={canStartSession ? "outline" : "default"}
+					className="rounded-xl"
 					onClick={() => void promptAddProject()}
 					disabled={!environment}
 				>

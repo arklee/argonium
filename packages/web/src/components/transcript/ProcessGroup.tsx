@@ -87,13 +87,13 @@ function Activity({ group, tools, pending, onToggle, cwd }: Props) {
 		for (const { call } of failed) setItemOpen(id, `call:${call.toolCallId}`, true);
 	};
 	return (
-		<div data-activity="" className="text-[13px]">
+		<div data-activity="" className="text-[12.5px]">
 			<div className="flex min-h-8 items-center gap-2">
 				<button
 					type="button"
 					aria-expanded={open}
 					onClick={toggle}
-					className="-ml-1.5 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-muted-foreground hover:bg-muted/65 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+					className="-ml-2 flex min-h-8 min-w-0 items-center gap-2 rounded-xl px-2 text-left text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				>
 					<Layers2
 						className={cn(

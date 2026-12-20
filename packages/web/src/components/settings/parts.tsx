@@ -20,17 +20,17 @@ export function useSettingsDraft(section: "prompt" | "general", dirty: boolean) 
 	}, [section, dirty]);
 }
 
-/** Settings share one lightly tinted surface per group. */
+/** Settings share one elevated card surface per group. */
 export function Group({ title, actions, children }: { title?: string; actions?: ReactNode; children: ReactNode }) {
 	return (
-		<section className="mb-8 last:mb-0">
+		<section className="mb-7 last:mb-0">
 			{(title || actions) && (
-				<div className="flex min-h-7 items-center justify-between gap-3 px-1 pb-2">
-					<h3 className="text-sm font-semibold">{title}</h3>
+				<div className="flex min-h-7 items-center justify-between gap-3 px-0.5 pb-2">
+					<h3 className="text-[12.5px] font-medium text-muted-foreground">{title}</h3>
 					{actions && <div className="flex shrink-0 items-center gap-1.5">{actions}</div>}
 				</div>
 			)}
-			<div className="divide-y divide-foreground/[0.07] rounded-xl bg-foreground/[0.03] px-3 empty:hidden @md/settings:px-4">
+			<div className="divide-y divide-border/60 rounded-2xl bg-card px-4 shadow-[0_1px_2px_rgb(0_0_0/0.025)] ring-1 ring-foreground/[0.06] empty:hidden dark:ring-white/[0.06]">
 				{children}
 			</div>
 		</section>
@@ -53,14 +53,16 @@ export function Row({
 		<div
 			className={
 				responsive
-					? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3 @sm:gap-x-6"
-					: "flex flex-wrap items-center justify-between gap-x-5 gap-y-2 py-3"
+					? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3.5 @sm:gap-x-6"
+					: "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3.5"
 			}
 		>
-			<div className={cn("min-w-0", responsive ? "@max-sm:contents" : description && "flex-[1_1_14rem]")}>
-				<div className="text-sm leading-5 font-medium text-foreground">{label}</div>
+			<div className={cn("min-w-0", responsive ? "@max-sm:contents" : description && "flex-[1_1_16rem]")}>
+				<div className="text-[13.5px] leading-5 font-medium text-foreground">{label}</div>
 				{description && (
-					<div className="col-span-2 mt-1 max-w-[54ch] text-xs leading-5 text-muted-foreground">{description}</div>
+					<div className="col-span-2 mt-0.5 max-w-[54ch] text-[12.5px] leading-5 text-muted-foreground">
+						{description}
+					</div>
 				)}
 			</div>
 			<div className={cn("flex max-w-full items-center", responsive && "col-start-2 row-start-1 max-w-[60cqi]")}>
@@ -72,7 +74,7 @@ export function Row({
 
 /** A select that reads as its value and a chevron until it is pointed at: no box competing with the row's text. */
 export const QUIET_SELECT =
-	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13.5px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
+	"h-8 gap-1.5 rounded-lg border-transparent bg-transparent px-2.5 text-[13px] shadow-none hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06] dark:border-transparent dark:bg-transparent dark:hover:bg-foreground/[0.08] dark:data-[state=open]:bg-foreground/[0.08]";
 
 /** The same quiet trigger for flat choices and grouped service catalogs. */
 export function SettingsSelect({

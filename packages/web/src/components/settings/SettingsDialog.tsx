@@ -27,7 +27,7 @@ import { BrowserSettingsGroup } from "@/components/settings/BrowserSettingsGroup
 import { CodemodeSwitch } from "@/components/settings/CodemodeSwitch";
 import { ColorSchemeGroup } from "@/components/settings/ColorSchemePicker";
 import { DevicesSection } from "@/components/settings/DevicesSection";
-import { FontInput } from "@/components/settings/FontPicker";
+import { FontFamilyInput, TextDensityControl } from "@/components/settings/FontPicker";
 import { NotificationSettingsGroup } from "@/components/settings/NotificationSettingsGroup";
 import { OverlaySettingsGroup } from "@/components/settings/OverlaySettingsGroup";
 import { PeopleSection } from "@/components/settings/PeopleSection";
@@ -200,7 +200,7 @@ export function SettingsContent() {
 	return (
 		<>
 			<nav className="flex w-13 shrink-0 flex-col overflow-y-auto border-r border-sidebar-border/70 bg-sidebar px-2 py-4 sm:w-[224px] sm:px-3">
-				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-3 text-[16px] font-semibold text-sidebar-foreground">
+				<div className="max-sm:sr-only px-2.5 pt-0.5 pb-3 text-[15px] font-semibold tracking-[-0.015em] text-sidebar-foreground">
 					{t("settings.title")}
 				</div>
 				<div className="relative mb-3 max-sm:hidden">
@@ -243,7 +243,7 @@ export function SettingsContent() {
 					.map(({ group, items }, groupIndex) => (
 						<div key={group} className={cn("flex flex-col gap-0.5", groupIndex === 0 ? "mt-1" : "mt-3.5")}>
 							{groupIndex > 0 && <div className="mx-2 my-1 border-t border-border/60 sm:hidden" />}
-							<div className="max-sm:hidden px-2.5 pb-1 text-xs font-medium text-muted-foreground">
+							<div className="max-sm:hidden px-2.5 pb-1 text-[11.5px] font-medium text-muted-foreground/80">
 								{t(`settings.groups.${group}`)}
 							</div>
 							{items.map(({ id, icon: Icon, title }) => {
@@ -256,17 +256,17 @@ export function SettingsContent() {
 										onClick={() => setSection(id)}
 										aria-current={active ? "page" : undefined}
 										className={cn(
-											"group/nav flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+											"group/nav flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring",
 											active
-												? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-												: "text-sidebar-foreground/80 hover:bg-sidebar-foreground/5 hover:text-sidebar-foreground",
+												? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] ring-1 ring-foreground/[0.05] dark:ring-white/[0.07]"
+												: "text-sidebar-foreground/75 hover:bg-foreground/[0.045] hover:text-sidebar-foreground dark:hover:bg-white/[0.05]",
 										)}
 									>
 										<Icon
 											className={cn(
 												"size-4 shrink-0 transition-colors",
 												active
-													? "text-sidebar-primary"
+													? "text-sidebar-accent-foreground"
 													: "text-muted-foreground group-hover/nav:text-sidebar-foreground",
 											)}
 										/>
@@ -283,12 +283,12 @@ export function SettingsContent() {
 						</div>
 					))}
 			</nav>
-			<div className="flex min-w-0 flex-1 flex-col">
+			<div className="flex min-w-0 flex-1 flex-col bg-background">
 				<div key={current?.id} className="min-h-0 flex-1 overflow-y-auto">
 					<div className="@container/settings mx-auto max-w-[680px] px-5 pt-8 pb-12 sm:px-9">
 						<header className="mb-6 pr-8">
-							<h2 className="text-[22px] leading-7 font-semibold">{current?.title}</h2>
-							<DialogDescription className="mt-1.5 text-sm leading-5">{current?.description}</DialogDescription>
+							<h2 className="text-[20px] leading-7 font-semibold tracking-[-0.02em]">{current?.title}</h2>
+							<DialogDescription className="mt-1 text-[13px] leading-5">{current?.description}</DialogDescription>
 						</header>
 						{Content && <Content />}
 					</div>
@@ -474,13 +474,16 @@ function AppearanceSection() {
 						onChange={setThemePreference}
 					/>
 				</Row>
+				<Row label={t("settings.general.textDensity")} description={t("settings.general.textDensityDescription")}>
+					<TextDensityControl />
+				</Row>
 				{FONT_ROLES.map((role) => (
 					<Row
 						key={role}
 						label={t(`settings.general.font.${role}`)}
 						description={t(`settings.general.fontDescription.${role}`)}
 					>
-						<FontInput role={role} />
+						<FontFamilyInput role={role} />
 					</Row>
 				))}
 			</Group>

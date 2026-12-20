@@ -67,11 +67,11 @@ function Frame({ session }: { session: SessionState }) {
 			<div className={cn("flex min-w-0 flex-1 flex-col", panelVisible && "@max-[42.5rem]/panels:invisible")}>
 				<header
 					data-tauri-drag-region="deep"
-					className="window-chat-header @container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-5 py-1.5 @max-md/panels:border-b @max-md/panels:border-foreground/10 @max-md/panels:pr-3"
+					className="window-chat-header @container/header flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/50 bg-background/85 px-5 py-1.5 backdrop-blur-md @max-md/panels:border-foreground/10 @max-md/panels:pr-3"
 				>
 					{!empty && (
 						<div
-							className="hidden max-w-[30%] items-center gap-2 text-[13px] text-muted-foreground @md/header:flex"
+							className="hidden max-w-[30%] items-center gap-2 text-[12.5px] text-muted-foreground/85 @md/header:flex"
 							title={displayPath(session.cwd, environment?.homeDir)}
 						>
 							<ProjectIcon className="size-3.5 shrink-0" />
@@ -94,7 +94,7 @@ function Frame({ session }: { session: SessionState }) {
 								title={[t("sessionMenu.clickToRename"), displayPath(session.cwd, environment?.homeDir)]
 									.filter(Boolean)
 									.join("\n")}
-								className="-ml-1.5 inline-flex max-w-full items-center rounded-md px-1.5 py-1 text-left text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted/70"
+								className="-ml-2 inline-flex max-w-full items-center rounded-lg px-2 py-1 text-left text-[13.5px] font-medium tracking-[-0.01em] text-foreground transition-colors hover:bg-foreground/[0.05]"
 							>
 								<span className="truncate">{headerTitle || t("common.untitledSession")}</span>
 							</button>
@@ -144,8 +144,12 @@ function Frame({ session }: { session: SessionState }) {
 						{empty ? (
 							// A blank session: greeting, folder and composer sit together in the middle, like a draft.
 							<div className="flex min-h-0 flex-[1] flex-col items-center justify-end gap-4 px-6 pb-7 text-center">
-								<Mark className="size-11 text-primary" />
-								<h1 className="text-[clamp(22px,4cqi,30px)] font-semibold tracking-tight">{t("chat.welcome")}</h1>
+								<div className="flex size-13 items-center justify-center rounded-2xl bg-card shadow-[0_2px_12px_-3px_rgb(0_0_0/0.08),0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-foreground/[0.06] dark:ring-white/[0.08]">
+									<Mark className="size-6 text-foreground" />
+								</div>
+								<h1 className="text-[clamp(22px,3.6cqi,28px)] font-semibold tracking-[-0.025em]">
+									{t("chat.welcome")}
+								</h1>
 								<ModelSetupHint />
 							</div>
 						) : (

@@ -131,7 +131,7 @@ const composerTheme = EditorView.theme({
 	".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflow: "visible" },
 	".cm-content": { padding: "0", caretColor: "currentColor" },
 	".cm-line": { padding: "0" },
-	".cm-placeholder": { color: "var(--muted-foreground)" },
+	".cm-placeholder": { color: "color-mix(in oklab, var(--muted-foreground) 65%, transparent)" },
 });
 
 /** The tags (with the text) of the selection, for the clipboard. */
