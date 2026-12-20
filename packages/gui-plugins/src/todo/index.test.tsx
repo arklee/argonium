@@ -52,7 +52,15 @@ it("shows live tasks expanded with details and editing controls, without executi
 		expect(html).toContain(text);
 	expect(html).not.toContain("todo.clear");
 	expect(html).not.toContain("animate-spin");
-	expect(render(live, { running: true }).match(/animate-spin/g)).toHaveLength(1);
+});
+
+it("distinguishes the active task without spinning and keeps accessible row states", () => {
+	const html = render(live, { running: true });
+	for (const label of ["todo.done", "todo.in_progress", "todo.pending"]) expect(html).toContain(label);
+	expect(html).not.toContain("animate-spin");
+	expect(html.match(/lucide-contrast/g)).toHaveLength(1);
+	expect(html).toContain("lucide-circle-check");
+	expect(render(live)).not.toContain("lucide-contrast");
 });
 
 it("collapses completed tasks and retains legacy clear", () => {

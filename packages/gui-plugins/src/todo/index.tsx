@@ -4,14 +4,13 @@ import { cn } from "cn";
 import {
 	ArrowDown,
 	ArrowUp,
-	Check,
-	CheckCircle2,
 	ChevronDown,
 	ChevronRight,
 	Circle,
+	CircleCheck,
+	CirclePause,
+	Contrast,
 	ListChecks,
-	Loader2,
-	PauseCircle,
 	Pencil,
 	Plus,
 	Trash2,
@@ -170,11 +169,11 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 						<ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
 					)}
 					{allDone ? (
-						<CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+						<CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
 					) : activeItem && !running ? (
-						<PauseCircle className="size-3.5 shrink-0 text-muted-foreground" />
+						<CirclePause className="size-3.5 shrink-0 text-muted-foreground" />
 					) : activeItem && !expanded ? (
-						<Loader2 className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
+						<Contrast className="size-3.5 shrink-0 text-primary [&>path]:fill-current [&>path]:stroke-none" />
 					) : (
 						<ListChecks className="size-3.5 shrink-0 text-muted-foreground" />
 					)}
@@ -236,13 +235,13 @@ function TodoCard({ host, scope }: { host: BuiltinHost; scope: SessionScope }) {
 									)}
 								</span>
 								{item.status === "completed" ? (
-									<Check className="size-3 text-emerald-500" />
+									<CircleCheck className="size-3.5" />
 								) : item.status === "in_progress" && !running ? (
-									<PauseCircle className="size-3" />
+									<CirclePause className="size-3.5" />
 								) : item.status === "in_progress" ? (
-									<Loader2 className="size-3 text-primary motion-safe:animate-spin" />
+									<Contrast className="size-3.5 text-primary [&>path]:fill-current [&>path]:stroke-none" />
 								) : (
-									<Circle className="size-3 text-muted-foreground/60" />
+									<Circle className="size-3.5 text-muted-foreground/60" />
 								)}
 							</span>
 							<div className="min-w-0 flex-1 py-1">
