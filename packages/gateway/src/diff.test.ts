@@ -127,6 +127,44 @@ it("replays a mutable long view like a cold projection across branch, reset and 
 	expect(previous.lastUsage).toBeUndefined();
 });
 
+it("keeps the executed file link across history reloads and truncated CodeMode arguments", () => {
+	const block = { type: "toolCall", id: "e", name: "edit", arguments: { path: "a　b" } };
+	const entries: DurableEntry[] = [
+		{ id: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [block] }] },
+		{
+			id: 2,
+			kind: "pi.tool-result",
+			model: [{ role: "tool", toolCallId: "e", details: { filePath: "a b", diff: "changed" } }],
+		},
+		{
+			id: 3,
+			kind: "pi.tool-result",
+			model: [
+				{
+					role: "tool",
+					toolCallId: "s",
+					toolName: "codemode",
+					details: {
+						calls: [
+							{ id: 1, name: "write", args: '{"content":"cut…', subject: { path: "@types/global.d.ts" }, status: "ok" },
+						],
+					},
+				},
+			],
+		},
+	];
+	const view = { entries, docs: {} };
+	for (const current of [view, view, structuredClone(view)]) {
+		const state = projectSession(current, meta, []);
+		expect(state.items[0]).toMatchObject({
+			blocks: [{ args: { path: "a b" }, display: { files: [{ path: "a b" }] } }],
+		});
+		expect(state.tools.e?.diffs).toEqual([{ path: "a b", diff: "changed" }]);
+		expect(state.tools["s/c1"]?.display).toMatchObject({ files: [{ path: "@types/global.d.ts" }] });
+	}
+	expect(block.arguments.path).toBe("a　b");
+});
+
 it("invalidates committed tool results on preview and review changes without retaining live slots", () => {
 	const entries: DurableEntry[] = [
 		{

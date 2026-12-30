@@ -1,0 +1,14 @@
+diff --git a/dist/env/node.js b/dist/env/node.js
+index cedba418af66d30e360ae76686a9e5d7eaaa40c9..c2d365392ad4335f8b5a44e49582df371a6680e6 100644
+--- a/dist/env/node.js
++++ b/dist/env/node.js
+@@ -1008,7 +1008,8 @@ export class NodeExecutionEnv {
+             const afterMkdirAbort = abortResult(signal, resolved);
+             if (afterMkdirAbort)
+                 return afterMkdirAbort;
+-            await writeFile(resolved, content, { signal });
++            // Backport pi 7b169fb. After truncation the write must finish even if the tool is cancelled.
++            await writeFile(resolved, content);
+             return ok(undefined);
+         }
+         catch (error) {

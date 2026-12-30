@@ -84,6 +84,7 @@ export interface DurableMessage {
 	durationMs?: number;
 	details?: {
 		todo?: ToolCallState["todo"];
+		filePath?: string;
 		diff?: string;
 		diffs?: FileDiff[];
 		calls?: NestedCall[];
@@ -99,6 +100,7 @@ export interface DurableMessage {
 interface NestedCall {
 	id: number;
 	name: string;
+	subject?: { path?: string };
 	/** Compact JSON, cut for display. */
 	args: string;
 	status: "running" | "ok" | "error" | "cancelled";
@@ -409,9 +411,26 @@ export function projectSession(
 			addAssistant(message, false, entryId, entry);
 		} else if (entry.kind === "pi.tool-result" && message.toolCallId) {
 			const previous = tools[message.toolCallId];
-			const path = (previous?.args as { path?: unknown } | undefined)?.path;
 			const name = previous?.name ?? message.toolName ?? "";
 			const details = message.details;
+			const original = (previous?.args as { path?: unknown } | undefined)?.path;
+			const path =
+				(name === "edit" || name === "read") && typeof details?.filePath === "string" ? details.filePath : original;
+			let args = previous?.args;
+			if (path !== original && previous) {
+				// Clients render the assistant block's file link. Leave the cached model entry untouched.
+				args = { ...(previous.args as object), path };
+				const matches = (block: AssistantBlock) => block.type === "toolCall" && block.toolCallId === message.toolCallId;
+				const index = items.findLastIndex((row) => row.kind === "assistant" && row.blocks.some(matches));
+				const row = items[index];
+				if (row?.kind === "assistant") {
+					const display = toolDisplay(name, args);
+					items[index] = {
+						...row,
+						blocks: row.blocks.map((block) => (matches(block) ? { ...block, args, display } : block)),
+					};
+				}
+			}
 			let interactionResult: InteractionResult | undefined;
 			if (!message.isError && name === "ask" && details?.prompts) {
 				const questions = details.prompts.map((prompt) => {
@@ -449,7 +468,7 @@ export function projectSession(
 					(name === "update_plan" || name === "edit_tasks") &&
 					details?.todo && { todo: details.todo }),
 				...(name === "codex_imagegen" && details?.imageModel && { imageModel: details.imageModel }),
-				args: previous?.args,
+				args,
 				status: message.isError ? "error" : "done",
 				output: textOf(message.content),
 				imageCount: countImages(message.content),
@@ -464,6 +483,9 @@ export function projectSession(
 					args = JSON.parse(call.args);
 				} catch {
 					// Cut for display: no longer JSON.
+				}
+				if ((call.name === "write" || call.name === "edit") && typeof call.subject?.path === "string") {
+					args = { ...(args as object), path: call.subject.path };
 				}
 				const display = args === undefined ? undefined : toolDisplay(call.name, args);
 				const nestedEdit = call.status === "ok" && call.name === "edit" ? editOf(id) : undefined;

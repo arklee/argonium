@@ -64,7 +64,14 @@ import { openSandbox, type Sandbox } from "./exec/sandbox.ts";
 import { createShellTools, endNotice, JOB_INPUT } from "./exec/tools.ts";
 import { windowsShell } from "./exec/windows.ts";
 import { discoverLocalAgents, type ExternalTransport, externalDefinition, runExternal } from "./external-agents.ts";
-import { changesFiles, FILE_VERSIONS, fileDenial, fileOperation } from "./file-operations.ts";
+import {
+	changesFiles,
+	exactFileTool,
+	existingFileSpelling,
+	FILE_VERSIONS,
+	fileDenial,
+	fileOperation,
+} from "./file-operations.ts";
 import { goalExtension, goalTools, settleGoal } from "./goal.ts";
 import { HISTORY_WINDOW, HistoryWindow, reverseEntries } from "./history.ts";
 import {
@@ -1048,7 +1055,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			hook(ToolTask, {
 				// A durable gate: the call parks before it runs and holds no process. Reopening the Harness reruns
 				// parked gates, which is what rebuilds `pending` after a restart.
-				beforeTool: async (call, api, ctx) => {
+				beforeTool: async (requested, api, ctx) => {
+					let call = requested;
 					const key = call.id;
 					const taskId = String(api.taskId);
 					const sessionId = sessionOfConversation(api.conversationId);
@@ -1145,6 +1153,17 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 						if (!state.value.allow) return { block: "The user declined this tool call." };
 					}
 
+					if (call.name === "read" || call.name === "edit") {
+						try {
+							const raw = call.arguments.path;
+							if (typeof raw !== "string") throw new Error("Expected a file path.");
+							const path = existingFileSpelling(cwd, raw);
+							if (path !== raw) call = { ...call, arguments: { ...call.arguments, path } };
+						} catch (error) {
+							settle();
+							return { block: String(error) };
+						}
+					}
 					let planFile = false;
 					if (index[sessionId]?.planMode) {
 						const verdict = planModeVerdict(
@@ -1245,7 +1264,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 					}
 					if (!ask) {
 						settle();
-						return undefined;
+						return call === requested ? undefined : { arguments: copyJson(call.arguments) as JsonObject };
 					}
 					const out = hostApproval(call) || (sandbox.enforces && wantsOut(call));
 					const why = (call.arguments as { justification?: unknown } | undefined)?.justification;
@@ -1341,7 +1360,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const codingTools = defineExtension({
 		name: "coding-tools",
 		tools: [
-			createReadTool(),
+			exactFileTool(createReadTool()),
 			...createServiceTools(services),
 			...(readOnlyShell
 				? []
@@ -1349,7 +1368,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 						policyFor({ mode: "read-only", cwd: cwdOf(conversationId), home: config.home }),
 					)),
 			withGuidelines(createWriteTool(), "Use write to create files."),
-			withGuidelines(edits.tool(cwdOf), "Prefer edit for changing existing files."),
+			withGuidelines(exactFileTool(edits.tool(cwdOf)), "Prefer edit for changing existing files."),
 			withGuidelines(
 				createPatchTool(cwdOf, edits),
 				"Use apply_patch for manual file changes. Read the current file again if the context does not match.",

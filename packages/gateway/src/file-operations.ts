@@ -2,6 +2,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { canonical, canRead, type ExecPolicy, within } from "./exec/policy.ts";
 import { PATCH, patchOperation } from "./patch.ts";
 import type { ToolCallCheck } from "./permissions.ts";
@@ -20,22 +21,55 @@ export function changesFiles(name: string) {
 	return name === "write" || name === "edit" || name === PATCH;
 }
 
-/** Match pi-durable's path-utils and NodeExecutionEnv before checking or previewing its tools. */
-export function fileToolPath(cwd: string, raw: string, reading = false) {
-	let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+/** Match NodeExecutionEnv. A write always uses the literal name, including @ and Unicode spaces. */
+export function fileToolPath(cwd: string, path: string) {
+	if (path.startsWith("file://")) path = fileURLToPath(path);
 	if (!path || path.includes("\0")) throw new Error("Invalid file path.");
 	if (path === "~") path = homedir();
 	else if (path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\")))
 		path = join(homedir(), path.slice(2));
-	else if (path.startsWith("file://")) path = fileURLToPath(path);
-	const target = resolve(cwd, path);
-	if (!reading || existsSync(target)) return target;
-	const nfd = target.normalize("NFD");
-	return (
-		[target.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, target.replace(/'/g, "’"), nfd.replace(/'/g, "’")].find(
-			(variant) => existsSync(variant),
-		) ?? target
-	);
+	return resolve(cwd, path);
+}
+
+/** Select Pi's read/edit spelling once, before policy, preview and durable intent. Never vary the cwd. */
+export function existingFileSpelling(cwd: string, raw: string) {
+	const path = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
+	const plain = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+	const variants = (name: string) => {
+		const nfd = name.normalize("NFD");
+		return [name, name.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, name.replace(/'/g, "’"), nfd.replace(/'/g, "’")];
+	};
+	const names = new Set([...variants(path), ...variants(plain)]);
+	if (names.size === 1) return raw;
+	for (const name of names) {
+		// Even a dangling link takes precedence over another spelling.
+		if (lstatSync(fileToolPath(cwd, name), { throwIfNoEntry: false })) return name === path ? raw : name;
+	}
+	return raw;
+}
+
+/** If an approved file disappears, don't let Pi retry a different spelling at execution time. */
+export function exactFileTool(tool: ToolRegistration): ToolRegistration {
+	return {
+		...tool,
+		async execute(args, api, ctx) {
+			const path = (args as { path: string }).path;
+			if (!api.env) throw new Error("Missing file environment.");
+			const env = api.env;
+			const target = await env.absolutePath(path, ctx);
+			if (!target.ok) throw target.error;
+			const pinned: typeof env = Object.create(env);
+			pinned.absolutePath = async (name) => {
+				// Pi also resolves the absolute name when acquiring the edit queue.
+				if (name !== path && name !== target.value) throw new Error("File target changed. Retry the operation.");
+				return target;
+			};
+			const result = await tool.execute(args, { ...api, env: pinned }, ctx);
+			// The assistant entry retains the original spelling, even after the gate replaced it.
+			if (result.kind || result.isError) return result;
+			return { ...result, details: { ...(result.details as object), filePath: path } };
+		},
+	};
 }
 
 export function fileOperation(call: ToolCallCheck, cwd: string): FileOperation | undefined {
@@ -44,7 +78,7 @@ export function fileOperation(call: ToolCallCheck, cwd: string): FileOperation |
 	if (!read && !changesFiles(call.name)) return;
 	const path = (call.arguments as { path?: unknown } | undefined)?.path;
 	if (typeof path !== "string") throw new Error("Expected a file path.");
-	return { kind: read ? "read" : "change", paths: [fileToolPath(cwd, path, read)], planEligible: true };
+	return { kind: read ? "read" : "change", paths: [fileToolPath(cwd, path)], planEligible: true };
 }
 
 export function insideWorkspace(operation: FileOperation, cwd: string) {

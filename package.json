@@ -27,7 +27,7 @@
 		"check": "bun run lint && bun run typecheck && bun run test",
 		"test": "bun run test:unit && bun run test:scripts",
 		"test:unit": "bun run --workspaces --if-present test",
-		"test:scripts": "bun --no-env-file test scripts/workflow.test.mjs",
+		"test:scripts": "bun --no-env-file test scripts/workflow.test.mjs && bun --no-env-file test scripts/durable-write.test.mjs",
 		"test:integration": "bun run verify && bun run verify:collaboration",
 		"verify": "bun --no-env-file packages/gateway/scripts/verify.ts",
 		"verify:collaboration": "bun --no-env-file packages/gateway/scripts/verify-collaboration.ts",
@@ -55,5 +55,8 @@
 		"esbuild": "^0.28.2",
 		"typescript": "^5.9.0"
 	},
-	"packageManager": "bun@1.5.0"
+	"packageManager": "bun@1.5.0",
+	"patchedDependencies": {
+		"@earendil-works/pi-durable@1.12.0": "patches/@earendil-works%2Fpi-durable@1.12.0.patch"
+	}
 }

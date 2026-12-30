@@ -225,6 +225,19 @@ it("uses the active model throughout a tool loop, gates every patch and switches
 		await checkPanel();
 		expect(sent.at(-1)?.sections).toContain("You are powered by the model other.");
 		expect(sent.at(-1)?.sections).not.toContain("gpt-5-test");
+		// An edit may find a differently spelled file. Approval, preview and execution must all use it.
+		const actual = join(root, "meeting notes.txt");
+		writeFileSync(actual, "original");
+		const editArgs = { path: "../meeting　notes.txt", edits: [{ oldText: "original", newText: "updated" }] };
+		await send(fauxAssistantMessage([fauxToolCall("edit", editArgs)], { stopReason: "toolUse" }));
+		await vi.waitFor(() => expect(engine.approvals(chat.id)).toHaveLength(1));
+		const edit = engine.approvals(chat.id)[0]!;
+		expect(edit.files?.[0]?.path).toBe(actual);
+		expect(edit.diffs).toEqual([{ path: "../meeting notes.txt", diff: "-1 original\n+1 updated" }]);
+		await engine.answerApproval(edit.taskId, "allow");
+		await finish();
+		expect(readFileSync(actual, "utf8")).toBe("updated");
+		expect(last()?.diffs?.[0]?.path).toBe("../meeting notes.txt");
 		await send(
 			script('await tools.apply_patch({input:"*** Begin Patch\\n*** Delete File: file.txt\\n*** End Patch"})'),
 		);
