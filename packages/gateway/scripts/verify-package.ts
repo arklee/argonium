@@ -39,7 +39,8 @@ const child = spawn(
 		},
 	},
 );
-const closed = once(child, "exit");
+// Allow the launcher's inherited stdio handles to close before the archive is removed.
+const closed = once(child, "close");
 let client: WebSocketAgentClient | undefined;
 try {
 	const port = await new Promise<string>((ok, fail) => {

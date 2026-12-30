@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { root, version } from "./build.mjs";
 import { devEnv } from "./dev-env.mjs";
-import { checksums, expected, targets, validateTag } from "./release.mjs";
+import { checksums, expected, removeArchiveStage, targets, validateTag } from "./release.mjs";
 
 const cleanup = [];
 afterEach(() => {
@@ -28,6 +28,35 @@ function fixture() {
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 	return dir;
 }
+
+test("archive cleanup retries temporary Windows locks and still reports failures", () => {
+	const stage = fixture();
+	writeFileSync(join(stage, "bun.exe"), "test");
+	const delays = [];
+	const locked = Object.assign(new Error("locked"), { code: "EBUSY" });
+	const pause = (ms) => delays.push(ms);
+	removeArchiveStage(
+		stage,
+		(path, options) => {
+			assert.equal(path, stage);
+			if (delays.length < 2) throw locked;
+			rmSync(path, options);
+		},
+		pause,
+	);
+	assert.deepEqual(delays, [100, 200]);
+	assert(!existsSync(stage));
+
+	const fail = (error) => () => {
+		throw error;
+	};
+	delays.length = 0;
+	assert.throws(() => removeArchiveStage(stage, fail(locked), pause), locked);
+	assert.equal(delays.length, 6);
+	const failure = Object.assign(new Error("I/O error"), { code: "EIO" });
+	assert.throws(() => removeArchiveStage(stage, fail(failure), pause), failure);
+	assert.equal(delays.length, 6);
+});
 
 test("dev profiles separate linked worktrees and respect explicit settings", () => {
 	const dir = fixture();

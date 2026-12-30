@@ -105,7 +105,10 @@ function requestMicrophone() {
 const overlays: DesktopOverlaysBridge = {
 	open() {
 		const id = `argon-overlay-${crypto.randomUUID()}`;
-		const popup = window.open(`about:blank#${id}`, id, "popup");
+		// WKWebView's new-window request may omit the fragment. The native handler uses
+		// this path only to name the window and cancels navigation off its blank document.
+		const target = boot.chrome === "darwin" ? `tauri://localhost/${id}` : `about:blank#${id}`;
+		const popup = window.open(target, id, "popup");
 		if (!popup) return;
 		return {
 			popup,

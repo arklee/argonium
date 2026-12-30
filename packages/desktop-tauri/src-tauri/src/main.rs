@@ -422,14 +422,17 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
             }
         })
         .on_new_window(move |url, features| {
+            let overlay = overlays::popup_id(&url);
             if smoke {
                 eprintln!(
-                    "Smoke popup: scheme={}, overlay={}",
+                    "Smoke popup: scheme={}, blank={}, fragment={}, overlay={}",
                     url.scheme(),
-                    overlays::popup_id(&url).is_some()
+                    url.scheme() == "about" && url.path() == "blank",
+                    url.fragment().is_some(),
+                    overlay.is_some()
                 );
             }
-            if let Some(id) = overlays::popup_id(&url) {
+            if let Some(id) = overlay {
                 return overlays::open(&handle, id, features);
             }
             if external(&url) {

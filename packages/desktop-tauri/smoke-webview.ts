@@ -134,6 +134,17 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 				: buttons === (state?.systemTitleBar ? 1 : 4) &&
 					typeof state?.maximized === "boolean" &&
 					!!host.window?.setPreferences === (chrome === "linux");
+		if (chrome === "darwin" && host.managed) {
+			// Exercise the old URL too. The native smoke log records whether WebKit
+			// forwarded its fragment. It must never create a second overlay.
+			const id = `argon-overlay-${crypto.randomUUID()}`;
+			const legacy = window.open(`about:blank#${id}`, id, "popup");
+			if (legacy) {
+				legacy.close();
+				overlay = false;
+				overlayProbe = { legacyPopupAccepted: true };
+			}
+		}
 		await invoke("smoke_result", {
 			result: {
 				connected,

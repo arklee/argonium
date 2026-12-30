@@ -12,14 +12,23 @@ const PREFIX: &str = "argon-overlay-";
 
 fn valid(id: &str) -> bool {
     id.strip_prefix(PREFIX).is_some_and(|suffix| {
-        suffix.len() == 36 && suffix.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        suffix.len() == 36
+            && suffix.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
     })
 }
 
 pub fn popup_id(url: &tauri::Url) -> Option<&str> {
-    url.as_str()
-        .strip_prefix("about:blank#")
-        .filter(|id| valid(id))
+    // On macOS use a path, not a fragment, to survive WebKit's conversion to a
+    // navigation request. Only the exact app origin and overlay label are allowed.
+    let prefix = if cfg!(target_os = "macos") {
+        "tauri://localhost/"
+    } else {
+        "about:blank#"
+    };
+    url.as_str().strip_prefix(prefix).filter(|id| valid(id))
 }
 
 pub fn open(app: &AppHandle, id: &str, features: NewWindowFeatures) -> NewWindowResponse<Wry> {
@@ -288,12 +297,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_overlay_blank_targets_are_accepted() {
+    fn only_platform_overlay_targets_are_accepted() {
         let id = "argon-overlay-e113de33-f195-4fe1-937e-4b40e43c0efe";
-        assert_eq!(
-            popup_id(&format!("about:blank#{id}").parse().unwrap()),
-            Some(id)
-        );
+        let target = if cfg!(target_os = "macos") {
+            format!("tauri://localhost/{id}")
+        } else {
+            format!("about:blank#{id}")
+        };
+        assert_eq!(popup_id(&target.parse().unwrap()), Some(id));
+        for bad in [
+            format!("{target}/more"),
+            format!("{target}?query"),
+            format!("{target}#fragment"),
+            target.replace("e113de33-", "e113de33a"),
+            format!("tauri://elsewhere/{id}"),
+            format!("tauri://localhost:80/{id}"),
+            format!("tauri://user@localhost/{id}"),
+            format!("https://localhost/{id}"),
+        ] {
+            assert!(popup_id(&bad.parse().unwrap()).is_none(), "{bad}");
+        }
         for url in [
             "about:blank",
             "about:blank#main",

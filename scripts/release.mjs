@@ -57,6 +57,20 @@ export async function checksums(dir, required) {
 	writeFileSync(join(dir, "SHA256SUMS"), `${lines.join("\n")}\n`);
 }
 
+// Windows can keep the extracted bun.exe or its working directory locked briefly
+// after the package probe exits. Retry cleanup only, never the probe or the build.
+export function removeArchiveStage(stage, remove = rmSync, sleep = Bun.sleepSync) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			remove(stage, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			if (attempt >= 6 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error.code)) throw error;
+			sleep(100 * 2 ** attempt);
+		}
+	}
+}
+
 function build(target) {
 	assert.equal(host, target, "Runner must match target");
 	assert(targets.includes(host));
@@ -74,7 +88,7 @@ function build(target) {
 			execFileSync("tar", ["-xzf", join(out, archive), "-C", stage]);
 			bun("packages/gateway/scripts/verify-package.ts", join(stage, name), ...(offline ? ["--offline"] : []));
 		} finally {
-			rmSync(stage, { recursive: true, force: true });
+			removeArchiveStage(stage);
 		}
 	}
 	const bundles = Object.keys(formats[platform]).filter((name) => name !== "appimage");
