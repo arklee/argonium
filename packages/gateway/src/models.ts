@@ -24,7 +24,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -35,6 +35,8 @@ import type {
 	ProviderInfo,
 	ProviderTypeInfo,
 } from "@argonium/shared";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { processLock } from "@earendil-works/chord/workers";
 import {
 	type Credential,
 	type CredentialStore,
@@ -56,6 +58,7 @@ import { log, nativeRoot } from "./config.ts";
 import { Magpie } from "./magpie/host.ts";
 import { asInstance } from "./provider-instance.ts";
 import { gatewayFetch, proxyProvider } from "./proxy.ts";
+import { readSharedJson, writeSharedJson } from "./runtime/shared-files.ts";
 
 export interface ModelChoice {
 	provider: string;
@@ -101,6 +104,8 @@ export interface ModelSetup {
 	): Promise<{ id: string }[]>;
 	/** Work out again which models are offered; call after a sign-in or sign-out. */
 	refresh(): Promise<void>;
+	/** Rebuild this worker's providers from the configuration written by worker zero. */
+	reload?(): Promise<void>;
 	/** Offered models or provider sign-in state changed. */
 	onChanged(listener: () => void): void;
 }
@@ -155,42 +160,70 @@ function writeQueue() {
 }
 
 /** Stored sign-ins (API keys entered in a client, OAuth tokens): one JSON file only the gateway's user can read. */
-function fileCredentials(file: string | undefined): CredentialStore {
-	let all: Record<string, Credential> = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+function fileCredentials(home: string | undefined, shared: boolean): CredentialStore {
+	const file = home && join(home, "auth.json");
+	const lockName = shared && home ? `argonium:auth:${realpathSync(home)}` : undefined;
+	type Credentials = Record<string, Credential>;
+	let cached: Credentials = file ? readSharedJson(file, {}) : {};
+	const read = (): Credentials => (file && shared ? readSharedJson(file, {}) : cached);
 	// Independent from provider writes, which may await a credential change.
 	const serial = writeQueue();
-	const persist = () => {
-		if (file) writeFileSync(file, JSON.stringify(all, null, "\t"), { mode: 0o600 });
+	const persist = (value: Credentials) => {
+		if (file) writeSharedJson(file, value);
+		cached = value;
 	};
+	// pi-ai checks expiration again inside modify(). Hold the lock through token rotation and
+	// persistence, even if the caller cancels after the refresh started. All ids share one file.
+	function write<T>(signal: AbortSignal | undefined, change: (current: Credentials) => Promise<T>) {
+		return serial(async () => {
+			signal?.throwIfAborted();
+			const ctx = signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
+			const lock = lockName ? await processLock(lockName, ctx) : undefined;
+			try {
+				signal?.throwIfAborted();
+				return await change(read());
+			} finally {
+				await lock?.release();
+			}
+		});
+	}
 	return {
-		read: async (providerId) => all[providerId],
-		list: async () => Object.entries(all).map(([providerId, credential]) => ({ providerId, type: credential.type })),
-		modify: (providerId, change) =>
-			serial(async () => {
+		read: async (providerId) => read()[providerId],
+		list: async () => Object.entries(read()).map(([providerId, credential]) => ({ providerId, type: credential.type })),
+		modify: (providerId, change, options) =>
+			write(options?.signal, async (all) => {
 				const next = await change(all[providerId]);
-				if (next !== undefined) {
-					all = { ...all, [providerId]: next };
-					persist();
-				}
-				return all[providerId];
+				if (next !== undefined) persist({ ...all, [providerId]: next });
+				return next ?? all[providerId];
 			}),
-		delete: (providerId) =>
-			serial(async () => {
+		delete: (providerId, options) =>
+			write(options?.signal, async (all) => {
 				const { [providerId]: _removed, ...rest } = all;
-				all = rest;
-				persist();
+				persist(rest);
 			}),
 	};
 }
 
-export async function setupModels(env: Record<string, string | undefined>, home?: string): Promise<ModelSetup> {
-	const credentials = fileCredentials(home ? join(home, "auth.json") : undefined);
+export async function setupModels(
+	env: Record<string, string | undefined>,
+	home?: string,
+	slot?: number,
+): Promise<ModelSetup> {
+	const replica = slot !== undefined && slot !== 0;
+	const credentials = fileCredentials(home, slot !== undefined);
 	const authContext = {
 		env: async (name: string) => env[name],
 		fileExists: async (path: string) => existsSync(path.replace(/^~(?=$|\/)/, homedir())),
 	};
 	// Provider keys are looked up in the gateway's provider environment, never in `process.env` alone.
 	const models = createModels({ credentials, authContext });
+	const readOnly = async (): Promise<never> => {
+		throw new Error("Only worker zero can change providers or sign-ins.");
+	};
+	if (replica) {
+		models.login = readOnly;
+		models.logout = readOnly;
+	}
 	// pi-ai's catalog knows context windows, reasoning support and prices for well-known models; borrow what matches.
 	const catalog = new Map(
 		openaiProvider()
@@ -205,9 +238,9 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	const resolveKey = (value: string | undefined) => (value?.startsWith("$") ? env[value.slice(1)] : value);
 
 	const file = home ? join(home, "providers.json") : undefined;
-	const state: ProvidersFile = await load();
+	let state: ProvidersFile = await load();
 	const persist = () => {
-		if (file) writeFileSync(file, JSON.stringify(state, null, "\t"), { mode: 0o600 });
+		if (file) writeSharedJson(file, state);
 	};
 
 	/** What is kept, or what the files of before this format amount to. */
@@ -215,6 +248,10 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		const read = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined;
 		if (read?.version === 2) return read as ProvidersFile;
 		const next: ProvidersFile = { version: 2, providers: {}, retired: [], seen: [] };
+		if (replica) {
+			if (read) throw new Error("Provider migration requires worker zero.");
+			return next;
+		}
 		const now = Date.now();
 		// Before: a file of custom providers by id, one of addresses for pi's providers, and pi's providers all listed
 		// whether used or not. Each that was in use becomes a provider under the id it had, so sessions and settings
@@ -250,8 +287,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		}
 		if (file && read) copyFileSync(file, join(home!, "providers.v1.json"));
 		if (endpointsFile && existsSync(endpointsFile)) renameSync(endpointsFile, join(home!, "endpoints.v1.json"));
-		if (file && (read || Object.keys(next.providers).length > 0))
-			writeFileSync(file, JSON.stringify(next, null, "\t"), { mode: 0o600 });
+		if (file && (read || Object.keys(next.providers).length > 0)) writeSharedJson(file, next);
 		return next;
 	}
 
@@ -326,7 +362,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 		}
 		if (changed) persist();
 	}
-	await addFromEnvironment();
+	if (!replica) await addFromEnvironment();
 
 	/** A model of a provider's own list, with what pi-ai's catalog knows about one of that id. */
 	const modelOf =
@@ -430,7 +466,7 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 	}
 	models.setProvider(faux.provider);
 	// AOT's process.execPath is the compiled application, not the Bun CLI. Never re-launch the gateway as a host.
-	const magpie = home && !nativeRoot ? new Magpie(home, taken, refresh) : undefined;
+	const magpie = home && !nativeRoot && !replica ? new Magpie(home, taken, refresh) : undefined;
 	await magpie?.restart();
 	await refresh();
 	// Some providers publish their model list at run time; fetch those once the gateway is up, without holding it up.
@@ -531,7 +567,8 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			reasoning,
 		}));
 	// Resolve names and previous settings only after earlier credential and configuration writes finish.
-	const write = writeQueue();
+	const serial = writeQueue();
+	const write = replica ? readOnly : serial;
 	const setup: ModelSetup = {
 		magpie,
 		get revision() {
@@ -699,6 +736,11 @@ export async function setupModels(env: Record<string, string | undefined>, home?
 			return ids.map((id) => ({ id }));
 		},
 		refresh,
+		reload: () =>
+			serial(async () => {
+				state = await load();
+				await refresh();
+			}),
 		onChanged: (listener) => void changeListeners.add(listener),
 	};
 	return setup;

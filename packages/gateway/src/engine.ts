@@ -312,6 +312,7 @@ export interface Engine {
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
 	agentTypes(cwd: string | undefined, all?: boolean): AgentDefinition[];
 	customAgents(): boolean;
+	syncCodemode(): void;
 	recheckApprovals(): Promise<void>;
 	/** The user's `@name text`: say it to the session's subagent of that name, or start one of that type with it. */
 	mentionSubagent(
@@ -328,6 +329,7 @@ export const sessionIdOf = (conversationId: number | string) => `c${conversation
 
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const settings = openSettings(config);
+	if (config.shard?.trust) settings.replaceTemporaryTrust?.(config.shard.trust);
 	const uninstall = installProxy(() => settings.argon.proxy, config.providerEnv);
 	try {
 		const engine = await createEngine(config, settings);
@@ -342,7 +344,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 async function createEngine(config: GatewayConfig, settings: SettingsStore): Promise<Engine> {
 	const renderPrompt = promptRenderer(() => settings.prompt);
-	const models = await setupModels(config.providerEnv, config.home);
+	const models = await setupModels(config.providerEnv, config.home, config.shard?.slot);
+	const storage = config.shard?.storage ?? config.home;
+	const slot = config.shard?.slot;
+	const localId = (id: number | string) => (slot ? `w${slot}-${sessionIdOf(id)}` : sessionIdOf(id));
 	const services = new AiServices(config, models);
 	const predictions = configurePromptPredictions(models.models);
 	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
@@ -359,10 +364,10 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			for (const listener of approvalListeners) listener(sessionId);
 		});
 
-	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
+	const previews = openPreviews(join(storage, "write-diffs.jsonl"));
 	const edits = new EditUndo();
 	const sandbox = openSandbox(config.sandbox);
-	const jobs = new JobManager(config.home, sandbox);
+	const jobs = new JobManager(storage, sandbox);
 	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
 	const lostJobs = await jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
@@ -374,7 +379,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
 		const key = String(conversationId);
-		return owners.get(key) ?? sessionIdOf(key);
+		return owners.get(key) ?? localId(key);
 	};
 	/** Where a conversation works: its session's folder, or for a subagent with a worktree of its own, that. */
 	const cwdOf = (conversationId: unknown) => {
@@ -382,7 +387,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		const child = record?.children?.find((candidate) => String(candidate.conversationId) === String(conversationId));
 		return child?.cwd ?? record?.cwd ?? config.defaultCwd;
 	};
-	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
+	const planPathOf = (id: string) => join(storage, "plans", `${id}.md`);
 	const mainConversation = (conversationId: unknown) => {
 		const record = index[sessionOfConversation(conversationId)];
 		return !!record && !record.parent && !record.deleted && record.conversationId === conversationId;
@@ -1517,7 +1522,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	};
 
 	const harness = await Harness.open(
-		await openNodeSqliteStorage(join(config.home, "argonium.sqlite")),
+		await openNodeSqliteStorage(join(storage, "argonium.sqlite")),
 		{
 			models: models.models,
 			registry,
@@ -1846,6 +1851,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
 		agentTypes,
 		customAgents,
+		syncCodemode,
 		recheckApprovals,
 		async mentionSubagent(sessionId, target, text, key) {
 			// Type names start a new task. Older, colliding handles remain addressable by id.
@@ -1913,7 +1919,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				{ ownership: { kind: "ownerless" }, agent: startingAgent(model, cwd, level) },
 				context,
 			);
-			const id = sessionIdOf(conversation.id as never);
+			const id = localId(conversation.id as never);
 			const now = Date.now();
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
@@ -1931,7 +1937,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		async forkSession(id, at, view) {
 			const source = index[id]!;
 			const conversation = await forkConversation(id, at, view);
-			const forkId = sessionIdOf(conversation.id as never);
+			const forkId = localId(conversation.id as never);
 			const now = Date.now();
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
@@ -2287,7 +2293,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				if (active) {
 					if ((await harness.snapshot(WorkflowDoc, current.conversationId as never, context))?.run)
 						throw new RequestError("conflict", "Pause the goal before entering Plan Mode.");
-					mkdirSync(join(config.home, "plans"), { recursive: true });
+					mkdirSync(join(storage, "plans"), { recursive: true });
 				}
 				await writeRecord(id, { ...current, planMode: active });
 			});

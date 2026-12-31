@@ -146,7 +146,7 @@ export function createHandler(options: {
 		}
 		return {};
 	};
-	const { prefs, save } = openPrefs(config, !!users.get(OWNER_ID)?.unnamed);
+	const { prefs, save } = openPrefs(config, !config.shard?.slot && !!users.get(OWNER_ID)?.unnamed);
 	const empty = {} as Record<string, never>;
 	const ruleContext = (id?: string) => {
 		const record = id === undefined ? undefined : engine.sessions()[id];
@@ -533,7 +533,7 @@ export function createHandler(options: {
 			for (const record of Object.values(engine.sessions())) {
 				if (!record.deleted && !record.folderless && !record.parent) projects.set(record.cwd, { cwd: record.cwd });
 			}
-			for (const [cwd, stored] of Object.entries(prefs.projects)) projects.set(cwd, stored);
+			if (!config.shard?.slot) for (const [cwd, stored] of Object.entries(prefs.projects)) projects.set(cwd, stored);
 			return { projects: [...projects.values()] };
 		},
 		"projects.update": (params) => {
@@ -614,11 +614,7 @@ export function createHandler(options: {
 			}
 			if (argon?.folderlessRoot != null && argon.folderlessRoot !== "")
 				chatRoot(config.home, argon.folderlessRoot, engine.sessions());
-			if (defaultPermissionMode !== undefined) {
-				const permissions = argon?.permissions === undefined ? engine.settings.argon.permissions : argon.permissions;
-				argon = { ...argon, permissions: { defaultMode: defaultPermissionMode, rules: permissions?.rules ?? [] } };
-			}
-			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
+			engine.settings.update({ pi, argon, defaultPermissionMode });
 			if (argon?.permissions !== undefined || defaultPermissionMode) syncResources();
 			await engine.recheckApprovals();
 			// A new default permission mode shows in every session that follows it.

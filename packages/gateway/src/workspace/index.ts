@@ -41,6 +41,8 @@ import { gitWrite } from "./git-write.ts";
 import { loadTerminalSpawn, TerminalManager, type TerminalSpawn } from "./terminals.ts";
 
 export interface WorkspaceDeps {
+	/** Session workers handle Git writes and completions but never own the shared upload queue. */
+	workerSlot?: number;
 	/** The gateway home directory. Uploads go to `uploads/` in it, terminal history to `terminals/`. */
 	home: string;
 	broadcast(event: GlobalEvent): void;
@@ -81,12 +83,12 @@ export function createWorkspace(deps: WorkspaceDeps): {
 	const gitWatcher = new GitWatcher(deps.broadcast);
 	const uploads = new ChunkedUploads(home);
 	// Leftovers of a previous run are cleared before the first chunked upload begins.
-	const uploadsReady = uploads.start();
+	const uploadsReady = deps.workerSlot ? Promise.resolve() : uploads.start();
 	// Old uploads go once at start and then daily; a gateway runs for weeks.
 	const prune = () => void pruneUploads(home).catch(() => undefined);
-	prune();
-	const pruneTimer = setInterval(prune, 24 * 60 * 60 * 1000);
-	pruneTimer.unref();
+	if (!deps.workerSlot) prune();
+	const pruneTimer = deps.workerSlot ? undefined : setInterval(prune, 24 * 60 * 60 * 1000);
+	pruneTimer?.unref();
 	uploadsReady.catch(() => undefined);
 	const terminals = new TerminalManager(home, deps.terminalSpawn ?? loadTerminalSpawn());
 	terminals.onGlobalEvent(deps.broadcast);
@@ -215,7 +217,7 @@ export function createWorkspace(deps: WorkspaceDeps): {
 			if (!available.some((repo) => repo.root === repoRoot) || !allowed())
 				throw new RequestError("forbidden", "This repository is not trusted or outside the current project.");
 			try {
-				return await gitWrite(params, allowed);
+				return await gitWrite(params, allowed, deps.workerSlot !== undefined);
 			} finally {
 				// Even a rejected commit hook can change the index.
 				deps.broadcast({ type: "git_changed", repoRoot });
@@ -283,7 +285,7 @@ export function createWorkspace(deps: WorkspaceDeps): {
 			clearInterval(pruneTimer);
 			gitWatcher.dispose();
 			await terminals.dispose();
-			await uploads.close();
+			if (!deps.workerSlot) await uploads.close();
 		},
 	};
 }

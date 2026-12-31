@@ -1,6 +1,6 @@
 /** Private, versioned contracts. The public Argonium protocol stays on the gateway. */
 import type { GlobalEvent, ProtocolError, ServerFrame } from "@argonium/shared";
-import { hostKind, method, obj, remote, str } from "@earendil-works/chord";
+import { hostKind, method, obj, oneOf, remote, str } from "@earendil-works/chord";
 
 export const GatewayHost = hostKind("argonium.gateway");
 export const WorkerHost = hostKind("argonium.worker");
@@ -16,6 +16,9 @@ export const Execution = remote("argonium.execution", {
 		connectClient: method(str()),
 		disconnectClient: method(str()),
 		updateUsers: method(str()),
+		projectTarget: method(obj({ cwd: str(), userId: str() }), oneOf("denied", "primary", "any")),
+		temporaryTrust: method(undefined, str()),
+		refresh: method(str()),
 		request: method(obj({ connection: str(), name: str(), params: str() }), str()),
 		shutdown: method(),
 	},
@@ -30,5 +33,5 @@ export const Delivery = remote("argonium.delivery", {
 	methods: { deliver: method(str()) },
 });
 
-export type Push = { global: GlobalEvent } | { recipients: string[]; frame: ServerFrame };
+export type Push = { turnEnded: string } | { global: GlobalEvent } | { recipients: string[]; frame: ServerFrame };
 export type Response = { ok: true; value: unknown } | { ok: false; error: ProtocolError; internal?: boolean };

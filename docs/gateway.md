@@ -6,13 +6,13 @@
 
 ## 试用独立执行进程
 
-默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev` 同时启动网关和支持 Chord 订阅的 Web。只启动后端可用 `dev:gateway`。先停止正在使用同一数据目录的网关。要回退，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
+默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev` 同时启动网关和支持 Chord 订阅的 Web。只启动后端可用 `dev:gateway`。先停止正在使用同一数据目录的网关。单库试用结束后，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
 
-| `ARGONIUM_EXECUTION` | 执行方式                                             | 用途                             |
-| -------------------- | ---------------------------------------------------- | -------------------------------- |
-| `inline` 或未设置    | Gateway 直接调用执行层                               | 默认运行，对照基线               |
-| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信  | 验证请求、事件和多端订阅         |
-| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个常驻 Bun 子进程 | 验证多端订阅、进程隔离和崩溃恢复 |
+| `ARGONIUM_EXECUTION` | 执行方式                                                   | 用途                             |
+| -------------------- | ---------------------------------------------------------- | -------------------------------- |
+| `inline` 或未设置    | Gateway 直接调用执行层                                     | 默认运行，对照基线               |
+| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信        | 验证请求、事件和多端订阅         |
+| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个或多个常驻 Bun 子进程 | 验证多端订阅、进程隔离和崩溃恢复 |
 
 默认打包剔除 Chord 运行库和子进程管理模块。启用 `worker` 或 `chord` 后，Web 仅在网关协商成功时加载 Chord。切换构建模式时要重建 Web。要试用打包版，构建时运行 `ARGONIUM_EXECUTION=worker bun run package:gateway`，启动产物时也设置 `ARGONIUM_EXECUTION=worker`。单独启用它不会打开浏览器或 Skydive。该变量由启动进程读取，写入供应商配置文件无效。
 
@@ -21,7 +21,22 @@
 - [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口，更新 `instanceId` 并断开旧客户端。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
 - 多端通过 [Chord 订阅](sessions.md#chord-多端订阅)接收更新，继续使用 SessionMirror 的快照和补读机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
 
-用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、新旧客户端并存、断线重连、重复提交、审批竞争、共享内容更新、私人问答隔离、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。当前每个数据目录只允许一个执行者，尚未支持多 Worker 分库。
+用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、新旧客户端并存、断线重连、重复提交、审批竞争、共享内容更新、私人问答隔离、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。
+
+### 多 Worker 分库
+
+默认只启动一个 Worker。首次试用建议给多进程单独的数据目录，便于随时切回原来的开发环境。
+
+```sh
+ARGONIUM_HOME="$HOME/.argonium-pool-dev" ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run dev
+```
+
+- **项目分配**。0 号 Worker 继续打开原来的 `argonium.sqlite`，保留原会话路径和无文件夹会话。其他 Worker 各自使用 `workers/<编号>/` 下的数据库、任务日志、计划和编辑记录。每个库各有一个 Chord 进程锁和一个 Durable Harness。启动时从完整索引恢复项目归属，包含空草稿。新项目分给项目数最少的 Worker，原项目、复制、分叉和子代理留在原库。
+- **统一访问**。[路由](../packages/gateway/src/runtime/pool.ts)按会话 ID 选择进程，合并各库的会话、项目和已授权的共享列表。0 号管理全局配置、人工终端、上传和 Magpie 插件。使用 Magpie 默认模型的新项目固定分给 0 号，其他 Worker 上已有的项目需要使用常规模型。设置写入在锁内重读，临时项目信任只在进程间同步，不写入磁盘。
+- **故障恢复**。每个 Worker 有独立的 Chord IPC 连接和重启退避。只重启失效的进程，其他 Worker 继续执行任务。恢复期间网关暂停接受新连接，所有客户端重连后重新订阅。网关不向其他进程重发在途写请求。整个网关退出时一并关闭所有子进程。
+- **扩容与回退**。`ARGONIUM_WORKERS` 接受 1–8 的整数。多库启动成功后，`workers/pool.json` 记录数量。以后用 `worker` 模式启动可省略数量，也可以调大后重启。当前不自动迁移旧会话或合库，直接减少数量、改用单库模式或缺少已登记数据库会拒绝启动。备份时先停网关，再复制整个数据目录。
+
+用 `bun run verify:pool` 验证从单库到多库、两端同步、交替终止两个进程、审批恢复、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
 
 ## 谁可以做什么
 

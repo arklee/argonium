@@ -4,8 +4,9 @@ import { isAdmin } from "../access.ts";
 import { type GatewayConfig, log } from "../config.ts";
 import type { UserStore } from "../devices.ts";
 import { type ClientConnection, type ClientIdentity, RequestError, type RequestHandler } from "../server.ts";
+import type { TemporaryTrust } from "../settings.ts";
 import { Delivery, Execution, GatewayHost, type Push, type Response, WorkerHost } from "./channel.ts";
-import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
+import type { ExecutionEndpoint, ExecutionInfo, Refresh } from "./execution.ts";
 
 /** One gateway host per execution generation. Never rebind an old call to a replacement writer. */
 export function executionConnection(link: Link, users: UserStore, endpoint: ExecutionEndpoint, lost: () => void) {
@@ -27,6 +28,10 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 			async deliver(json) {
 				if (!active) return null;
 				const message: Push = JSON.parse(json);
+				if ("turnEnded" in message) {
+					endpoint.turnEnded?.(message.turnEnded);
+					return null;
+				}
 				if ("global" in message) {
 					endpoint.broadcastGlobalEvent(message.global);
 					return null;
@@ -91,6 +96,14 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 			return JSON.parse(info);
 		},
 		handle,
+		projectTarget: (cwd: string, userId: string) => remote!.projectTarget({ cwd, userId }, context),
+		async temporaryTrust(): Promise<TemporaryTrust> {
+			return JSON.parse(await remote!.temporaryTrust(context));
+		},
+		async refresh(change: Refresh) {
+			if (!active) throw new Error("Execution unavailable");
+			await remote!.refresh(JSON.stringify(change), context);
+		},
 		connected(client: ClientConnection) {
 			const { id, name, userId, deviceId, via, loopback, localDesktop } = client;
 			const identity: ClientIdentity = { id, name, userId, deviceId, via, loopback, localDesktop };

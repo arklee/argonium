@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { homedir, hostname, platform } from "node:os";
 import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
 import { dependencies, version as gatewayVersion } from "../../package.json";
@@ -6,23 +7,36 @@ import { AuthFlows } from "../auth.ts";
 import { type GatewayConfig, log } from "../config.ts";
 import type { UserStore } from "../devices.ts";
 import { openEngine } from "../engine.ts";
-import { defaultChatRoot } from "../folderless.ts";
+import { checkProjectPath, defaultChatRoot } from "../folderless.ts";
 import { magpieCapabilities } from "../magpie/handlers.ts";
 import { CAPABILITIES, createHandler } from "../methods.ts";
 import type { GatewayServer } from "../server.ts";
 import { SessionRegistry, sessionPathOf } from "../sessions.ts";
+import type { TemporaryTrust } from "../settings.ts";
 import { createWorkspace } from "../workspace/index.ts";
 import { acquireStorageLock } from "./storage-lock.ts";
 
-export type ExecutionEndpoint = Pick<GatewayServer, "connections" | "broadcastGlobalEvent" | "broadcastSessionEvent">;
+export type ExecutionEndpoint = Pick<
+	GatewayServer,
+	"connections" | "broadcastGlobalEvent" | "broadcastSessionEvent"
+> & { turnEnded?(cwd: string): void };
+export type Refresh =
+	| { kind: "turnEnded"; cwd: string }
+	| { kind: "settings" | "resources" | "defaults" | "providers" | "services" }
+	| { kind: "trust"; entries: TemporaryTrust };
 type Users = Pick<UserStore, "get" | "onChanged">;
 
 /** Only the execution owner opens Durable and reconciles jobs. Hold the lock through the last flush. */
 export async function openExecution(config: GatewayConfig, users: Users, endpoint: ExecutionEndpoint) {
-	const release = await acquireStorageLock(config.home);
+	const release = await acquireStorageLock(config.shard?.storage ?? config.home);
 	try {
 		const engine = await openEngine(config);
 		try {
+			if (config.shard) {
+				const prefix = config.shard.slot ? `w${config.shard.slot}-c` : "c";
+				if (Object.keys(engine.sessions()).some((id) => !id.startsWith(prefix)))
+					throw new Error(`Session index does not belong to worker ${config.shard.slot}`);
+			}
 			const execution = await initialize(config, users, endpoint, engine);
 			return {
 				...execution,
@@ -58,8 +72,10 @@ async function initialize(
 			log("Could not clean up removed user preferences", error);
 		}
 	};
-	reconcile();
-	users.onChanged(reconcile);
+	if (!config.shard?.slot) {
+		reconcile();
+		users.onChanged(reconcile);
+	}
 	const environment: EnvironmentInfo = {
 		id: `gateway:${hostname()}`,
 		name: config.name ?? hostname(),
@@ -100,7 +116,8 @@ async function initialize(
 				send({ ...target, kind: "work_ended", workId, result });
 			}
 			const cwd = engine.sessions()[sessionId]?.cwd;
-			if (cwd) workspace.turnEnded(cwd);
+			if (cwd && config.shard?.slot) endpoint.turnEnded?.(cwd);
+			else if (cwd) workspace.turnEnded(cwd);
 		} else if (event.type === "interaction_requested") {
 			send({
 				...target,
@@ -149,7 +166,7 @@ async function initialize(
 	);
 	// Signing in or out, or editing a provider, changes what sessions may run with and what their model offers.
 	engine.models.onChanged(() => {
-		endpoint.broadcastGlobalEvent({ type: "providers_changed" });
+		if (!config.shard?.slot) endpoint.broadcastGlobalEvent({ type: "providers_changed" });
 		void registry
 			.refreshAll()
 			.then(() => registry.syncDrafts())
@@ -157,6 +174,7 @@ async function initialize(
 	});
 	const workspace = createWorkspace({
 		home: config.home,
+		workerSlot: config.shard?.slot,
 		canWriteGit: (sessionId, repoRoot) => {
 			const record = engine.sessions()[sessionId];
 			if (!record || record.deleted || record.parent || record.folderless) return false;
@@ -173,7 +191,7 @@ async function initialize(
 	});
 
 	const desktop =
-		process.env.ARGONIUM_EXPERIMENTAL === "1" && config.desktopPipe
+		!config.shard?.slot && process.env.ARGONIUM_EXPERIMENTAL === "1" && config.desktopPipe
 			? (await import("../desktop-automation.ts")).createAutomation(config.home, engine.services)
 			: undefined;
 	const handle = createHandler({
@@ -213,12 +231,55 @@ async function initialize(
 	return {
 		info: {
 			model: `${provider}/${modelId}`,
+			// Private bootstrap information, includes empty sessions omitted by sessions.list.
+			projects: config.shard
+				? [
+						...new Set(
+							Object.values(engine.sessions())
+								.filter((record) => !record.deleted && !record.parent && !record.folderless)
+								.map((record) => record.cwd),
+						),
+					]
+				: [],
 			environment,
 			capabilities: [...CAPABILITIES, ...workspace.capabilities, ...(engine.models.magpie ? magpieCapabilities : [])],
 			desktopMethods: desktop?.methods ?? [],
 		},
 		registry,
 		handle,
+		modifiedAt: (id: string) => engine.sessions()[id]?.modifiedAt ?? 0,
+		projectTarget(cwd: string, userId: string): "denied" | "primary" | "any" {
+			try {
+				checkProjectPath(cwd, engine.sessions());
+				if (!statSync(cwd).isDirectory()) return "denied";
+			} catch {
+				return "denied";
+			}
+			// The plugin host and its active sign-ins belong to worker zero.
+			return engine.models.magpie?.accounts.has(engine.defaultFor(userId).provider) ? "primary" : "any";
+		},
+		temporaryTrust: () => engine.settings.temporaryTrust?.() ?? [],
+		async refresh(change: Refresh) {
+			// Reflect committed changes without repeating the initiating RPC or its writes.
+			if (change.kind === "turnEnded") return workspace.turnEnded(change.cwd);
+			if (change.kind === "providers" || change.kind === "services") {
+				engine.services.reload();
+				if (change.kind === "providers") await engine.models.reload?.();
+				return;
+			}
+			if (change.kind === "defaults") return registry.syncDrafts();
+			if (change.kind === "trust") engine.settings.replaceTemporaryTrust?.(change.entries);
+			if (change.kind === "settings") engine.syncCodemode();
+			engine.resources.skills.invalidate();
+			for (const [id, record] of Object.entries(engine.sessions())) {
+				if (!record.deleted && !record.parent && engine.resources.has(id)) engine.resources.sync(id);
+			}
+			if (change.kind === "settings") {
+				await engine.recheckApprovals();
+				await registry.refreshAll();
+				await registry.syncDrafts();
+			}
+		},
 
 		async dispose() {
 			clearInterval(trim);

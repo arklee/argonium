@@ -6,6 +6,7 @@ import { connectRelay } from "./relay.ts";
 import type { ExecutionEndpoint } from "./runtime/execution.ts";
 import { acquireStorageLock } from "./runtime/storage-lock.ts";
 import type { Mode } from "./runtime/supervisor.ts";
+import { workerCount } from "./runtime/topology.ts";
 import { createGatewayServer, type GatewayServer } from "./server.ts";
 import type { SessionRegistry } from "./sessions.ts";
 
@@ -43,7 +44,8 @@ export async function startGateway(
 	const release = await acquireStorageLock(config.home, "gateway");
 	try {
 		startup?.throwIfAborted();
-		return await listen(config, mode, release, startup);
+		const count = workerCount(config, mode);
+		return await listen(count > 1 ? { ...config, workers: count } : config, mode, release, startup);
 	} catch (error) {
 		await release();
 		throw error;

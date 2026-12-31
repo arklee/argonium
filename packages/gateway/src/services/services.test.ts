@@ -22,6 +22,23 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0FsAAAAASUVORK5CYII=";
+it("reloads AI service credentials and routing on a read-only worker", async () => {
+	const home = temporary();
+	const primary = new AiServices({ home, providerEnv: {} }, await setupModels({}, home, 0));
+	const replica = new AiServices(
+		{ home, providerEnv: {}, shard: { slot: 1, count: 2, storage: join(home, "worker-1") } },
+		await setupModels({}, home, 1),
+	);
+	const settings = { kind: "search", enabled: true, source: "tavily", key: "private" };
+	await primary.save(settings);
+	expect(replica.configFor("search").enabled).toBe(false);
+	replica.reload();
+	expect((await replica.target("search")).key).toBe("private");
+	await expect(replica.save({ ...settings, key: "unexpected" })).rejects.toThrow(/worker zero/);
+	await primary.save({ ...settings, enabled: false, key: null });
+	replica.reload();
+	expect(await replica.route("search")).toBeUndefined();
+});
 it("binds to an instance, preserves the selection while off and never changes billing source", async () => {
 	const home = temporary();
 	const models = await setupModels({}, home);

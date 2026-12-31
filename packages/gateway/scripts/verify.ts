@@ -49,6 +49,7 @@ async function startGateway(extraEnv: Record<string, string> = {}) {
 			COMSPEC: process.env.COMSPEC,
 			ARGONIUM_HOME: home,
 			ARGONIUM_EXECUTION: process.env.ARGONIUM_EXECUTION,
+			ARGONIUM_WORKERS: process.env.ARGONIUM_WORKERS,
 			ARGONIUM_PORT: String(port),
 			ARGONIUM_HOST: "127.0.0.1",
 			ARGONIUM_TOKEN: TOKEN,

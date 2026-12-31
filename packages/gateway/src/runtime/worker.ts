@@ -1,4 +1,4 @@
-import type { MethodName } from "@argonium/shared";
+import type { MethodName, SharedConversation } from "@argonium/shared";
 import { createHost, defineFacet, type IpcPort, ipcLink, type Link, type Reference } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { isAdmin } from "../access.ts";
@@ -32,6 +32,7 @@ export async function serveExecution(link: Link) {
 	let delivery: Reference<typeof Delivery> | undefined;
 	let opening: ReturnType<typeof openExecution> | undefined;
 	let closing: Promise<void> | undefined;
+	let sharded = false;
 	function push(message: Push) {
 		if (closing || !delivery) return;
 		void delivery.deliver(JSON.stringify(message), context).catch((error) => {
@@ -57,11 +58,13 @@ export async function serveExecution(link: Link) {
 				if (opening || closing) throw new Error("Execution already started");
 				users.replace(input.users);
 				const config: GatewayConfig = JSON.parse(input.config);
+				sharded = !!config.shard;
 				delivery = await host.get(Delivery, {}, context);
 				if (closing) throw new Error("Execution shutting down");
 				opening = openExecution(config, users, {
 					connections: () => [...clients.values()],
 					broadcastGlobalEvent: (global) => push({ global }),
+					turnEnded: (turnEnded) => push({ turnEnded }),
 					broadcastSessionEvent(envelope, previous) {
 						// Send at most two frames. The old, potentially very large state stays in the worker.
 						const full: string[] = [],
@@ -96,12 +99,28 @@ export async function serveExecution(link: Link) {
 				return null;
 			},
 
+			async projectTarget({ cwd, userId }) {
+				return (await opening)!.projectTarget(cwd, userId);
+			},
+			async temporaryTrust() {
+				return JSON.stringify((await opening)!.temporaryTrust());
+			},
+			async refresh(change) {
+				await (await opening)!.refresh(JSON.parse(change));
+				return null;
+			},
 			async request({ connection, name, params }) {
 				const client = clients.get(connection);
 				if (!client || closing) throw new Error("Connection closed");
 				let result: Response;
 				try {
-					const value = await (await opening)!.handle(name as MethodName, JSON.parse(params), client);
+					const execution = (await opening)!;
+					const value = await execution.handle(name as MethodName, JSON.parse(params), client);
+					if (name === "collaboration.list" && sharded) {
+						// Internal sort key only. The router strips it before exposing the authorized view.
+						for (const session of (value as { sessions: SharedConversation[] }).sessions)
+							Object.assign(session, { modifiedAt: execution.modifiedAt(session.sessionId) });
+					}
 					result = { ok: true, value };
 				} catch (error) {
 					result =

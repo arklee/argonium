@@ -3,9 +3,12 @@ import { ipcLink, memoryLinkPair } from "@earendil-works/chord";
 import { type GatewayConfig, log, nativeRoot, WORKER_FLAG } from "../config.ts";
 import type { UserStore } from "../devices.ts";
 import type { ClientConnection, RequestHandler } from "../server.ts";
+import type { TemporaryTrust } from "../settings.ts";
 import { executionConnection } from "./connection.ts";
 import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
+import { poolRouter, projectPlacement } from "./pool.ts";
 import { connectSync } from "./sync.ts";
+import { checkDatabase, prepareWorkers } from "./topology.ts";
 
 export type Mode = "chord" | "worker";
 
@@ -34,6 +37,7 @@ async function transport(mode: Mode, lost: () => void) {
 	const args = nativeRoot ? [] : ["--no-env-file", "--no-install", process.argv[1]!];
 	const env = { ...process.env };
 	delete env.ARGONIUM_TOKEN;
+	delete env.ARGONIUM_WORKERS;
 	const child = spawn(process.execPath, [...args, "serve", WORKER_FLAG], {
 		env,
 		stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -66,7 +70,7 @@ async function transport(mode: Mode, lost: () => void) {
 	};
 }
 
-/** Start only one writer. On loss, invalidate every old connection before waiting for exit and restart. */
+/** Each generation owns a private Chord route and exactly one Durable storage lock. */
 async function launch(
 	mode: Mode,
 	config: GatewayConfig,
@@ -129,67 +133,140 @@ export async function supervise(
 ) {
 	const shutdown = new AbortController();
 	const signal = startup ? AbortSignal.any([shutdown.signal, startup]) : shutdown.signal;
-	let current: Awaited<ReturnType<typeof launch>> | undefined;
-	let info: ExecutionInfo;
+	const topology = prepareWorkers(config.home, config.workers ?? 1);
+	const multiple = topology.slots.length > 1;
+	let trust: TemporaryTrust = [];
+	let booting = true;
 	let stopping = false;
-	let retry: ReturnType<typeof setTimeout> | undefined;
-	let pending: Promise<void> | undefined;
-	let failures = 0;
-	function schedule() {
-		if (stopping) return;
-		const delay = Math.min(250 * 2 ** Math.min(failures++, 6), 10_000);
-		retry = setTimeout(() => {
-			pending = start().catch((error) => {
-				if (stopping) return;
-				log("Could not restart execution", error);
-				schedule();
-			});
-		}, delay);
-	}
-	async function start() {
-		const generation = await launch(mode, config, users, endpoint, signal);
-		if (stopping) return generation.close();
-		const started = Date.now();
-		current = generation;
-		// Pairings can change while the worker is recovering.
-		current.connection.updateUsers();
-		info = current.info;
-		if (current.pid) process.send?.({ type: "worker-ready", pid: current.pid });
-		void generation.failure.then(() => {
-			if (stopping || generation !== current) return;
-			current = undefined;
-			invalidate();
-			if (Date.now() - started > 30_000) failures = 0;
-			log("Execution interrupted, restarting");
-			pending = generation
-				.close()
-				.catch((error) => log("Could not close previous execution", error))
-				.then(schedule);
-		});
-	}
+	let info: ExecutionInfo;
 
-	await start();
-	users.onChanged(() => current?.connection.updateUsers());
-	const handle: RequestHandler = async (...args) => {
-		if (!current) throw new Error("Execution restarting");
-		return current.connection.handle(...args);
+	// Keep lifecycles independent. Losing one process invalidates the public sequence epoch,
+	// but never interrupts another shard's scheduler, active tools or pending approvals.
+	function manage(shard: (typeof topology.slots)[number]) {
+		const { slot } = shard;
+		let current: Awaited<ReturnType<typeof launch>> | undefined;
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		let pending: Promise<void> | undefined;
+		let failures = 0;
+		function schedule() {
+			if (stopping) return;
+			const delay = Math.min(250 * 2 ** Math.min(failures++, 6), 10_000);
+			retry = setTimeout(() => {
+				pending = start().catch((error) => {
+					if (stopping) return;
+					log(`Could not restart worker ${slot}`, error);
+					schedule();
+				});
+			}, delay);
+		}
+		const delivery: ExecutionEndpoint = {
+			...endpoint,
+			turnEnded(cwd) {
+				if (!current || stopping) return;
+				void slots[0]?.current?.connection
+					.refresh({ kind: "turnEnded", cwd })
+					.catch((error) => log("Git watcher refresh failed", error));
+			},
+			broadcastGlobalEvent(event) {
+				if (!current || stopping) return;
+				// OAuth login can finish asynchronously, after the original RPC returned.
+				if (multiple && slot === 0 && event.type === "providers_changed") {
+					for (const other of slots.slice(1)) {
+						void other.current?.connection
+							.refresh({ kind: "providers" })
+							.catch((error) => log("Provider refresh failed", error));
+					}
+				}
+				endpoint.broadcastGlobalEvent(event);
+			},
+		};
+		async function start() {
+			if (!booting && multiple) checkDatabase(shard.storage);
+			const options = multiple ? { ...config, shard: { ...shard, trust } } : config;
+			const generation = await launch(mode, options, users, delivery, signal);
+			if (stopping || signal.aborted) return generation.close();
+			const started = Date.now();
+			current = generation;
+			current.connection.updateUsers();
+			if (!slot) info = generation.info;
+			if (current.pid) process.send?.({ type: "worker-ready", slot, pid: current.pid });
+			void generation.failure.then(() => {
+				if (stopping || generation !== current) return;
+				current = undefined;
+				if (booting) shutdown.abort(new Error(`Worker ${slot} exited during pool startup`));
+				else invalidate();
+				if (Date.now() - started > 30_000) failures = 0;
+				log(`Execution worker ${slot} interrupted, restarting`);
+				pending = generation
+					.close()
+					.catch((error) => log(`Could not close worker ${slot}`, error))
+					.then(() => {
+						if (!signal.aborted) schedule();
+					});
+			});
+		}
+		return {
+			get current() {
+				return current;
+			},
+			start,
+			async close() {
+				clearTimeout(retry);
+				await pending;
+				await current?.close();
+				current = undefined;
+			},
+		};
+	}
+	const slots = topology.slots.map(manage);
+	const ready = () => !booting && !stopping && slots.every((slot) => slot.current);
+	const snapshot = () => {
+		if (!ready()) throw new Error("Execution restarting");
+		return slots.map((slot) => slot.current!.connection);
 	};
+	async function close() {
+		stopping = true;
+		shutdown.abort();
+		await Promise.all(slots.map((slot) => slot.close()));
+	}
+	let handle: RequestHandler;
+	try {
+		// Only slot zero imports provider configuration and initializes global preferences.
+		await slots[0]!.start();
+		signal.throwIfAborted();
+		const starting = slots.slice(1).map((slot) => slot.start());
+		try {
+			await Promise.all(starting);
+		} catch (error) {
+			shutdown.abort();
+			await Promise.allSettled(starting);
+			throw error;
+		}
+		signal.throwIfAborted();
+		handle = multiple
+			? poolRouter(config, projectPlacement(slots.map((slot) => slot.current!.info.projects)), snapshot, (entries) => {
+					trust = entries;
+				})
+			: (...args) => snapshot()[0]!.handle(...args);
+		topology.commit();
+		booting = false;
+	} catch (error) {
+		await close();
+		throw error;
+	}
+	users.onChanged(() => {
+		for (const slot of slots) slot.current?.connection.updateUsers();
+	});
 	return {
 		get info() {
 			return info;
 		},
-		ready: () => !!current && !stopping,
-		connected: (client: ClientConnection) => current?.connection.connected(client),
+		ready,
+		connected(client: ClientConnection) {
+			for (const peer of snapshot()) peer.connected(client);
+		},
 		connectSync,
 		handle,
-
-		async close() {
-			stopping = true;
-			shutdown.abort();
-			clearTimeout(retry);
-			await pending;
-			await current?.close();
-			current = undefined;
-		},
+		close,
 	};
 }
