@@ -1,10 +1,18 @@
-import type { MethodParams, MethodResult, SessionEventEnvelope, SessionSummary, SharedView } from "@argonium/shared";
+import {
+	type MethodParams,
+	type MethodResult,
+	type SessionEventEnvelope,
+	type SessionSummary,
+	type SharedView,
+	sessionWorker,
+	type WorkerState,
+} from "@argonium/shared";
 import { Development, Shared, SyncHost, syncLink } from "@argonium/shared/chord";
 import { createHost, defineFacet, type FollowAttach, type FollowObserver } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { diffRevisions, type JsonValue, type Op } from "@earendil-works/chord/delta";
 import { log } from "../config.ts";
-import type { ClientConnection, RequestHandler } from "../server.ts";
+import { type ClientConnection, RequestError, type RequestHandler } from "../server.ts";
 
 /** Adapt an existing immutable projection to Chord. Chord owns initial hydration, delta
  * composition, subscriber flow control and watch lifetimes. Values here already crossed JSON IPC. */
@@ -63,6 +71,7 @@ export function connectSync(client: ClientConnection, developer: boolean, handle
 	const sessions = projection<SessionSummary[]>([]);
 	const inbox = projection<SharedView>({ sessions: [], detail: null, unavailable: false });
 	let selected = "";
+	let waitingFor: number | undefined;
 	let revision = 0;
 	let refreshing: Promise<void> | undefined;
 	let started = false;
@@ -79,6 +88,10 @@ export function connectSync(client: ClientConnection, developer: boolean, handle
 	async function updateInbox(current: number) {
 		const list = await read("collaboration.list", {});
 		if (current !== revision || closed) return;
+		if (waitingFor !== undefined) {
+			inbox.set({ sessions: list.sessions, detail: null, unavailable: true });
+			return;
+		}
 		const id = list.sessions.find((s) => s.sessionId === selected)?.sessionId ?? list.sessions[0]?.sessionId;
 		selected = id ?? "";
 		const view = { sessions: list.sessions, detail: null, unavailable: false };
@@ -106,6 +119,7 @@ export function connectSync(client: ClientConnection, developer: boolean, handle
 			} catch (error) {
 				if (current !== revision || closed) continue;
 				if (developer) {
+					if (error instanceof RequestError && error.code === "unavailable") break;
 					log("Session list sync failed", error);
 					lost();
 				} else inbox.set({ sessions: [], detail: null, unavailable: true });
@@ -137,6 +151,7 @@ export function connectSync(client: ClientConnection, developer: boolean, handle
 			f.serve(Shared, (_params, _principal, self) => ({
 				inbox: self.follow(live(inbox.attach)),
 				async select(id) {
+					if (selected !== id) waitingFor = undefined;
 					selected = id;
 					await refresh();
 					return null;
@@ -174,6 +189,25 @@ export function connectSync(client: ClientConnection, developer: boolean, handle
 					}
 				});
 			wire.receive(data);
+		},
+		workerChanged({ slot, ready }: WorkerState) {
+			if (!developer) {
+				if (ready) {
+					if (waitingFor === slot) waitingFor = undefined;
+				} else {
+					// Drop affected titles and text immediately. Remember only an authorized selection,
+					// and check membership again before restoring it after recovery.
+					const view = inbox.value;
+					const online = (id: string) => sessionWorker(id) !== slot;
+					if (!online(selected) && view.sessions.some((s) => s.sessionId === selected)) waitingFor = slot;
+					inbox.set({
+						sessions: view.sessions.filter((s) => online(s.sessionId)),
+						detail: view.detail && online(view.detail.sessionId) ? view.detail : null,
+						unavailable: waitingFor !== undefined || view.unavailable,
+					});
+				}
+			}
+			void refresh();
 		},
 		publish: feed.publish,
 		refresh: () => void refresh(),

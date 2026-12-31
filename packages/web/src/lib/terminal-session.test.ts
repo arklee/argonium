@@ -35,6 +35,8 @@ function backend() {
 		request,
 		watch: () => watchTerminals(client as unknown as AgentClient, "/a", view),
 		next: () => pending.shift()!,
+		worker: (slot: number, ready: boolean) =>
+			global?.({ type: "worker_changed", worker: { slot, ready, generation: "next" } }),
 		changed: () => global?.({ type: "terminals_changed", cwd: "/a" }),
 		output: (seq: number, data: string) => terminal?.({ type: "output", terminalId: "one", seq, data }),
 	};
@@ -111,4 +113,19 @@ it("catches up output during attach and detaches without closing or writing a la
 	expect(screen.write.mock.calls.map(([data]) => data)).toEqual(["ab", "cd", "e"]);
 	expect(b.request).toHaveBeenLastCalledWith("terminal.detach", { terminalId: "one" });
 	expect(b.request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
+});
+
+it("drops lost PTYs only on primary loss and refreshes without relaunching", async () => {
+	const b = backend();
+	b.watch();
+	const old = b.next();
+	b.worker(1, false);
+	b.worker(1, true);
+	expect(b.view.update).not.toHaveBeenCalled();
+	b.worker(0, false);
+	await old.resolve({ terminals: [{ terminalId: "old" }] });
+	expect(b.view.update).toHaveBeenCalledExactlyOnceWith([]);
+	b.worker(0, true);
+	await b.next().resolve({ terminals: [] });
+	expect(b.request.mock.calls.map(([method]) => method)).toEqual(["terminal.list", "terminal.list"]);
 });

@@ -148,3 +148,48 @@ test("development sync preserves small batches, reports an overflow and continue
 	expect(gap).toHaveBeenCalledTimes(1);
 	expect(lost).not.toHaveBeenCalled();
 });
+
+test("member sync clears an offline selection, rechecks grants and respects subsequent choices", async () => {
+	let online = true;
+	let granted = true;
+	const reads: string[] = [];
+	const server = gateway(false, async (name, params) => {
+		if (name === "collaboration.list") return { sessions: (online && granted ? ["w1-c1", "c2"] : ["c2"]).map(shared) };
+		const { sessionId } = params as { sessionId: string };
+		reads.push(sessionId);
+		return { ...shared(sessionId), messages: [], answers: [] };
+	});
+	const api = await server.open();
+	let view: SharedView | undefined;
+	api.onShared((value) => {
+		view = value;
+	});
+	const ready = (ready: boolean) => {
+		online = ready;
+		server.sync.workerChanged({ slot: 1, generation: "new", ready });
+	};
+	const offline = async () => {
+		ready(false);
+		await vi.waitFor(() => expect(view).toEqual({ sessions: [shared("c2")], detail: null, unavailable: true }));
+	};
+	expect(view).toMatchObject({ detail: { sessionId: "w1-c1" } });
+	await offline();
+	ready(true);
+	await vi.waitFor(() => expect(view).toMatchObject({ detail: { sessionId: "w1-c1" } }));
+	await offline();
+	await api.selectShared("c2");
+	await vi.waitFor(() => expect(view).toMatchObject({ detail: { sessionId: "c2" } }));
+	ready(true);
+	await vi.waitFor(() =>
+		expect(view).toMatchObject({ sessions: ["w1-c1", "c2"].map(shared), detail: { sessionId: "c2" } }),
+	);
+	await api.selectShared("w1-c1");
+	await vi.waitFor(() => expect(view).toMatchObject({ detail: { sessionId: "w1-c1" } }));
+	await offline();
+	granted = false;
+	reads.length = 0;
+	ready(true);
+	await vi.waitFor(() => expect(view).toMatchObject({ sessions: [shared("c2")], detail: { sessionId: "c2" } }));
+	expect(reads).toEqual(["c2"]);
+	expect(server.lost).not.toHaveBeenCalled();
+});

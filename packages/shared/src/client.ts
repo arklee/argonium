@@ -20,12 +20,20 @@ import {
 	type SessionSummary,
 	type SharedConversation,
 	type SharedTranscript,
+	sessionWorker,
 	type TerminalEvent,
+	type WorkerState,
 } from "./protocol.ts";
 
 export type ConnectionState =
 	| { status: "connecting"; attempt: number }
-	| { status: "connected"; environment: EnvironmentInfo; instanceId?: string; capabilities: string[] }
+	| {
+			status: "connected";
+			environment: EnvironmentInfo;
+			instanceId?: string;
+			workers?: WorkerState[];
+			capabilities: string[];
+	  }
 	| { status: "disconnected"; reason: string; retryInMs?: number }
 	| { status: "failed"; error: ProtocolError };
 
@@ -112,6 +120,8 @@ export class WebSocketAgentClient implements AgentClient {
 	private channel?: SyncChannel;
 	private liveSync?: ClientSync;
 	private skipSync = false;
+	// May advance even while the optional Chord subscription is loading, before connected.
+	private workers?: WorkerState[];
 	private readonly gaps = new Set<() => void>();
 
 	get sync() {
@@ -220,6 +230,7 @@ export class WebSocketAgentClient implements AgentClient {
 	private connect(): void {
 		if (this.closed) return;
 		clearInterval(this.heartbeatTimer);
+		this.workers = undefined;
 		this.setState({ status: "connecting", attempt: this.attempt });
 		const Impl = this.options.WebSocketImpl ?? globalThis.WebSocket;
 		const socket = new Impl(this.options.url);
@@ -232,7 +243,11 @@ export class WebSocketAgentClient implements AgentClient {
 				minProtocolVersion: MIN_PROTOCOL_VERSION,
 				token: this.options.token,
 				clientName: this.options.clientName,
-				capabilities: ["interaction.ask", ...(this.options.loadSync && !this.skipSync ? ["sync.chord.v1"] : [])],
+				capabilities: [
+					"interaction.ask",
+					"sessions.worker.v1",
+					...(this.options.loadSync && !this.skipSync ? ["sync.chord.v1"] : []),
+				],
 			});
 		};
 		socket.onmessage = (message) => {
@@ -303,6 +318,7 @@ export class WebSocketAgentClient implements AgentClient {
 		switch (frame.kind) {
 			case "welcome": {
 				if (this.state.status !== "connecting" || !this.socket) return;
+				this.workers = frame.workers;
 				if (this.options.loadSync && !this.skipSync && frame.capabilities?.includes("sync.chord.v1"))
 					void this.startSync(frame, this.socket);
 				else this.welcome(frame);
@@ -326,13 +342,27 @@ export class WebSocketAgentClient implements AgentClient {
 				else pending.reject(new AgentClientError(frame.error));
 				return;
 			}
-			case "session_event":
+			case "session_event": {
+				if (this.workers) {
+					const slot = sessionWorker(frame.envelope.sessionId);
+					const worker = this.workers.find((entry) => entry.slot === slot);
+					if (!worker?.ready || frame.envelope.workerGeneration !== worker.generation) return;
+				}
 				for (const listener of this.sessionListeners) listener(frame.envelope);
 				return;
+			}
 			case "terminal_event":
 				for (const listener of this.terminalListeners) listener(frame.event);
 				return;
 			case "global_event":
+				if (frame.event.type === "worker_changed") {
+					const { worker } = frame.event;
+					if (!this.workers) return;
+					this.workers = this.workers.map((entry) => (entry.slot === worker.slot ? worker : entry));
+					if (this.state.status !== "connected") return;
+					// Preserve the socket identity used to guard unrelated in-flight requests.
+					this.state.workers = this.workers;
+				}
 				for (const listener of this.globalListeners) listener(frame.event);
 				return;
 			case "fatal":
@@ -356,6 +386,7 @@ export class WebSocketAgentClient implements AgentClient {
 			status: "connected",
 			environment: frame.environment,
 			instanceId: frame.instanceId,
+			...(this.workers && { workers: this.workers }),
 			capabilities: frame.capabilities ?? [],
 		});
 		clearInterval(this.heartbeatTimer);

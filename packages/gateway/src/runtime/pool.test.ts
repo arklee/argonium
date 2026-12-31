@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadConfig } from "../config.ts";
-import { createConnection } from "../server.ts";
+import { createConnection, RequestError, type RequestHandler } from "../server.ts";
+import { openSettings, type TemporaryTrust } from "../settings.ts";
+import type { Refresh } from "./execution.ts";
 import { poolRouter, projectPlacement, sessionSlot } from "./pool.ts";
 import { checkDatabase, prepareWorkers, workerCount } from "./topology.ts";
 
@@ -81,29 +83,277 @@ it("routes only the identity consumed by the method and preserves parent affinit
 	expect(sessionSlot("sessions.attach", { sessionId: "c1~w2-c42" })).toBe(0);
 });
 
-it("does not fall back to a different database or create a project inside a chat directory", async () => {
+function peer() {
+	return {
+		handle: vi.fn<RequestHandler>(async () => ({})),
+		projectTarget: vi.fn(async (): Promise<"any" | "denied"> => "any"),
+		temporaryTrust: vi.fn(async (): Promise<TemporaryTrust> => []),
+		refresh: vi.fn(async (_change: Refresh) => {}),
+	};
+}
+
+function pool() {
 	const config = fixture();
 	const client = createConnection({ id: "test", userId: "owner", name: "web", via: "direct" }, vi.fn());
-	const peer = () => ({
-		handle: vi.fn(async () => ({})),
-		projectTarget: vi.fn(async () => "denied" as const),
-		temporaryTrust: async () => [],
-		refresh: vi.fn(async () => {}),
-	});
-	const peers = [peer(), peer()];
+	const primary = peer();
+	const second = peer();
+	const peers: (ReturnType<typeof peer> | undefined)[] = [primary, second];
+	const rememberTrust = vi.fn<(entries: TemporaryTrust) => void>();
 	const handle = poolRouter(
 		config,
 		() => 1,
 		() => peers,
-		vi.fn(),
+		rememberTrust,
 	);
+	return { config, handle, client, peers, primary, second, rememberTrust };
+}
+
+it("does not fall back to a different database or create a project inside a chat directory", async () => {
+	const { config, handle, client, primary, second } = pool();
+	primary.projectTarget.mockResolvedValueOnce("denied");
 	await expect(handle("sessions.attach", { sessionId: "w7-c1" }, client)).rejects.toMatchObject({ code: "not_found" });
 	await expect(handle("sessions.create", { cwd: config.home }, client)).rejects.toMatchObject({ code: "bad_request" });
-	for (const p of peers) expect(p.handle).not.toHaveBeenCalled();
+	for (const p of [primary, second]) expect(p.handle).not.toHaveBeenCalled();
 	await handle("sessions.create", { folderless: true }, client);
-	expect(peers[0]!.handle).toHaveBeenCalledOnce();
-	peers[1]!.handle.mockRejectedValueOnce(new Error("lost"));
+	expect(primary.handle).toHaveBeenCalledOnce();
+	second.handle.mockRejectedValueOnce(new Error("lost"));
 	await expect(handle("sessions.prompt", { sessionId: "w1-c3" }, client)).rejects.toThrow("lost");
-	expect(peers[0]!.handle).toHaveBeenCalledOnce();
-	expect(peers[1]!.handle).toHaveBeenCalledOnce();
+	expect(primary.handle).toHaveBeenCalledOnce();
+	expect(second.handle).toHaveBeenCalledOnce();
+});
+
+it("keeps healthy sessions usable without the primary, including approvals and replay", async () => {
+	const { handle, client, peers, second } = pool();
+	peers[0] = undefined;
+	const sessionId = "w1-c3";
+	await handle("sessions.attach", { sessionId, sinceSeq: 10 }, client);
+	await handle("sessions.prompt", { sessionId }, client);
+	await handle("interactions.respond", { sessionId }, client);
+	await handle("sessions.setModel", { sessionId, sessionOnly: true }, client);
+	await handle("sessions.revokePermission", { sessionId, scope: "session" }, client);
+	await expect(handle("sessions.prompt", { sessionId: "c1" }, client)).rejects.toMatchObject({ code: "unavailable" });
+	await expect(handle("sessions.create", {}, client)).rejects.toMatchObject({ code: "unavailable" });
+	await expect(handle("sessions.setModel", { sessionId }, client)).rejects.toMatchObject({ code: "unavailable" });
+	expect(second.handle).toHaveBeenCalledTimes(5);
+});
+
+it("requires all workers for shared writes and provider totals and never relocates missing projects", async () => {
+	const { handle, client, peers, primary } = pool();
+	peers[1] = undefined;
+	for (const method of [
+		"settings.update",
+		"projects.setTrust",
+		"providers.remove",
+		"providers.references",
+		"sessions.create",
+	] as const)
+		await expect(handle(method, {}, client)).rejects.toMatchObject({ code: "unavailable" });
+	await expect(handle("sessions.open", { sessionPath: "argonium:w1-c3" }, client)).rejects.toMatchObject({
+		code: "unavailable",
+	});
+	await handle("sessions.prompt", { sessionId: "c1" }, client);
+	expect(primary.handle).toHaveBeenCalledOnce();
+});
+
+it("never sends pending writes to a replacement, even when a project check races a restart", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const replacement = peer();
+	second.handle.mockImplementationOnce(async () => {
+		peers[1] = replacement;
+		throw new Error("channel closed");
+	});
+	await expect(handle("sessions.prompt", { sessionId: "w1-c3" }, client)).rejects.toMatchObject({
+		code: "unavailable",
+	});
+	primary.projectTarget.mockImplementationOnce(async () => {
+		peers[1] = peer();
+		return "any";
+	});
+	await expect(handle("sessions.create", {}, client)).rejects.toMatchObject({ code: "unavailable" });
+	expect(second.handle).toHaveBeenCalledOnce();
+	expect(replacement.handle).not.toHaveBeenCalled();
+	expect(peers[1]!.handle).not.toHaveBeenCalled();
+});
+
+it("returns the committed write result when a different worker dies during refresh", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	primary.handle.mockResolvedValueOnce({ saved: true });
+	second.refresh.mockImplementationOnce(async () => {
+		peers[1] = undefined;
+		throw new Error("channel closed");
+	});
+	await expect(handle("settings.update", {}, client)).resolves.toEqual({ saved: true });
+	expect(primary.handle).toHaveBeenCalledOnce();
+	expect(second.refresh).toHaveBeenCalledOnce();
+});
+
+it("refreshes a newly ready worker after a concurrent commit without resending the write", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const replacement = peer();
+	primary.handle.mockImplementationOnce(async () => {
+		peers[1] = replacement;
+		return { saved: true };
+	});
+	await expect(handle("settings.update", {}, client)).resolves.toEqual({ saved: true });
+	expect(primary.handle).toHaveBeenCalledOnce();
+	expect(second.refresh).not.toHaveBeenCalled();
+	expect(replacement.handle).not.toHaveBeenCalled();
+	expect(replacement.refresh).toHaveBeenCalledWith({ kind: "settings" });
+});
+
+it.each(["deny", "deny_session"])("protects a %s if the primary crashes before trust readback", async (decision) => {
+	const { config, handle, client, peers, primary, second, rememberTrust } = pool();
+	const open = (slot: number) => openSettings({ ...config, shard: { slot, count: 2, storage: config.home } });
+	const writer = open(0);
+	const survivor = open(1);
+	const cwd = config.home;
+	const other = join(cwd, "other");
+	writer.setResourceTrust(cwd, "config", true, false);
+	primary.handle.mockImplementation(async (_, raw) => {
+		const change = raw as { cwd: string; decision: string };
+		writer.setResourceTrust(
+			change.cwd,
+			"config",
+			change.decision.startsWith("trust"),
+			change.decision.endsWith("_session"),
+		);
+		return {};
+	});
+	primary.temporaryTrust.mockImplementation(async () => writer.temporaryTrust!());
+	second.refresh.mockImplementation(async (change) => {
+		if (change.kind === "trust") survivor.replaceTemporaryTrust!(change.entries);
+	});
+	for (const path of [cwd, other]) await handle("projects.setTrust", { cwd: path, decision: "trust_session" }, client);
+	const stale = writer.temporaryTrust!();
+	const replacement = open(0);
+	primary.temporaryTrust.mockImplementationOnce(async () => {
+		// The supervisor can already be launching a replacement before the rejected RPC settles.
+		replacement.replaceTemporaryTrust!(rememberTrust.mock.lastCall![0]);
+		peers[0] = undefined;
+		throw new Error("channel closed");
+	});
+	await expect(handle("projects.setTrust", { cwd, decision }, client)).rejects.toMatchObject({ code: "unavailable" });
+	for (const store of [replacement, survivor]) {
+		expect(store.resourceTrust(cwd, "config")).toBe(false);
+		expect(store.resourceTrust(other, "config")).toBe(true);
+	}
+	// A stale unrelated entry in a later full snapshot must not re-authorize the project.
+	peers[0] = peer();
+	peers[0].temporaryTrust.mockResolvedValue(stale);
+	await handle("projects.setTrust", { cwd: other, decision: "trust_session" }, client);
+	await expect(handle("projects.setTrust", { cwd, decision }, client)).rejects.toMatchObject({ code: "conflict" });
+	expect(survivor.resourceTrust(cwd, "config")).toBe(false);
+});
+
+it("serializes trust changes through readback and propagates an uncertain denial to a live primary", async () => {
+	const { config, handle, client, primary, second, rememberTrust } = pool();
+	const writer = openSettings({ ...config, shard: { slot: 0, count: 2, storage: config.home } });
+	const cwd = config.home;
+	writer.setResourceTrust(cwd, "config", true, true);
+	const slow = pendingRead();
+	const reading = pendingRead();
+	primary.temporaryTrust
+		.mockImplementationOnce(async () => {
+			reading.finish(null);
+			await slow.result;
+			return writer.temporaryTrust!();
+		})
+		.mockRejectedValueOnce(new Error("read failed"));
+	const grant = handle("projects.setTrust", { cwd, decision: "trust_session" }, client);
+	const revoke = handle("projects.setTrust", { cwd, decision: "deny" }, client);
+	await reading.result;
+	expect(primary.handle).toHaveBeenCalledOnce();
+	slow.finish(null);
+	await grant;
+	await expect(revoke).rejects.toThrow("read failed");
+	const entries = rememberTrust.mock.lastCall![0];
+	writer.replaceTemporaryTrust!(entries);
+	expect(writer.resourceTrust(cwd, "config")).toBe(false);
+	for (const worker of [primary, second]) expect(worker.refresh).toHaveBeenLastCalledWith({ kind: "trust", entries });
+});
+
+it("retains the last complete developer indexes without promoting drafts or dropping healthy updates", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const older = { sessionId: "c1", modifiedAt: 1 };
+	const newer = { sessionId: "w1-c3", modifiedAt: 2 };
+	const latest = { ...older, modifiedAt: 3 };
+	const project = { cwd: "/one", name: "preferred" };
+	const other = { cwd: "/two" };
+	primary.handle.mockResolvedValueOnce({ sessions: [older] }).mockResolvedValueOnce({ projects: [project] });
+	second.handle
+		.mockResolvedValueOnce({ sessions: [newer] })
+		.mockResolvedValueOnce({ projects: [{ cwd: "/one" }, other] });
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual({ sessions: [newer, older] });
+	await expect(handle("projects.list", {}, client)).resolves.toEqual({ projects: [project, other] });
+	primary.handle.mockResolvedValueOnce({ sessions: [older] });
+	second.handle.mockResolvedValueOnce({ sessions: [newer, { sessionId: "w1-c4", modifiedAt: 4 }] });
+	await handle("sessions.list", { includeEmptyId: "w1-c4" }, client);
+	primary.handle.mockResolvedValueOnce({ sessions: [latest] });
+	second.handle.mockRejectedValueOnce(new RequestError("unavailable", "restarting"));
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual({ sessions: [latest, newer] });
+	peers.fill(undefined);
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual({ sessions: [latest, newer] });
+	await expect(handle("projects.list", {}, client)).resolves.toEqual({ projects: [project, other] });
+	peers[1] = peer();
+	peers[1].handle.mockResolvedValueOnce({ sessions: [] });
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual({ sessions: [latest] });
+	peers[1].handle.mockRejectedValueOnce(new Error("invalid index"));
+	await expect(handle("sessions.list", {}, client)).rejects.toThrow("invalid index");
+});
+
+it("does not cache member titles or suppress live authorization errors", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const member = createConnection({ id: "member", userId: "member", name: "web", via: "direct" }, vi.fn());
+	primary.handle.mockResolvedValue({ sessions: [{ sessionId: "c1", modifiedAt: 1 }] });
+	second.handle.mockResolvedValue({ sessions: [{ sessionId: "w1-c3", modifiedAt: 2 }] });
+	await expect(handle("collaboration.list", {}, client)).resolves.toEqual({
+		sessions: [{ sessionId: "w1-c3" }, { sessionId: "c1" }],
+	});
+	peers[1] = undefined;
+	await expect(handle("collaboration.list", {}, member)).resolves.toEqual({ sessions: [{ sessionId: "c1" }] });
+	primary.handle.mockRejectedValueOnce(new RequestError("forbidden", "access revoked"));
+	await expect(handle("collaboration.list", {}, member)).rejects.toMatchObject({ code: "forbidden" });
+	peers[0] = undefined;
+	await expect(handle("collaboration.list", {}, client)).resolves.toEqual({ sessions: [] });
+});
+
+function pendingRead() {
+	let finish!: (value: unknown) => void;
+	const result = new Promise((resolve) => {
+		finish = resolve;
+	});
+	return { result, finish };
+}
+
+it("discards a departed worker's reply even when it finished before the other workers", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const slow = pendingRead();
+	const stale = { sessions: [{ sessionId: "w1-c1", modifiedAt: 2 }] };
+	const current = { sessions: [{ sessionId: "w1-c2", modifiedAt: 3 }] };
+	primary.handle.mockReturnValueOnce(slow.result).mockResolvedValue({ sessions: [] });
+	second.handle.mockResolvedValue(stale);
+	const pending = handle("sessions.list", {}, client);
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual(stale);
+	peers[1] = peer();
+	peers[1].handle.mockResolvedValue(current);
+	slow.finish({ sessions: [] });
+	await expect(pending).resolves.toEqual(current);
+	expect(primary.handle).toHaveBeenCalledTimes(2);
+	expect(peers[1].handle).toHaveBeenCalledOnce();
+	peers[1] = undefined;
+	await expect(handle("sessions.list", {}, client)).resolves.toEqual(current);
+});
+
+it("does not let out-of-order reads replace a newer complete summary", async () => {
+	const { handle, client, peers, primary, second } = pool();
+	const slow = pendingRead();
+	const current = { projects: [{ cwd: "/new" }] };
+	primary.handle.mockResolvedValue({ projects: [] });
+	second.handle.mockReturnValueOnce(slow.result).mockResolvedValue(current);
+	const pending = handle("projects.list", {}, client);
+	await expect(handle("projects.list", {}, client)).resolves.toEqual(current);
+	slow.finish({ projects: [{ cwd: "/old" }] });
+	await expect(pending).resolves.toEqual(current);
+	peers[1] = undefined;
+	await expect(handle("projects.list", {}, client)).resolves.toEqual(current);
 });

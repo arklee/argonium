@@ -28,6 +28,7 @@ import {
 	type SessionSummary,
 	type SessionTreeSnapshot,
 	sessionUserCount,
+	sessionWorker,
 	socketFor,
 	type ThinkingLevel,
 	WebSocketAgentClient,
@@ -187,6 +188,9 @@ export function reserveVoiceSession(
 		connection?.status !== "connected" ||
 		!connection.capabilities.includes(capability) ||
 		environment?.id !== connection.environment.id ||
+		connection.workers?.some(
+			(worker) => !worker.ready && (worker.slot === 0 || worker.slot === sessionWorker(sessionId)),
+		) ||
 		(capability === "audio.transcribe" && syncingSessions[sessionId]) ||
 		!origin ||
 		origin.readOnly ||
@@ -221,6 +225,14 @@ export function reserveVoiceSession(
 		)
 			controller.abort();
 	});
+	const offWorker = client?.onGlobalEvent((event) => {
+		if (
+			event.type === "worker_changed" &&
+			!event.worker.ready &&
+			(event.worker.slot === 0 || event.worker.slot === sessionWorker(sessionId))
+		)
+			controller.abort();
+	});
 	const offUsers = useUsers.subscribe(({ loaded }) => {
 		const user = currentUser();
 		if (user?.id !== me?.id || user?.role !== me?.role || user?.admin !== me?.admin || !canWorkIn(user, loaded, cwd))
@@ -231,6 +243,7 @@ export function reserveVoiceSession(
 		() => {
 			offApp();
 			offUsers();
+			offWorker?.();
 			release();
 			useApp.setState({ voiceSessionId: undefined, voiceCapability: undefined });
 		},
@@ -633,6 +646,13 @@ export const useApp = create<AppState>((set, get) => ({
 					const key = event.fatal ? "notifications.backendRestarting" : "notifications.backendError";
 					toast.error(t(key, { error: event.message }), { id: `backend-error:${event.message}` });
 				}
+				if (event.type === "worker_changed" && event.worker.ready) {
+					void get().refreshProjects();
+					if (event.worker.slot === 0) {
+						void get().refreshModels();
+						void get().refreshOnboarding();
+					}
+				}
 				if (event.type === "providers_changed") void get().refreshModels();
 				if (event.type === "onboarding_changed") void get().refreshOnboarding();
 				if (event.type === "projects_changed") void get().refreshProjects();
@@ -723,8 +743,10 @@ export const useApp = create<AppState>((set, get) => ({
 							applyList(sessions);
 						});
 					} else void refresh.refresh();
-					void get().refreshModels();
-					void get().refreshOnboarding();
+					if (!connection.workers?.some((worker) => worker.slot === 0 && !worker.ready)) {
+						void get().refreshModels();
+						void get().refreshOnboarding();
+					}
 					void get().refreshProjects();
 					void restoreLastSession(connection.environment.id);
 				}
@@ -1150,6 +1172,7 @@ export const useApp = create<AppState>((set, get) => ({
 			const sessionId = targetSessionId ?? (await activeLoadedSessionId(true));
 			const c = client;
 			if (c?.connection.status !== "connected" || !sessionId) throw new Error(t("notifications.connectToSend"));
+			if (mirror?.isSyncing(sessionId)) throw new Error(t("gui.errors.syncing"));
 			release = retention?.hold(sessionId);
 			const clientMessageId = crypto.randomUUID();
 			const state = get().sessionStates[sessionId];
@@ -1163,6 +1186,7 @@ export const useApp = create<AppState>((set, get) => ({
 					images?.length ?? 0,
 				);
 				if (c !== client || c.connection !== connection) throw new Error(t("notifications.connectToSend"));
+				if (mirror?.isSyncing(sessionId)) throw new Error(t("gui.errors.syncing"));
 				if (routed.kind === "blocked") throw new Error(t("subagents.externalBlocked"));
 				if (routed.kind === "mention") {
 					if (
@@ -1202,9 +1226,12 @@ export const useApp = create<AppState>((set, get) => ({
 				throw error;
 			}
 		} catch (error) {
-			// Lost after the request went out: the backend may have run it. Never resend automatically
-			// (clientMessageId dedup does not outlive the session instance); let the user check first.
-			if (error instanceof AgentClientError && (error.code === "disconnected" || error.code === "timeout"))
+			// The request may already have committed when the connection or its worker failed.
+			// Never automatically submit the prompt again.
+			if (
+				error instanceof AgentClientError &&
+				(error.code === "disconnected" || error.code === "timeout" || error.code === "unavailable")
+			)
 				toast.warning(t("composer.resultUnknown"), { duration: 10_000 });
 			else toast.error(errorMessage(error));
 			throw error;

@@ -78,6 +78,8 @@ export const MIN_PROTOCOL_VERSION = 5;
  * - "providers.multiAccount": plugin accounts can be added (`accounts.add`) and renamed or removed
  *   (`accounts.rename / remove`, `ProviderInfo.baseProvider / accountLabel / multiAccount`). Each account is
  *   its own provider instance whose models are `<account provider id>/<model id>`. There is no account pool.
+ * - "sessions.worker.v1": multi-worker connections survive individual restarts. Developer clients use
+ *   welcome.workers and worker_changed to reopen affected sessions and discard previous generations.
  * - "sessions.tree": visual session tree inspection, navigation (`sessions.getTree`,
  *   `sessions.navigateTree`), entry bookmarking (`sessions.setEntryLabel`), and cloning from a
  *   specific leaf (`sessions.clone { leafId }`).
@@ -95,6 +97,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   Does not imply support for the legacy mode settings or agent access.
  */
 export type Capability =
+	| "sessions.worker.v1"
 	| "sync.chord.v1"
 	| "collaboration.roles"
 	| "collaboration.owner"
@@ -1540,7 +1543,21 @@ export type SessionEvent =
 	/** Replace the whole state (used after operations that rebuild history, e.g. compaction). */
 	| { type: "reset"; state: SessionState };
 
+/** Sequence numbers are local to an execution process. Generation changes on loss, before recovery. */
+export interface WorkerState {
+	slot: number;
+	generation: string;
+	ready: boolean;
+}
+
+/** Legacy ids live on worker zero. Child ids inherit the prefix of the parent. */
+export function sessionWorker(sessionId: string): number {
+	return Number(/^w([1-9]\d*)-c/.exec(sessionId)?.[1] ?? 0);
+}
+
 export interface SessionEventEnvelope {
+	/** Live frames only. A Chord watch may still deliver a previous generation's buffered tail. */
+	workerGeneration?: string;
 	sessionId: string;
 	seq: number;
 	event: SessionEvent;
@@ -1575,6 +1592,7 @@ export type LiveVoiceFrame =
 	| { kind: "task"; id: string; text: string };
 /** Events outside session transcripts. */
 export type GlobalEvent =
+	| { type: "worker_changed"; worker: WorkerState }
 	| { type: "live_voice"; callId: string; frame: LiveVoiceFrame }
 	| { type: "ai_services_changed" }
 	| SystemNotificationEvent
@@ -2662,6 +2680,7 @@ export type MethodResult<M extends MethodName> = Methods[M]["result"];
 export type TranscriptionSource = "chatgpt" | "openai" | "xai" | "gemini" | "siliconflow" | "zhipu" | "groq" | "custom";
 
 export type ErrorCode =
+	| "unavailable"
 	| "unauthorized"
 	| "protocol_mismatch"
 	| "bad_request"
@@ -2720,6 +2739,8 @@ export type ServerFrame =
 			 * seq numbers began again and loaded sessions are gone. Absent on older backends.
 			 */
 			instanceId?: string;
+			/** Only developers negotiating per-worker recovery receive the worker directory. */
+			workers?: WorkerState[];
 			/** Absent on older backends: none. Unknown entries are ignored. */
 			capabilities?: string[];
 			/** The person this connection signed in as (capability "users"); details come from users.list. */

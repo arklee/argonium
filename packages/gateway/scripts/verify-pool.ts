@@ -1,4 +1,4 @@
-/** Two real execution processes, two Chord mirrors and a project-scoped member. Uses only temporary data. */
+/** Real worker crashes with Chord and direct mirrors, a legacy socket and a project-scoped member. Uses only temporary data. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -7,8 +7,15 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SessionMirror, type SessionSummary, type SharedView, WebSocketAgentClient } from "@argonium/shared";
+import {
+	PROTOCOL_VERSION,
+	SessionMirror,
+	type SessionSummary,
+	type SharedView,
+	WebSocketAgentClient,
+} from "@argonium/shared";
 import WebSocket from "ws";
+import { acquireStorageLock } from "../src/runtime/storage-lock.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "argonium-pool-")));
 const primary = join(root, "primary");
@@ -19,6 +26,8 @@ const entry = process.env.ARGONIUM_VERIFY_BUNDLE ?? join(import.meta.dirname, ".
 
 const instance = (client: WebSocketAgentClient) =>
 	client.connection.status === "connected" ? client.connection.instanceId : undefined;
+const worker = (client: WebSocketAgentClient, slot: number) =>
+	client.connection.status === "connected" ? client.connection.workers?.find((w) => w.slot === slot) : undefined;
 
 function pool(count?: number) {
 	const gateway = spawn(
@@ -92,7 +101,7 @@ function pool(count?: number) {
 			await sleep(30);
 		}
 	}
-	async function connect(name: string, credential: string = token) {
+	async function connect(name: string, credential: string = token, chord = true) {
 		await until("pool startup", () => !!port && workers.size === (count ?? 2));
 		assert.equal(new Set(workers.values()).size, workers.size);
 		const client = new WebSocketAgentClient({
@@ -100,7 +109,7 @@ function pool(count?: number) {
 			token: credential,
 			clientName: name,
 			requestTimeoutMs: 10_000,
-			loadSync: () => import("@argonium/shared/chord"),
+			loadSync: chord ? () => import("@argonium/shared/chord") : undefined,
 			WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
 		});
 		clients.push(client);
@@ -112,7 +121,7 @@ function pool(count?: number) {
 			stop = undefined;
 			sessions = undefined;
 			shared = undefined;
-			if (state.status !== "connected") return;
+			if (state.status !== "connected" || !chord) return;
 			if (!client.sync) {
 				failure = new Error(`${name} did not negotiate Chord`);
 				return;
@@ -149,6 +158,23 @@ function pool(count?: number) {
 		until,
 		connect,
 		close,
+		health: async () => (await fetch(`http://127.0.0.1:${port}/healthz`)).status,
+		async legacy() {
+			// An old client cannot distinguish a new worker from the previous writer.
+			const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+			const signal = AbortSignal.timeout(5_000);
+			await once(socket, "open", { signal });
+			const welcome = once(socket, "message", { signal });
+			socket.send(JSON.stringify({ kind: "hello", clientName: "Legacy", token, protocolVersion: PROTOCOL_VERSION }));
+			const frame = JSON.parse(String((await welcome)[0]));
+			assert.equal(frame.kind, "welcome");
+			assert.equal(frame.workers, undefined);
+			let closed: number | undefined;
+			socket.once("close", (code) => {
+				closed = code;
+			});
+			return () => closed;
+		},
 		async pair(owner: WebSocketAgentClient) {
 			const { code } = await owner.request("devices.createPairing", {
 				newUser: { name: "Reader", projects: [secondary] },
@@ -175,11 +201,12 @@ async function originalSession() {
 }
 
 async function exercise(original: string) {
-	const { connect, pair, workers, starts, until, close } = pool(2);
+	const { connect, pair, workers, starts, until, close, legacy, health } = pool(2);
 	try {
-		const [a, b] = await Promise.all([connect("A"), connect("B")]);
+		const [a, b, plain] = await Promise.all([connect("A"), connect("B"), connect("Direct", token, false)]);
 		const full = new SessionMirror(a.client);
 		const paged = new SessionMirror(b.client, { paged: true });
+		const direct = new SessionMirror(plain.client);
 		const first = await full.open(original);
 		assert.equal(first.sessionPath, original);
 		const second = await paged.create({ cwd: secondary });
@@ -191,9 +218,14 @@ async function exercise(original: string) {
 			drafts.sessions.map((item) => item.sessionId),
 			[second.sessionId],
 		);
-		await Promise.all([paged.open(first.sessionPath), full.open(second.sessionPath)]);
+		await Promise.all([
+			paged.open(first.sessionPath),
+			full.open(second.sessionPath),
+			direct.open(first.sessionPath),
+			direct.open(second.sessionPath),
+		]);
 		const ids = [first.sessionId, second.sessionId];
-		const mirrors = [full, paged];
+		const mirrors = [full, paged, direct];
 		const listed = () =>
 			[a, b].every(({ sessions }) => {
 				const list = sessions();
@@ -250,58 +282,144 @@ async function exercise(original: string) {
 		await until("secondary approval", waiting);
 		const interactionId = full.get(sessionId)!.pendingInteractions[0]!.id;
 		assert.equal(starts.length, 2);
+		const owners = [a.client, b.client, plain.client];
+		const clients = [...owners, member.client];
+		const before = instance(a.client);
+		const subscriptions = clients.map((client) => client.sync);
+		const transitions: string[] = [];
+		for (const client of clients) client.onConnectionChange((state) => transitions.push(state.status));
+		assert(member.client.connection.status === "connected" && !member.client.connection.workers);
+		assert(owners.every((client) => ids.every((_, slot) => worker(client, slot)?.ready)));
 		async function crash(slot: 0 | 1) {
-			const before = instance(a.client);
+			const legacyCloseCode = await legacy();
 			const oldStarts = starts.length;
 			const survivor = workers.get(1 - slot)!;
 			const victim = workers.get(slot)!;
-			const stale = mirrors.map((mirror) => ids.map((id) => mirror.get(id)));
+			const affected = ids[slot]!;
+			const healthy = ids[1 - slot]!;
+			const generation = worker(a.client, slot)!.generation;
+			const sibling = worker(a.client, 1 - slot)!;
+			const stale = mirrors.map((mirror) => mirror.get(affected));
+			let intact = mirrors.map((mirror) => mirror.get(healthy));
+			// Hold the replacement at Chord's storage lock until all degraded-mode checks finish.
+			const lock = acquireStorageLock(slot ? join(root, "home", "workers", "1") : join(root, "home"));
 			process.kill(victim, "SIGKILL");
-			await until(`replacement of slot ${slot} and reconnect`, () => {
-				const current = instance(a.client);
-				return (
-					workers.get(slot) !== victim &&
-					!!current &&
-					current !== before &&
-					instance(b.client) === current &&
-					instance(member.client) === current
+			const release = await lock;
+			let late: Awaited<ReturnType<typeof connect>>;
+			try {
+				await until(
+					`slot ${slot} unavailable`,
+					() =>
+						legacyCloseCode() !== undefined &&
+						owners.every((client) => worker(client, slot)?.ready === false) &&
+						mirrors.every((mirror) => mirror.isSyncing(affected)),
 				);
-			});
+				assert.equal(legacyCloseCode(), 1012);
+				assert.equal(await health(), 503);
+				for (const [i, mirror] of mirrors.entries()) {
+					assert.equal(mirror.get(affected), stale[i]);
+					assert.equal(mirror.get(healthy), intact[i]);
+					assert(!mirror.isSyncing(healthy));
+				}
+				await assert.rejects(a.client.request("sessions.rename", { sessionId: affected, name: "Must not apply" }), {
+					code: "unavailable",
+				});
+				late = await connect("Joined during recovery");
+				late.client.onConnectionChange((state) => transitions.push(state.status));
+				assert.equal(instance(late.client), before);
+				assert.equal(worker(late.client, slot)?.ready, false);
+				const list = await late.client.request("sessions.list", {});
+				assert.deepEqual(list.sessions.map((s) => s.sessionId).sort(), ids);
+				const { projects } = await late.client.request("projects.list", {});
+				for (const cwd of [primary, secondary]) assert(projects.some((project) => project.cwd === cwd));
+				await until("cached and live summaries during recovery", () => late.sessions()?.length === 2 && listed());
+				if (slot === 1) {
+					await until("withdraw unavailable transcript", () => member.shared()?.unavailable === true);
+					assert.deepEqual(member.shared(), { sessions: [], detail: null, unavailable: true });
+					await assert.rejects(full.create({ cwd: secondary }), { code: "unavailable" });
+					const text = "During worker recovery";
+					await late.client.request("sessions.prompt", { sessionId: healthy, clientMessageId: randomUUID(), text });
+					await until("healthy prompt during recovery", () =>
+						mirrors.every((mirror) => {
+							const state = mirror.get(healthy);
+							return state?.status === "idle" && state.items.some((item) => item.kind === "user" && item.text === text);
+						}),
+					);
+				} else {
+					const name = "Approval still pending";
+					await late.client.request("sessions.rename", { sessionId: healthy, name });
+					await until(
+						"live authorized updates during recovery",
+						() =>
+							isolated() &&
+							member.shared()?.detail?.title === name &&
+							[a, b, late].every(({ sessions }) => sessions()?.some((s) => s.sessionId === healthy && s.name === name)),
+					);
+					assert(waiting());
+					await a.client.request("sessions.prompt", command);
+					const reply = await b.client.request("interactions.respond", {
+						sessionId,
+						interactionId,
+						response: { decision: "allow" },
+					});
+					assert(reply.accepted);
+					await until("approval applied once", () =>
+						mirrors.every((mirror) => mirror.get(sessionId)?.status === "idle"),
+					);
+					assert.equal(readFileSync(join(secondary, "runs.txt"), "utf8").trim(), "approved");
+				}
+				intact = mirrors.map((mirror) => mirror.get(healthy));
+			} finally {
+				await release();
+			}
+			await until(`replacement of slot ${slot}`, () => workers.get(slot) !== victim);
 			assert.equal(workers.get(1 - slot), survivor);
 			assert.deepEqual(starts.slice(oldStarts), [slot]);
 			process.kill(survivor, 0);
 			await until(
-				"automatic resubscription to both shards",
+				"automatic recovery of affected mirrors",
 				() =>
 					listed() &&
 					isolated() &&
-					waiting() &&
-					mirrors.every((mirror, i) =>
-						ids.every((id, j) => !!mirror.get(id) && mirror.get(id) !== stale[i]![j] && !mirror.isSyncing(id)),
+					(slot === 1 ? waiting() : mirrors.every((mirror) => mirror.get(sessionId)?.status === "idle")) &&
+					worker(late.client, slot)?.ready === true &&
+					late.sessions()?.length === 2 &&
+					mirrors.every(
+						(mirror, i) => !!mirror.get(affected) && mirror.get(affected) !== stale[i] && !mirror.isSyncing(affected),
 					),
 			);
-			for (const mirror of mirrors) assert.equal(mirror.get(sessionId)!.pendingInteractions[0]!.id, interactionId);
+			assert.equal(await health(), 200);
+			const restored = await late.client.request("sessions.list", {});
+			assert(!restored.sessions.some((session) => session.name === "Must not apply"));
+			await assert.rejects(member.client.request("collaboration.read", { sessionId: first.sessionId }), {
+				code: "forbidden",
+			});
+			assert.deepEqual(transitions, []);
+			for (const [i, client] of clients.entries()) {
+				assert.equal(instance(client), before);
+				assert.equal(client.sync, subscriptions[i]);
+			}
+			for (const client of [...owners, late.client]) {
+				assert(worker(client, slot)?.ready);
+				assert.notEqual(worker(client, slot)?.generation, generation);
+				assert.deepEqual(worker(client, 1 - slot), sibling);
+			}
+			late.client.close();
+			for (const [i, mirror] of mirrors.entries()) {
+				assert.equal(mirror.get(healthy), intact[i]);
+				if (slot === 1) assert.equal(mirror.get(sessionId)!.pendingInteractions[0]!.id, interactionId);
+				else assert.equal(mirror.get(sessionId)!.pendingInteractions.length, 0);
+			}
 		}
-		// First restore a pending approval from Durable, then ensure it survives a sibling crash too.
+		// First restore a pending approval from Durable, then resolve it while the other worker is down.
 		await crash(1);
 		await crash(0);
-		await a.client.request("sessions.prompt", command);
-		const reply = await b.client.request("interactions.respond", {
-			sessionId,
-			interactionId,
-			response: { decision: "allow" },
-		});
-		assert(reply.accepted);
-		await until("approval applied once", () => mirrors.every((mirror) => mirror.get(sessionId)?.status === "idle"));
-		assert.equal(readFileSync(join(secondary, "runs.txt"), "utf8").trim(), "approved");
 		await b.client.request("sessions.rename", { sessionId: first.sessionId, name: "Survived" });
 		await until(
 			"updates from surviving Worker",
 			() => !!a.sessions()?.some((s) => s.sessionId === first.sessionId && s.name === "Survived"),
 		);
-		console.log(
-			"PASS  Each crashed slot restarted alone, restored approvals, cross-project authorization and Chord reconnect",
-		);
+		console.log("PASS  Healthy writes, new logins and selective mirror recovery without reconnecting modern clients");
 		return { first: first.sessionPath, second: second.sessionPath, credential };
 	} finally {
 		await close();
@@ -322,7 +440,7 @@ try {
 		assert.equal(b.cwd, secondary);
 		assert.deepEqual(
 			a.items.filter((item) => item.kind === "user").map((item) => item.text),
-			["Project 0"],
+			["Project 0", "During worker recovery"],
 		);
 		assert.deepEqual(
 			b.items.filter((item) => item.kind === "user").map((item) => item.text),

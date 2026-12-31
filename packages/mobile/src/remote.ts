@@ -109,6 +109,10 @@ export class Remote {
 				this.onChange();
 			}),
 			client.onGlobalEvent((event) => {
+				if (event.type === "worker_changed" && event.worker.ready) {
+					this.projects = undefined;
+					if (event.worker.slot === 0) void this.refreshModels();
+				}
 				if (event.type === "providers_changed") void this.refreshModels();
 				if (event.type === "projects_changed") this.projects = undefined;
 				if (event.type === "sessions_changed" || event.type === "projects_changed") void this.refresh();

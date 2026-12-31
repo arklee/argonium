@@ -654,7 +654,7 @@ export const en = {
 		steerQueueTooltip: "Deliver queued messages during the current task, when the agent can next accept them",
 		stop: "Stop (Esc)",
 		resultUnknown:
-			"The connection dropped while sending. The message may have arrived — check the conversation after reconnecting before sending it again.",
+			"Delivery is uncertain. Wait for the conversation to sync and check your messages before sending again.",
 		unsupportedCommand: "/{{command}} is a pi terminal command and is not available in Argonium yet",
 	},
 	gateways: {

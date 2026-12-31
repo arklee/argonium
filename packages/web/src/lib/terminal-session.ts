@@ -32,6 +32,14 @@ export function watchTerminals(
 	// a late rename or close response must not overwrite a newer snapshot.
 	const stop = client.onGlobalEvent((event) => {
 		if (event.type === "terminals_changed" && event.cwd === cwd) void refresh();
+		// All manual PTYs belong to the primary. A replacement cannot inherit them.
+		if (event.type === "worker_changed" && event.worker.slot === 0 && current()) {
+			if (event.worker.ready) void refresh();
+			else {
+				revision++;
+				view.update([]);
+			}
+		}
 	});
 	void refresh();
 	function failed(error: unknown) {

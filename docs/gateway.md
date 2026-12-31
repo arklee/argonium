@@ -18,7 +18,7 @@
 
 - [Gateway](../packages/gateway/src/gateway.ts) 持有 HTTP、WebSocket、Relay、设备和用户目录。[权限检查](../packages/gateway/src/device-methods.ts)在请求分发前执行。设备令牌留在 Gateway，执行端接收网关生成的连接标识和用户权限快照。两端使用同一系统账号，进程隔离不提供额外沙箱。
 - [执行层](../packages/gateway/src/runtime/execution.ts) 独占 Durable、会话索引、模型、工具、工作区和审批。网关与执行层分别对同一数据目录的身份文件和执行状态[加锁](../packages/gateway/src/runtime/storage-lock.ts)，避免重启时同时写库或重复清理后台任务。
-- [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口，更新 `instanceId` 并断开旧客户端。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
+- [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口。单 Worker 模式下网关更新 `instanceId` 并断开客户端，多 Worker 模式支持按进程恢复。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
 - 多端通过 [Chord 订阅](sessions.md#chord-多端订阅)接收更新，继续使用 SessionMirror 的快照和补读机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
 
 用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、新旧客户端并存、断线重连、重复提交、审批竞争、共享内容更新、私人问答隔离、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。
@@ -33,10 +33,11 @@ ARGONIUM_HOME="$HOME/.argonium-pool-dev" ARGONIUM_EXECUTION=worker ARGONIUM_WORK
 
 - **项目分配**。0 号 Worker 继续打开原来的 `argonium.sqlite`，保留原会话路径和无文件夹会话。其他 Worker 各自使用 `workers/<编号>/` 下的数据库、任务日志、计划和编辑记录。每个库各有一个 Chord 进程锁和一个 Durable Harness。启动时从完整索引恢复项目归属，包含空草稿。新项目分给项目数最少的 Worker，原项目、复制、分叉和子代理留在原库。
 - **统一访问**。[路由](../packages/gateway/src/runtime/pool.ts)按会话 ID 选择进程，合并各库的会话、项目和已授权的共享列表。0 号管理全局配置、人工终端、上传和 Magpie 插件。使用 Magpie 默认模型的新项目固定分给 0 号，其他 Worker 上已有的项目需要使用常规模型。设置写入在锁内重读，临时项目信任只在进程间同步，不写入磁盘。
-- **故障恢复**。每个 Worker 有独立的 Chord IPC 连接和重启退避。只重启失效的进程，其他 Worker 继续执行任务。恢复期间网关暂停接受新连接，所有客户端重连后重新订阅。网关不向其他进程重发在途写请求。整个网关退出时一并关闭所有子进程。
+- **故障恢复**。每个 Worker 有独立的 Chord IPC 连接和重启退避。协商 `sessions.worker.v1` 的客户端保持连接，健康进程上的会话可以继续收发消息和处理审批。只要还有一个进程可用，支持该能力的新客户端也能登录。旧客户端收到 1012 断开通知，等全部进程恢复后重连。整个网关退出时一并关闭所有子进程。
+- **恢复期间的限制**。故障库的请求返回 `unavailable`，不会改投其他库或重发在途写入。开发者列表暂时沿用该库最近一次完整查询的摘要。成员只能看到在线库中仍有权访问的对话。跨库设置、项目信任和完整引用统计需要所有进程在线。0 号离线还会影响创建会话、模型列表和人工终端。0 号恢复后需手动新开终端。
 - **扩容与回退**。`ARGONIUM_WORKERS` 接受 1–8 的整数。多库启动成功后，`workers/pool.json` 记录数量。以后用 `worker` 模式启动可省略数量，也可以调大后重启。当前不自动迁移旧会话或合库，直接减少数量、改用单库模式或缺少已登记数据库会拒绝启动。备份时先停网关，再复制整个数据目录。
 
-用 `bun run verify:pool` 验证从单库到多库、两端同步、交替终止两个进程、审批恢复、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
+用 `bun run verify:pool` 验证从单库到多库、多端同步、交替终止两个进程、故障期间登录和审批、成员权限、旧客户端重连、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
 
 ## 谁可以做什么
 

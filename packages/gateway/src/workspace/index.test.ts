@@ -42,7 +42,7 @@ function setup(extra: Partial<WorkspaceDeps> = {}) {
 
 function connect() {
 	const frames: ServerFrame[] = [];
-	const closers: (() => void)[] = [];
+	const closers = new Set<() => void>();
 	const client: ClientConnection = {
 		id: "test",
 		name: "test",
@@ -50,13 +50,17 @@ function connect() {
 		attached: new Set(),
 		via: "direct",
 		send: (frame) => void frames.push(frame),
-		onClose: (listener) => void closers.push(listener),
+		onClose(listener) {
+			closers.add(listener);
+			return () => void closers.delete(listener);
+		},
 	};
 	return {
 		client,
 		frames,
 		close: () => {
-			for (const listener of closers.splice(0)) listener();
+			for (const listener of closers) listener();
+			closers.clear();
 		},
 	};
 }

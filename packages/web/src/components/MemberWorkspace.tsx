@@ -206,6 +206,14 @@ export function MemberWorkspace() {
 		if (sync) {
 			const off = sync.onShared(({ sessions, detail, unavailable }) => {
 				if (client.connection !== connection) return;
+				// Keep the selection while its worker restarts. Other conversations remain selectable.
+				if (unavailable && !detail && requested.current && !sessions.some((s) => s.sessionId === requested.current)) {
+					current.current++;
+					setList(sessions);
+					setError(true);
+					setTranscript(undefined);
+					return;
+				}
 				const id = applyList(sessions, detail?.sessionId);
 				// A prior selection can still arrive while the next conversation is opening.
 				if (detail && detail.sessionId !== id) return;

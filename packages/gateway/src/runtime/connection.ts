@@ -9,9 +9,16 @@ import { Delivery, Execution, GatewayHost, type Push, type Response, WorkerHost 
 import type { ExecutionEndpoint, ExecutionInfo, Refresh } from "./execution.ts";
 
 /** One gateway host per execution generation. Never rebind an old call to a replacement writer. */
-export function executionConnection(link: Link, users: UserStore, endpoint: ExecutionEndpoint, lost: () => void) {
+export function executionConnection(
+	link: Link,
+	users: UserStore,
+	endpoint: ExecutionEndpoint,
+	lost: () => void,
+	generation?: string,
+) {
 	const host = createHost({ address: GatewayHost(), principal: { kind: "gateway" }, onError: log });
 	const clients = new Map<string, ClientConnection>();
+	const removeListeners = new Map<string, () => void>();
 	const registered = new WeakMap<ClientConnection, Promise<unknown>>();
 	let synchronized: Promise<unknown> | undefined;
 	let remote: Reference<typeof Execution> | undefined;
@@ -36,6 +43,7 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 					endpoint.broadcastGlobalEvent(message.global);
 					return null;
 				}
+				if (generation && message.frame.kind === "session_event") message.frame.envelope.workerGeneration = generation;
 				for (const id of message.recipients) {
 					const client = clients.get(id);
 					if (!client || (message.frame.kind === "session_event" && !isAdmin(users.get(client.userId)))) continue;
@@ -70,10 +78,18 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 		// Wait only for identity changes. A pending prompt must never block its approval.
 		await registered.get(client);
 		await synchronized;
-		if (!active || !clients.has(client.id)) throw new Error("Execution unavailable");
-		const result: Response = JSON.parse(
-			await remote!.request({ connection: client.id, name, params: JSON.stringify(params) }, context),
-		);
+		const unavailable = () => new RequestError("unavailable", "Execution worker is restarting");
+		if (!active || !clients.has(client.id)) throw unavailable();
+		let result: Response;
+		try {
+			result = JSON.parse(
+				await remote!.request({ connection: client.id, name, params: JSON.stringify(params) }, context),
+			);
+		} catch (error) {
+			if (!active) throw unavailable();
+			throw error;
+		}
+		if (!active) throw unavailable();
 		if (result.ok) return result.value;
 		// The public server redacts untyped errors for members.
 		if (result.internal) throw new Error(result.error.message);
@@ -105,13 +121,16 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 			await remote!.refresh(JSON.stringify(change), context);
 		},
 		connected(client: ClientConnection) {
+			if (!active || client.closed || clients.has(client.id)) return;
 			const { id, name, userId, deviceId, via, loopback, localDesktop } = client;
 			const identity: ClientIdentity = { id, name, userId, deviceId, via, loopback, localDesktop };
 			clients.set(id, client);
 			registered.set(client, remote!.connectClient(JSON.stringify(identity), context).catch(fail));
-			client.onClose(() => {
+			const remove = client.onClose(() => {
+				removeListeners.delete(id);
 				if (clients.delete(id) && active) void remote!.disconnectClient(id, context).catch(fail);
 			});
+			removeListeners.set(id, remove);
 		},
 		updateUsers() {
 			synchronized = remote!.updateUsers(JSON.stringify(users.list()), context).catch(fail);
@@ -121,6 +140,8 @@ export function executionConnection(link: Link, users: UserStore, endpoint: Exec
 			const graceful = active && remote;
 			active = false;
 			clients.clear();
+			for (const remove of removeListeners.values()) remove();
+			removeListeners.clear();
 			try {
 				if (graceful) await graceful.shutdown(context);
 			} finally {

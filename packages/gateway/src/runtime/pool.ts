@@ -1,13 +1,20 @@
-import type { MethodName, MethodResult, SharedConversation } from "@argonium/shared";
-import type { GatewayConfig } from "../config.ts";
+import { type MethodName, type MethodResult, type SharedConversation, sessionWorker } from "@argonium/shared";
+import { type GatewayConfig, log } from "../config.ts";
 import { projectKey } from "../devices.ts";
 import { canonical } from "../exec/policy.ts";
 import { RequestError, type RequestHandler } from "../server.ts";
+import type { TemporaryTrust } from "../settings.ts";
 import type { executionConnection } from "./connection.ts";
 import type { Refresh } from "./execution.ts";
 
 type Peer = Pick<ReturnType<typeof executionConnection>, "handle" | "projectTarget" | "temporaryTrust" | "refresh">;
 type Params = Record<string, unknown>;
+type ListMethod = "sessions.list" | "projects.list" | "collaboration.list";
+type Summaries<M extends ListMethod> = { order: number; value: MethodResult<M> }[];
+
+function unavailable() {
+	return new RequestError("unavailable", "Execution worker is restarting");
+}
 
 // Only use fields the actual handler uses. A sessionId added to a configuration or path RPC cannot
 // divert a global write or override the path. Subagent ids share their parent's prefix.
@@ -41,7 +48,7 @@ export function sessionSlot(method: MethodName, params: Params) {
 			if (method.startsWith("sessions.") && method !== "sessions.create" && method !== "sessions.list")
 				id = params.sessionId;
 	}
-	return typeof id === "string" ? Number(/^w([1-9]\d*)-c/.exec(id)?.[1] ?? 0) : 0;
+	return typeof id === "string" ? sessionWorker(id) : 0;
 }
 
 /** Durable session ids are authoritative. The affinity map only places new conversations.
@@ -67,7 +74,8 @@ export function projectPlacement(projects: string[][]) {
 }
 
 function refreshAfter(method: MethodName, params: Params): Refresh | undefined {
-	if (method === "settings.update" || method === "sessions.revokePermission") return { kind: "settings" };
+	if (method === "settings.update" || (method === "sessions.revokePermission" && params.scope !== "session"))
+		return { kind: "settings" };
 	if (
 		method === "models.setDefaults" ||
 		method === "sessions.setThinkingLevel" ||
@@ -87,34 +95,114 @@ function refreshAfter(method: MethodName, params: Params): Refresh | undefined {
 export function poolRouter(
 	config: GatewayConfig,
 	place: (cwd: string, primaryOnly: boolean) => number,
-	snapshot: () => Peer[],
-	rememberTrust: (entries: Awaited<ReturnType<Peer["temporaryTrust"]>>) => void,
+	snapshot: () => (Peer | undefined)[],
+	rememberTrust: (entries: TemporaryTrust) => void,
 ): RequestHandler {
+	// Only developers can read these two indexes. Never retain a member's authorized view.
+	const sessionsBySlot: Summaries<"sessions.list"> = [];
+	const projectsBySlot: Summaries<"projects.list"> = [];
+	let order = 0;
+	let trust: TemporaryTrust = config.shard?.trust ?? [];
+	let trustQueue: Promise<unknown> = Promise.resolve();
+
+	async function refresh(method: MethodName, change: Refresh, except?: number) {
+		// The original write may have committed. Don't encourage a client to repeat it on a refresh failure.
+		await Promise.all(
+			snapshot().map(async (peer, index) => {
+				if (!peer || except === index) return;
+				try {
+					await peer.refresh(change);
+				} catch (error) {
+					log(`Worker ${index} refresh failed after ${method}`, error);
+				}
+			}),
+		);
+	}
+
 	return async (method, raw, client) => {
-		// Pin all parts of a call to one set of generations. A failed write is never resent on a replacement.
-		const peers = snapshot();
-		const primary = peers[0]!;
+		// Pin the original request to one set of generations. Never resend a write on a replacement.
+		const peers = snapshot().slice();
 		const params = raw as Params;
-		const all = <M extends MethodName>(name: M) =>
-			Promise.all(peers.map((peer) => peer.handle(name, params, client) as Promise<MethodResult<M>>));
+		async function onSlot<T>(slot: number, run: (peer: Peer) => Promise<T>) {
+			if (slot >= peers.length) throw new RequestError("not_found", "Unknown session worker");
+			const peer = peers[slot];
+			if (!peer || snapshot()[slot] !== peer) throw unavailable();
+			let result: T;
+			try {
+				result = await run(peer);
+			} catch (error) {
+				if (snapshot()[slot] !== peer) throw unavailable();
+				throw error;
+			}
+			if (snapshot()[slot] !== peer) throw unavailable();
+			return result;
+		}
+		const dispatch = (slot: number) => onSlot(slot, (peer) => peer.handle(method, params, client));
+
+		async function list<M extends ListMethod>(name: M, cache?: Summaries<M>) {
+			const complete = name !== "sessions.list" || (params.includeEmptyId === undefined && params.cwd === undefined);
+			const read = async (peer?: Peer) => {
+				if (!peer) return;
+				// Order individual reads, including re-reads on a replacement, before awaiting the reply.
+				const started = ++order;
+				const value = (await peer.handle(name, params, client)) as MethodResult<M>;
+				return { order: started, value };
+			};
+			const pending = peers.map(read);
+			for (;;) {
+				const results = await Promise.allSettled(pending);
+				// A peer can go away after its reply, while another worker is still reading.
+				// Only these side-effect-free queries may read again on the replacement.
+				const current = snapshot();
+				let changed = false;
+				for (const [slot, peer] of current.entries()) {
+					if (peers[slot] === peer) continue;
+					peers[slot] = peer;
+					pending[slot] = read(peer);
+					changed = true;
+				}
+				if (changed) continue;
+				const views: MethodResult<M>[] = [];
+				for (const [slot, result] of results.entries()) {
+					if (
+						result.status === "rejected" &&
+						!(result.reason instanceof RequestError && result.reason.code === "unavailable")
+					)
+						throw result.reason;
+					const previous = cache?.[slot];
+					let summary = result.status === "fulfilled" ? result.value : undefined;
+					if (cache && summary && complete) {
+						if (previous && previous.order > summary.order) summary = previous;
+						else cache[slot] = summary;
+					}
+					summary ??= previous;
+					if (summary) views.push(summary.value);
+				}
+				return views;
+			}
+		}
 		switch (method) {
 			case "sessions.list": {
-				const sessions = (await all(method)).flatMap((result) => result.sessions);
+				const sessions = (await list(method, sessionsBySlot)).flatMap((result) => result.sessions);
 				return { sessions: sessions.sort((a, b) => b.modifiedAt - a.modifiedAt) };
 			}
 			case "projects.list": {
 				const byPath = new Map<string, MethodResult<"projects.list">["projects"][number]>();
-				for (const { projects } of await all(method))
+				for (const { projects } of await list(method, projectsBySlot))
 					for (const project of projects) if (!byPath.has(project.cwd)) byPath.set(project.cwd, project);
 				return { projects: [...byPath.values()] };
 			}
 			case "providers.references": {
-				const results = await all(method);
+				if (peers.includes(undefined)) throw unavailable();
+				const results = (await Promise.all(
+					peers.map((_, slot) => dispatch(slot)),
+				)) as MethodResult<"providers.references">[];
+				if (snapshot().some((peer, slot) => peer !== peers[slot])) throw unavailable();
 				return { settings: results[0]!.settings, sessions: results.reduce((n, item) => n + (item.sessions ?? 0), 0) };
 			}
 			case "collaboration.list": {
 				// Workers already filtered this list against each user's project grants.
-				const sessions = (await all(method)).flatMap((result) => result.sessions) as (SharedConversation & {
+				const sessions = (await list(method)).flatMap((result) => result.sessions) as (SharedConversation & {
 					modifiedAt: number;
 				})[];
 				return {
@@ -122,10 +210,11 @@ export function poolRouter(
 				};
 			}
 			case "sessions.create": {
-				if ("folderless" in params) return primary.handle(method, params, client);
+				if ("folderless" in params) return dispatch(0);
 				const cwd = params.cwd ?? config.defaultCwd;
 				if (typeof cwd !== "string") throw new RequestError("bad_request", "Invalid project path");
-				const target = await primary.projectTarget(cwd, client.userId);
+				const target = await onSlot(0, (primary) => primary.projectTarget(cwd, client.userId));
+				if (snapshot()[0] !== peers[0]) throw unavailable();
 				if (target === "denied")
 					throw new RequestError("bad_request", "A project must be a directory outside managed chat folders.");
 				const id = place(cwd, target === "primary");
@@ -134,20 +223,51 @@ export function poolRouter(
 						"conflict",
 						"This project runs on a worker without Magpie. Choose a different default model.",
 					);
-				return peers[id]!.handle(method, params, client);
+				return dispatch(id);
 			}
 		}
 		const slot = sessionSlot(method, params);
-		const peer = peers[slot];
-		if (!peer) throw new RequestError("not_found", "Unknown session worker");
-		const result = await peer.handle(method, params, client);
-		let change = refreshAfter(method, params);
+		const change = refreshAfter(method, params);
+		if ((change || method === "projects.setTrust") && peers.includes(undefined)) throw unavailable();
 		if (method === "projects.setTrust") {
-			const entries = await primary.temporaryTrust();
-			rememberTrust(entries);
-			change = { kind: "trust", entries };
+			// Serialize the write, readback and fan-out so an older reply cannot restore a revoked grant.
+			const update = trustQueue.then(async () => {
+				if (snapshot().some((peer, index) => peer !== peers[index])) throw unavailable();
+				if (typeof params.cwd !== "string" || !params.cwd)
+					throw new RequestError("bad_request", "Invalid project path");
+				const key = projectKey(canonical(params.cwd));
+				const decisions = new Map(trust);
+				const previous = decisions.get(key);
+				const denying = params.decision === "deny" || params.decision === "deny_session";
+				if (previous?.allow && denying) {
+					// The primary may die after persisting a denial but before sending its new snapshot.
+					// Fail closed even if an earlier permanent grant also exists for this fingerprint.
+					decisions.set(key, { ...previous, allow: false });
+					trust = [...decisions];
+					rememberTrust(trust);
+				}
+				let confirmed = false;
+				try {
+					const result = await dispatch(0);
+					const entries = await onSlot(0, (primary) => primary.temporaryTrust());
+					// A failed refresh may have left other grants stale on the primary.
+					const decision = new Map(entries).get(key);
+					if (denying && decision?.allow) throw new RequestError("conflict", "Project access is still granted.");
+					if (decision) decisions.set(key, decision);
+					else decisions.delete(key);
+					trust = [...decisions];
+					rememberTrust(trust);
+					confirmed = true;
+					return result;
+				} finally {
+					await refresh(method, { kind: "trust", entries: trust }, confirmed ? 0 : undefined);
+				}
+			});
+			trustQueue = update.catch(() => {});
+			return update;
 		}
-		if (change) await Promise.all(peers.filter((other) => other !== peer).map((other) => other.refresh(change)));
+		const result = await dispatch(slot);
+		if (change) await refresh(method, change, slot);
 		return result;
 	};
 }

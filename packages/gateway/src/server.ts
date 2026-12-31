@@ -21,6 +21,7 @@ import {
 	type ServerFrame,
 	type SessionEventEnvelope,
 	type SessionState,
+	type WorkerState,
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
 import { serveWeb } from "../../server/web-assets.ts";
@@ -40,6 +41,7 @@ export interface ClientConnection {
 		receive(data: string): void;
 		publish(envelope: SessionEventEnvelope): void;
 		refresh(): void;
+		workerChanged(worker: WorkerState): void;
 	};
 	paged?: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
@@ -52,7 +54,7 @@ export interface ClientConnection {
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
 	/** Run when this client goes away, to drop what it subscribed to. */
-	onClose(listener: () => void): void;
+	onClose(listener: () => void): () => void;
 }
 
 export type ClientIdentity = Pick<
@@ -80,6 +82,7 @@ export function createConnection(identity: ClientIdentity, send: ClientConnectio
 		onClose(listener) {
 			if (closed) listener();
 			else listeners.add(listener);
+			return () => void listeners.delete(listener);
 		},
 		close() {
 			if (closed) return;
@@ -123,6 +126,7 @@ export interface GatewayServer {
 	connections(): ClientConnection[];
 	/** A replacement execution owner has a new replay sequence. Disconnect all old consumers. */
 	reset(): void;
+	workerChanged(worker: WorkerState): void;
 	broadcastSessionEvent(envelope: SessionEventEnvelope, previous: SessionState): void;
 	broadcastGlobalEvent(event: GlobalEvent): void;
 	listen(): Promise<void>;
@@ -137,6 +141,7 @@ export function createGatewayServer(options: {
 	desktopMethods: readonly MethodName[];
 	handle: RequestHandler;
 	ready?(): boolean;
+	workers?(): WorkerState[];
 	connected?(client: ClientConnection): void;
 	connectSync?(
 		client: ClientConnection,
@@ -147,6 +152,9 @@ export function createGatewayServer(options: {
 }): GatewayServer {
 	const { config, devices } = options;
 	let instanceId = randomUUID();
+	// Legacy clients only understand a single, gateway-wide replay epoch.
+	let legacyId = instanceId;
+	const selective = new WeakSet<ClientConnection>();
 	const clients = new Map<Transport, ReturnType<typeof createConnection>>();
 	const versions = new WeakMap<ClientConnection, string>();
 	const limiter = new AttemptLimiter();
@@ -247,7 +255,13 @@ export function createGatewayServer(options: {
 			}
 			if (!client) {
 				clearTimeout(helloTimer);
-				if (options.ready && !options.ready()) return transport.close(1012, "execution restarting");
+				const recovery =
+					frame.kind === "hello" &&
+					Array.isArray(frame.capabilities) &&
+					frame.capabilities.includes("sessions.worker.v1");
+				const workers = recovery ? options.workers?.() : undefined;
+				if (options.ready && !options.ready() && !workers?.some((worker) => worker.ready))
+					return transport.close(1012, "execution restarting");
 				const refuse = (message: string) => {
 					sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message } });
 					transport.close(4401, "unauthorized");
@@ -290,6 +304,7 @@ export function createGatewayServer(options: {
 				);
 				clients.set(transport, client);
 				versions.set(client, accessVersion(user)!);
+				if (workers) selective.add(client);
 				options.connected?.(client);
 				if (options.connectSync && Array.isArray(frame.capabilities) && frame.capabilities.includes("sync.chord.v1")) {
 					client.sync = options.connectSync(client, isAdmin(user), options.handle, () => {
@@ -317,12 +332,14 @@ export function createGatewayServer(options: {
 									sandbox: { supported: false },
 								}
 							: options.environment,
-					instanceId,
+					instanceId: workers ? instanceId : legacyId,
+					...(workers && role !== "member" ? { workers } : {}),
 					capabilities:
 						role === "member"
 							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member", ...sync]
 							: [
 									...sync,
+									...(workers ? ["sessions.worker.v1"] : []),
 									...(client.localDesktop ? options.desktopMethods : []),
 									...options.capabilities.filter(
 										(c) =>
@@ -430,8 +447,25 @@ export function createGatewayServer(options: {
 		http,
 		accept,
 		connections: () => [...clients.values()],
+		workerChanged(worker) {
+			if (!worker.ready) legacyId = randomUUID();
+			for (const [transport, client] of clients) {
+				if (!selective.has(client)) {
+					if (worker.ready) continue;
+					clients.delete(transport);
+					client.close();
+					transport.close(1012, "execution restarting");
+					continue;
+				}
+				const developer = isAdmin(devices.users.get(client.userId));
+				if (developer) client.send({ kind: "global_event", event: { type: "worker_changed", worker } });
+				// Member clients only see the resulting authorized view, never the worker directory.
+				if (client.sync) client.sync.workerChanged(worker);
+				else client.send({ kind: "global_event", event: { type: developer ? "sessions_changed" : "shared_changed" } });
+			}
+		},
 		reset() {
-			instanceId = randomUUID();
+			instanceId = legacyId = randomUUID();
 			for (const [transport, client] of clients) {
 				clients.delete(transport);
 				client.close();

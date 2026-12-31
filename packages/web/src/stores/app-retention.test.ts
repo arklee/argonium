@@ -345,3 +345,23 @@ it("drops developer snapshots and scheduled frames before reconnecting as a memb
 	expect(app().activeSessionId).toBeUndefined();
 	expect(calls.mock.calls.map(([name]) => name)).not.toContain("sessions.attach");
 });
+
+it("keeps capture on unrelated worker loss and refreshes primary services after recovery", async () => {
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	const call = new AbortController();
+	expect(reserveVoiceSession("0", call)).toBe(true);
+	function worker(slot: number, ready: boolean) {
+		for (const listener of globalEvents)
+			listener({ type: "worker_changed", worker: { slot, ready, generation: "next" } });
+	}
+	calls.mockClear();
+	worker(1, false);
+	worker(1, true);
+	expect(call.signal.aborted).toBe(false);
+	expect(calls.mock.calls.map(([method]) => method)).toEqual(["projects.list"]);
+	worker(0, false);
+	expect(call.signal.aborted).toBe(true);
+	worker(0, true);
+	expect(calls.mock.calls.map(([method]) => method)).toContain("models.list");
+});

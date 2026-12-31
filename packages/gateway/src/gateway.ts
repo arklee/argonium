@@ -74,7 +74,7 @@ async function listen(
 						config,
 						devices.users,
 						endpoint,
-						() => server?.reset(),
+						(worker) => (worker ? server?.workerChanged(worker) : server?.reset()),
 						startup,
 					)
 				: unavailable();
@@ -92,7 +92,12 @@ async function listen(
 			return execution.info.desktopMethods;
 		},
 		...("ready" in execution
-			? { ready: execution.ready, connected: execution.connected, connectSync: execution.connectSync }
+			? {
+					ready: execution.ready,
+					workers: execution.workers,
+					connected: execution.connected,
+					connectSync: execution.connectSync,
+				}
 			: {}),
 		handle: withAccess(devices, (method, params, client) =>
 			(isDeviceMethod(method) ? deviceHandler : execution.handle)(method, params, client),
