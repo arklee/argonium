@@ -1,6 +1,8 @@
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { GitStatus, MethodParams, MethodResult } from "@argonium/shared";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { processLock } from "@earendil-works/chord/workers";
 import { RequestError } from "../server.ts";
 import { gitDirs, gitStatus, runGit, validatePath, validateRoot } from "./git.ts";
 
@@ -113,14 +115,24 @@ async function apply(root: string, params: Write): Promise<MethodResult<"git.wri
 	return {};
 }
 
-export async function gitWrite(params: Write, recheck?: () => boolean): Promise<MethodResult<"git.write">> {
+export async function gitWrite(
+	params: Write,
+	recheck?: () => boolean,
+	shared = false,
+): Promise<MethodResult<"git.write">> {
 	validate(params);
 	const root = await validateRoot(params.repoRoot);
 	if (root !== params.repoRoot) throw new RequestError("conflict", "Repository path changed");
 	const common = await realpath((await gitDirs(root)).common);
-	const result = (pending.get(common) ?? Promise.resolve()).then(() => {
-		if (recheck && !recheck()) throw new RequestError("forbidden", "No longer authorized to modify this repository");
-		return apply(root, params);
+	const result = (pending.get(common) ?? Promise.resolve()).then(async () => {
+		// Different project paths and linked worktrees can share one Git common directory.
+		const lock = shared ? await processLock(`argonium:git:${common}`, BACKGROUND_CONTEXT) : undefined;
+		try {
+			if (recheck && !recheck()) throw new RequestError("forbidden", "No longer authorized to modify this repository");
+			return await apply(root, params);
+		} finally {
+			await lock?.release();
+		}
 	});
 	const tail = result.then(
 		() => {},

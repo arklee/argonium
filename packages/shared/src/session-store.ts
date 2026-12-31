@@ -4,17 +4,37 @@
  */
 
 import { type AgentClient, AgentClientError } from "./client.ts";
-import type { SessionEvent, SessionEventEnvelope, SessionSnapshot, SessionState } from "./protocol.ts";
+import {
+	type SessionEvent,
+	type SessionEventEnvelope,
+	type SessionSnapshot,
+	type SessionState,
+	sessionWorker,
+	type WorkerState,
+} from "./protocol.ts";
 import { applySessionEvent } from "./reducer.ts";
+
+interface Opening {
+	sessionId?: string;
+	sessionPath?: string;
+	/** A create or open by path does not know its id until the snapshot arrives. */
+	early?: Map<string, number>;
+	changedWorkers?: Set<number>;
+	gap?: boolean;
+}
 
 interface Tracked {
 	state: SessionState;
 	earlier?: Promise<boolean>;
 	seq: number;
 	resyncing: boolean;
+	/** The previous seq is invalid until a fresh snapshot arrives, even across another reconnect. */
+	needsSnapshot?: boolean;
 	unloaded?: boolean;
 	reopening?: Promise<SessionState>;
 	unloadedWhileReopening?: boolean;
+	/** A gap after the current read started requires one more read, even if the first was empty. */
+	gap?: boolean;
 	/** Events received while resyncing; applied after the snapshot when contiguous. */
 	buffered: SessionEventEnvelope[];
 }
@@ -28,26 +48,41 @@ export type SessionNotificationListener = (
 export class SessionMirror {
 	private readonly tracked = new Map<string, Tracked>();
 	private readonly detaching = new Map<string, { sessionPath?: string; done: Promise<void> }>();
-	private readonly opening = new Set<{ sessionId?: string; sessionPath?: string }>();
+	private readonly opening = new Set<Opening>();
 	private readonly listeners = new Set<SessionMirrorListener>();
 	private readonly notificationListeners = new Set<SessionNotificationListener>();
 	private wasConnected = false;
 	private instanceId?: string;
+	private workers = new Map<number, WorkerState>();
 	private readonly disposers: Array<() => void> = [];
 
 	constructor(
 		private readonly client: AgentClient,
 		private readonly options: { paged?: boolean } = {},
 	) {
+		if (client.onSessionGap)
+			this.disposers.push(
+				client.onSessionGap(() => {
+					for (const target of this.opening) target.gap = true;
+					for (const [id, tracked] of this.tracked) {
+						if (this.workerDown(id)) continue;
+						if (tracked.resyncing || tracked.reopening) tracked.gap = true;
+						else void this.resync(id);
+					}
+				}),
+			);
 		this.disposers.push(client.onSessionEvent((envelope) => this.handleEnvelope(envelope)));
 		this.disposers.push(
 			client.onGlobalEvent((event) => {
-				if (event.type !== "session_unloaded") return;
+				if (event.type === "worker_changed") return this.workerChanged(event.worker);
+				if (event.type !== "session_unloaded" || this.workerDown(event.sessionId)) return;
 				const tracked = this.tracked.get(event.sessionId);
 				if (!tracked?.state.sessionPath) this.forget(event.sessionId);
 				else {
 					tracked.unloaded = true;
-					if (tracked.reopening) tracked.unloadedWhileReopening = true;
+					if (tracked.reopening || tracked.needsSnapshot) tracked.unloadedWhileReopening = true;
+					if (!tracked.needsSnapshot) tracked.resyncing = false;
+					tracked.gap = false;
 					tracked.buffered = [];
 					this.emit(event.sessionId);
 				}
@@ -65,6 +100,7 @@ export class SessionMirror {
 							state: tracked.state,
 							seq: tracked.seq,
 							unloaded: tracked.unloaded,
+							needsSnapshot: !tracked.unloaded && tracked.needsSnapshot,
 							resyncing: false,
 							buffered: [],
 						});
@@ -76,15 +112,30 @@ export class SessionMirror {
 					// A role change can reconnect to the same instance. Never replay developer sessions as a member.
 					this.opening.clear();
 					this.detaching.clear();
+					this.workers.clear();
 					for (const id of this.tracked.keys()) this.forget(id);
 					this.wasConnected = false;
 					return;
 				}
+				const previous = this.workers;
+				this.workers = workerMap(state.workers);
 				if (this.wasConnected) {
 					const restarted =
 						this.instanceId !== undefined && state.instanceId !== undefined && this.instanceId !== state.instanceId;
-					for (const sessionId of this.tracked.keys()) {
-						if (restarted) void this.reopenAfterRestart(sessionId);
+					for (const [sessionId, tracked] of this.tracked) {
+						const slot = sessionWorker(sessionId);
+						const current = this.workers.get(slot);
+						if (tracked.unloaded && !restarted) {
+							if (previous.get(slot)?.ready !== current?.ready) this.emit(sessionId);
+							continue;
+						}
+						if (
+							restarted ||
+							tracked.needsSnapshot ||
+							current?.ready === false ||
+							previous.get(slot)?.generation !== current?.generation
+						)
+							void this.reopenAfterRestart(sessionId);
 						else void this.resync(sessionId);
 					}
 				}
@@ -95,6 +146,44 @@ export class SessionMirror {
 		if (client.connection.status === "connected") {
 			this.wasConnected = true;
 			this.instanceId = client.connection.instanceId;
+			this.workers = workerMap(client.connection.workers);
+		}
+	}
+
+	private workerDown(sessionId: string) {
+		return this.workers.size !== 0 && this.workers.get(sessionWorker(sessionId))?.ready === false;
+	}
+
+	private workerChanged(worker: WorkerState) {
+		const previous = this.workers.get(worker.slot);
+		if (previous?.generation === worker.generation && previous.ready === worker.ready) return;
+		this.workers.set(worker.slot, { ...worker });
+		for (const id of this.detaching.keys()) {
+			if (sessionWorker(id) === worker.slot) this.detaching.delete(id);
+		}
+		for (const target of this.opening) {
+			const id = openingId(target);
+			if (id === undefined) {
+				// A create request does not reveal its assigned slot until the response arrives.
+				target.changedWorkers ??= new Set();
+				target.changedWorkers.add(worker.slot);
+			} else if (sessionWorker(id) === worker.slot) this.opening.delete(target);
+		}
+		for (const [id, tracked] of this.tracked) {
+			if (sessionWorker(id) !== worker.slot) continue;
+			if (tracked.unloaded && (!tracked.reopening || tracked.unloadedWhileReopening)) {
+				// Leave idle sessions unloaded and invalidate any read that raced the unload.
+				this.tracked.set(id, {
+					state: tracked.state,
+					seq: tracked.seq,
+					unloaded: true,
+					resyncing: false,
+					buffered: [],
+				});
+				this.emit(id);
+				continue;
+			}
+			void this.reopenAfterRestart(id);
 		}
 	}
 
@@ -156,7 +245,10 @@ export class SessionMirror {
 	 */
 	isSyncing(sessionId: string): boolean {
 		const tracked = this.tracked.get(sessionId);
-		return tracked !== undefined && (tracked.resyncing || tracked.reopening !== undefined);
+		return (
+			tracked !== undefined &&
+			(tracked.resyncing || tracked.reopening !== undefined || !!tracked.needsSnapshot || this.workerDown(sessionId))
+		);
 	}
 
 	isUnloaded(sessionId: string): boolean {
@@ -174,30 +266,25 @@ export class SessionMirror {
 	reopen(sessionId: string): Promise<SessionState> {
 		const tracked = this.tracked.get(sessionId);
 		if (!tracked) return Promise.reject(new AgentClientError({ code: "not_found", message: "Session not tracked" }));
+		if (this.workerDown(sessionId)) return Promise.reject(workerUnavailable());
 		if (!tracked.unloaded) return Promise.resolve(tracked.state);
 		if (tracked.reopening) return tracked.reopening;
 		const sessionPath = tracked.state.sessionPath;
 		if (!sessionPath) return Promise.reject(new Error("Session has no path"));
 		tracked.unloadedWhileReopening = false;
+		tracked.gap = false;
+		tracked.buffered = [];
 		tracked.reopening = this.client
 			.request("sessions.open", { sessionPath, ...this.paging() })
 			.then((snapshot) => {
 				if (this.tracked.get(sessionId) !== tracked) throw staleRequest();
-				if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
-				this.adopt(snapshot, true);
-				const current = this.tracked.get(snapshot.state.sessionId)!;
-				for (const envelope of tracked.buffered.sort((a, b) => a.seq - b.seq)) {
-					if (envelope.seq === current.seq + 1) this.apply(current, envelope);
-					else if (envelope.seq > current.seq + 1) current.buffered.push(envelope);
-				}
-				current.unloaded = tracked.unloadedWhileReopening;
-				this.emit(snapshot.state.sessionId);
-				if (current.buffered.length > 0) void this.resync(snapshot.state.sessionId);
-				return current.state;
+				return this.adopt(snapshot, { reopened: tracked });
 			})
 			.catch((error: unknown) => {
-				if (this.tracked.get(sessionId) === tracked && error instanceof AgentClientError && error.code === "not_found")
-					this.forget(sessionId);
+				if (this.tracked.get(sessionId) === tracked) {
+					if (error instanceof AgentClientError && error.code === "not_found") this.forget(sessionId);
+					else this.handleUnavailable(sessionId, error);
+				}
 				throw error;
 			})
 			.finally(() => {
@@ -243,7 +330,9 @@ export class SessionMirror {
 		});
 	}
 
-	private async load(target: { sessionId?: string; sessionPath?: string }, request: () => Promise<SessionSnapshot>) {
+	private async load(target: Opening, request: () => Promise<SessionSnapshot>) {
+		const id = openingId(target);
+		if (id !== undefined && this.workerDown(id)) throw workerUnavailable();
 		this.opening.add(target);
 		try {
 			for (const [id, pending] of this.detaching) {
@@ -253,8 +342,9 @@ export class SessionMirror {
 				}
 			}
 			const snapshot = await request();
-			if (!this.opening.has(target)) throw staleRequest();
-			return this.adopt(snapshot, this.isUnloaded(snapshot.state.sessionId));
+			if (!this.opening.has(target) || target.changedWorkers?.has(sessionWorker(snapshot.state.sessionId)))
+				throw staleRequest();
+			return this.adopt(snapshot, { target });
 		} finally {
 			this.opening.delete(target);
 		}
@@ -291,16 +381,30 @@ export class SessionMirror {
 		this.notificationListeners.clear();
 	}
 
-	/** `force` replaces even a newer local state (the backend restarted and its seq began again). */
-	private adopt(snapshot: SessionSnapshot, force = false): SessionState {
+	private adopt(
+		snapshot: SessionSnapshot,
+		{ target, reopened }: { target?: Opening; reopened?: Tracked },
+	): SessionState {
 		const sessionId = snapshot.state.sessionId;
+		if (reopened && reopened.state.sessionId !== sessionId) this.forget(reopened.state.sessionId);
 		const existing = this.tracked.get(sessionId);
-		// A snapshot older than what we already applied would move state backwards.
-		if (!force && existing && existing.seq > snapshot.seq) return existing.state;
-		this.tracked.set(sessionId, { state: snapshot.state, seq: snapshot.seq, resyncing: false, buffered: [] });
-		this.emit(sessionId);
+		// Only a restart or an unload can reset the sequence.
+		if (!reopened && existing && !existing.unloaded && existing.seq > snapshot.seq) return existing.state;
+		const tracked: Tracked = {
+			state: snapshot.state,
+			seq: snapshot.seq,
+			unloaded: reopened?.unloadedWhileReopening,
+			resyncing: false,
+			buffered: reopened || !existing?.unloaded ? (existing?.buffered ?? []) : [],
+		};
+		this.tracked.set(sessionId, tracked);
 		this.deliverNotifications(snapshot);
-		return snapshot.state;
+		this.drain(tracked);
+		const missed = (target?.early?.get(sessionId) ?? 0) > tracked.seq || target?.gap || reopened?.gap;
+		const interrupted = !reopened && existing?.resyncing;
+		if (!tracked.unloaded && (missed || interrupted || tracked.buffered.length)) void this.resync(sessionId);
+		else this.emit(sessionId);
+		return tracked.state;
 	}
 
 	private readonly notifiedSnapshots = new WeakSet<SessionSnapshot>();
@@ -318,15 +422,23 @@ export class SessionMirror {
 	}
 
 	private handleEnvelope(envelope: SessionEventEnvelope): void {
+		if (this.workerDown(envelope.sessionId)) return;
 		const tracked = this.tracked.get(envelope.sessionId);
-		if (!tracked) return;
-		if (tracked.reopening) {
-			tracked.buffered.push(envelope);
-			return;
+		if (!tracked || tracked.unloaded) {
+			// Keep only sequence numbers while awaiting an initial snapshot. If many ids race a
+			// path-based open, conservatively replay once instead of retaining an unbounded map.
+			for (const target of this.opening) {
+				if (target.gap || (target.sessionId && target.sessionId !== envelope.sessionId)) continue;
+				target.early ??= new Map();
+				const early = target.early;
+				if (early.size >= 16 && !early.has(envelope.sessionId)) target.gap = true;
+				else early.set(envelope.sessionId, Math.max(early.get(envelope.sessionId) ?? 0, envelope.seq));
+			}
+			if (!tracked?.reopening) return;
 		}
-		if (tracked.unloaded) return;
-		if (tracked.resyncing) {
-			tracked.buffered.push(envelope);
+		if (tracked.reopening || tracked.resyncing) {
+			if (tracked.buffered.length < 128) tracked.buffered.push(envelope);
+			else tracked.gap = true;
 			return;
 		}
 		if (envelope.seq <= tracked.seq) return; // duplicate
@@ -341,6 +453,15 @@ export class SessionMirror {
 			return;
 		}
 		this.emit(envelope.sessionId);
+	}
+
+	private drain(tracked: Tracked) {
+		const buffered = tracked.buffered.sort((a, b) => a.seq - b.seq);
+		tracked.buffered = [];
+		for (const envelope of buffered) {
+			if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+			if (envelope.seq > tracked.seq) tracked.buffered.push(envelope);
+		}
 	}
 
 	private apply(tracked: Tracked, envelope: SessionEventEnvelope): boolean {
@@ -367,64 +488,74 @@ export class SessionMirror {
 
 	private async reopenAfterRestart(sessionId: string): Promise<void> {
 		const tracked = this.tracked.get(sessionId);
-		if (!tracked?.state.sessionPath) {
+		if (!tracked) return;
+		const down = this.workerDown(sessionId);
+		if (!down && !tracked.state.sessionPath) {
 			this.forget(sessionId);
 			return;
 		}
 		// Replace the tracking object so an outstanding attach cannot overwrite the new process.
-		const replacement: Tracked = { state: tracked.state, seq: tracked.seq, resyncing: true, buffered: [] };
+		const replacement: Tracked = {
+			state: tracked.state,
+			seq: tracked.seq,
+			needsSnapshot: true,
+			resyncing: true,
+			buffered: [],
+		};
 		this.tracked.set(sessionId, replacement);
 		this.emit(sessionId);
+		if (down || !tracked.state.sessionPath || this.tracked.get(sessionId) !== replacement) return;
 		try {
 			const snapshot = await this.client.request("sessions.open", {
 				sessionPath: tracked.state.sessionPath,
 				...this.paging(),
 			});
 			if (this.tracked.get(sessionId) !== replacement) return;
-			if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
-			this.adopt(snapshot, true);
-			for (const envelope of replacement.buffered.sort((a, b) => a.seq - b.seq)) this.handleEnvelope(envelope);
-		} catch {
-			if (this.tracked.get(sessionId) === replacement) this.forget(sessionId);
+			this.adopt(snapshot, { reopened: replacement });
+		} catch (error) {
+			if (this.tracked.get(sessionId) !== replacement) return;
+			if (!this.handleUnavailable(sessionId, error)) this.forget(sessionId);
 		}
+	}
+
+	/** A failed request can reach the client just before the worker loss notification. */
+	private handleUnavailable(sessionId: string, error: unknown): boolean {
+		const worker = this.workers.get(sessionWorker(sessionId));
+		if (!worker || !(error instanceof AgentClientError) || error.code !== "unavailable") return false;
+		this.workerChanged({ ...worker, ready: false });
+		return true;
 	}
 
 	private async resync(sessionId: string): Promise<void> {
 		const tracked = this.tracked.get(sessionId);
-		if (!tracked || tracked.unloaded || tracked.resyncing) return;
+		if (!tracked || tracked.unloaded || tracked.resyncing || tracked.needsSnapshot || this.workerDown(sessionId))
+			return;
 		tracked.resyncing = true;
 		this.emit(sessionId);
-		const startSeq = tracked.seq;
 		try {
-			const result = await this.client.request("sessions.attach", {
-				sessionId,
-				sinceSeq: tracked.seq,
-				...this.paging(),
-			});
-			const current = this.tracked.get(sessionId);
-			if (current !== tracked || tracked.unloaded) return;
-			if ("snapshot" in result) {
-				tracked.state = result.snapshot.state;
-				tracked.seq = result.snapshot.seq;
-				this.deliverNotifications(result.snapshot);
-			} else {
-				for (const envelope of result.events) {
-					if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+			for (;;) {
+				if (this.tracked.get(sessionId) !== tracked || tracked.unloaded) return;
+				const sinceSeq = tracked.seq;
+				tracked.gap = false;
+				const result = await this.client.request("sessions.attach", { sessionId, sinceSeq, ...this.paging() });
+				if (this.tracked.get(sessionId) !== tracked || tracked.unloaded) return;
+				if ("snapshot" in result) {
+					tracked.state = result.snapshot.state;
+					tracked.seq = result.snapshot.seq;
+					this.deliverNotifications(result.snapshot);
+				} else {
+					for (const envelope of result.events) {
+						if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+					}
 				}
+				this.drain(tracked);
+				// A fresh gap always gets one more read. A persistent sequence hole alone
+				// may retry only while making progress, so an empty replay cannot spin.
+				if (!tracked.gap && (!tracked.buffered.length || tracked.seq <= sinceSeq)) break;
 			}
-			const buffered = tracked.buffered.splice(0).sort((a, b) => a.seq - b.seq);
-			for (const envelope of buffered) {
-				if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
-			}
+			tracked.buffered = [];
 			tracked.resyncing = false;
 			this.emit(sessionId);
-			// Still a gap before some buffered events: keep them and replay again, as long as this
-			// round made progress (otherwise the next live event retries).
-			const ahead = buffered.filter((envelope) => envelope.seq > tracked.seq);
-			if (ahead.length > 0 && tracked.seq > startSeq) {
-				tracked.buffered.push(...ahead);
-				void this.resync(sessionId);
-			}
 		} catch (error) {
 			if (this.tracked.get(sessionId) !== tracked || tracked.unloaded) return;
 			tracked.resyncing = false;
@@ -438,7 +569,7 @@ export class SessionMirror {
 				await this.reopenAfterRestart(sessionId);
 				return;
 			}
-			this.forget(sessionId);
+			if (!this.handleUnavailable(sessionId, error)) this.forget(sessionId);
 		}
 	}
 
@@ -446,6 +577,18 @@ export class SessionMirror {
 		const state = this.tracked.get(sessionId)?.state;
 		for (const listener of this.listeners) listener(sessionId, state);
 	}
+}
+
+function workerMap(workers?: WorkerState[]) {
+	return new Map(workers?.map((worker) => [worker.slot, { ...worker }]));
+}
+
+function openingId(target: Opening) {
+	return target.sessionId ?? target.sessionPath?.replace(/^argonium:/, "");
+}
+
+function workerUnavailable() {
+	return new AgentClientError({ code: "unavailable", message: "Session worker is unavailable" });
 }
 
 function staleRequest(): AgentClientError {

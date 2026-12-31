@@ -119,17 +119,20 @@ it("checks the owner policy on reads, before React cleans up a mount", () => {
 	instance.dispose();
 });
 
-it("does not retry ambiguous results or deliver a late response to another mount", async () => {
-	const { bindings, request, instance } = setup();
-	const { scope } = bindings.bind(target, policy);
-	request.mockRejectedValueOnce(new AgentClientError({ code: "timeout", message: "timeout" }));
-	await expect(scope.extension!.call("change")).rejects.toMatchObject({ code: "unknown_outcome" });
-	expect(request).toHaveBeenCalledTimes(1);
-	const pending = scope.extension!.call("change");
-	instance.dispose();
-	await expect(pending).rejects.toMatchObject({ code: "stale" });
-	expect(scope.signal.aborted).toBe(true);
-});
+it.each(["timeout", "disconnected", "unavailable"] as const)(
+	"does not retry %s or deliver a late response to another mount",
+	async (code) => {
+		const { bindings, request, instance } = setup();
+		const { scope } = bindings.bind(target, policy);
+		request.mockRejectedValueOnce(new AgentClientError({ code, message: code }));
+		await expect(scope.extension!.call("change")).rejects.toMatchObject({ code: "unknown_outcome" });
+		expect(request).toHaveBeenCalledTimes(1);
+		const pending = scope.extension!.call("change");
+		instance.dispose();
+		await expect(pending).rejects.toMatchObject({ code: "stale" });
+		expect(scope.signal.aborted).toBe(true);
+	},
+);
 
 it("requires the declared target and capabilities for builtin state", () => {
 	const ctx = { capabilities: caps, session };

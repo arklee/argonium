@@ -7,6 +7,7 @@ import type {
 	MethodResult,
 	SessionEventEnvelope,
 	SessionSnapshot,
+	WorkerState,
 } from "../src/protocol.ts";
 import { createEmptySessionState } from "../src/reducer.ts";
 import { SessionMirror } from "../src/session-store.ts";
@@ -36,6 +37,7 @@ class FakeAgentClient implements AgentClient {
 	readonly calls: Array<{ method: MethodName; params: unknown }> = [];
 	private readonly responses: Array<() => unknown> = [];
 	private readonly sessionListeners = new Set<(event: SessionEventEnvelope) => void>();
+	private readonly gapListeners = new Set<() => void>();
 	private readonly globalListeners = new Set<(event: GlobalEvent) => void>();
 	private readonly connectionListeners = new Set<(state: ConnectionState) => void>();
 
@@ -59,6 +61,15 @@ class FakeAgentClient implements AgentClient {
 		return () => this.sessionListeners.delete(listener);
 	}
 
+	onSessionGap(listener: () => void) {
+		this.gapListeners.add(listener);
+		return () => this.gapListeners.delete(listener);
+	}
+
+	gap() {
+		for (const listener of this.gapListeners) listener();
+	}
+
 	onConnectionChange(listener: (state: ConnectionState) => void): () => void {
 		this.connectionListeners.add(listener);
 		return () => this.connectionListeners.delete(listener);
@@ -73,6 +84,11 @@ class FakeAgentClient implements AgentClient {
 	}
 
 	emitGlobal(event: GlobalEvent): void {
+		if (event.type === "worker_changed" && this.connection.status === "connected" && this.connection.workers) {
+			this.connection.workers = this.connection.workers.map((worker) =>
+				worker.slot === event.worker.slot ? event.worker : worker,
+			);
+		}
 		for (const listener of this.globalListeners) listener(event);
 	}
 
@@ -80,8 +96,8 @@ class FakeAgentClient implements AgentClient {
 		this.setConnection({ status: "disconnected", reason: "Test disconnect" });
 	}
 
-	reconnect(instanceId?: string): void {
-		this.setConnection({ ...connected, instanceId });
+	reconnect(instanceId?: string, workers?: WorkerState[], capabilities: string[] = []): void {
+		this.setConnection({ ...connected, instanceId, workers, capabilities });
 	}
 
 	emit(event: SessionEventEnvelope): void {
@@ -180,6 +196,124 @@ async function attach(initialSeq = 3) {
 	await mirror.attach(sessionId);
 	return { client, mirror };
 }
+
+describe("events racing snapshots and replay", () => {
+	it.each(["open", "create", "attach"] as const)(
+		"catches the last update before the first %s returns",
+		async (method) => {
+			const client = new FakeAgentClient();
+			client.hasCapability = () => true;
+			const mirror = new SessionMirror(client, { paged: true });
+			if (method === "attach") client.respond("sessions.attach", { snapshot: snapshot(3) });
+			else client.respond(`sessions.${method}`, snapshot(3));
+			const pending =
+				method === "attach"
+					? mirror.attach(sessionId)
+					: method === "open"
+						? mirror.open(sessionPath)
+						: mirror.create({ cwd: "/project" });
+			client.emit(rename(4, "Early"));
+			client.emit(rename(3, "Older"));
+			client.respond("sessions.attach", { events: [rename(4, "Recovered")] });
+			await pending;
+			expect(client.calls.at(-1)?.params).toEqual({ sessionId, paged: true, sinceSeq: 3 });
+			expect(mirror.get(sessionId)?.name).toBe("Recovered");
+			expect(mirror.isSyncing(sessionId)).toBe(false);
+		},
+	);
+
+	it("ignores other session ids and early events already included in the snapshot", async () => {
+		const client = new FakeAgentClient();
+		const mirror = new SessionMirror(client);
+		client.respond("sessions.open", snapshot(5));
+		const pending = mirror.open(sessionPath);
+		client.emit({ ...rename(12, "Other"), sessionId: "other" });
+		client.emit(rename(5, "Already included"));
+		await pending;
+		expect(client.calls).toHaveLength(1);
+		expect(mirror.get(sessionId)?.name).toBe("Initial session");
+	});
+
+	it("coalesces gaps during open and an empty replay without briefly marking the mirror ready", async () => {
+		const client = new FakeAgentClient();
+		const mirror = new SessionMirror(client);
+		const syncing: boolean[] = [];
+		mirror.subscribe((id) => syncing.push(mirror.isSyncing(id)));
+		client.respond("sessions.open", snapshot(3));
+		client.respond("sessions.attach", { events: [] });
+		client.respond("sessions.attach", { events: [rename(4, "Last change")] });
+		const pending = mirror.open(sessionPath);
+		client.gap();
+		await Promise.resolve();
+		expect(mirror.isSyncing(sessionId)).toBe(true);
+		client.gap();
+		client.gap();
+		await pending;
+		await Promise.resolve();
+		expect(mirror.get(sessionId)?.name).toBe("Last change");
+		expect(syncing).toEqual([true, false]);
+		expect(client.calls).toHaveLength(3);
+	});
+
+	it.each(["restart", "unload"])(
+		"replays from the new sequence if the feed overflows during %s recovery",
+		async (reason) => {
+			const client = new FakeAgentClient();
+			client.reconnect("old");
+			const mirror = new SessionMirror(client);
+			client.respond("sessions.attach", { snapshot: snapshot(50) });
+			await mirror.attach(sessionId);
+			client.respond("sessions.open", snapshot(0));
+			client.respond("sessions.attach", { events: [rename(1, "Recovered")] });
+			if (reason === "restart") {
+				client.close();
+				client.reconnect("new");
+			} else {
+				client.emitGlobal({ type: "session_unloaded", sessionId });
+				void mirror.reopen(sessionId);
+			}
+			client.gap();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(client.calls.at(-1)?.params).toEqual({ sessionId, sinceSeq: 0 });
+			expect(mirror.get(sessionId)?.name).toBe("Recovered");
+		},
+	);
+
+	it("does not retry an empty replay indefinitely or reuse a pending gap after disconnect", async () => {
+		const { client, mirror } = await attach();
+		client.respond("sessions.attach", { events: [] });
+		client.respond("sessions.attach", { events: [] });
+		client.gap();
+		client.gap();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(client.calls).toHaveLength(3);
+		expect(mirror.isSyncing(sessionId)).toBe(false);
+		client.respond("sessions.attach", { events: [rename(4, "Stale")] });
+		client.gap();
+		client.gap();
+		client.close();
+		client.respond("sessions.attach", { events: [rename(4, "Fresh")] });
+		client.reconnect();
+		await Promise.resolve();
+		expect(mirror.get(sessionId)?.name).toBe("Fresh");
+		expect(client.calls).toHaveLength(5);
+	});
+
+	it("uses one snapshot to catch up after a burst overflows the live buffer", async () => {
+		const { client, mirror } = await attach();
+		client.respond("sessions.attach", { events: [] });
+		client.respond("sessions.attach", { snapshot: snapshot(500, "Latest") });
+		client.gap();
+		for (let seq = 4; seq <= 500; seq++) client.emit(rename(seq, "Streaming"));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(client.calls).toHaveLength(3);
+		expect(mirror.get(sessionId)?.name).toBe("Latest");
+		expect(mirror.isSyncing(sessionId)).toBe(false);
+	});
+});
 
 describe("SessionMirror", () => {
 	it("applies consecutive events in sequence order", async () => {
@@ -330,6 +464,174 @@ describe("SessionMirror", () => {
 	});
 });
 
+describe("worker recovery", () => {
+	const id = "w1-c8~child";
+	const path = `argonium:${id}`;
+	const primary = { slot: 0, generation: "primary", ready: true };
+	const worker = (generation: string, ready = true) => ({ slot: 1, generation, ready });
+	function secondary(seq: number, name: string): SessionSnapshot {
+		return {
+			seq,
+			state: { ...createEmptySessionState({ sessionId: id, sessionPath: path, cwd: "/project" }), name },
+		};
+	}
+	async function setup(both = false) {
+		const client = new FakeAgentClient();
+		client.reconnect("gateway", [primary, worker("a")]);
+		const mirror = new SessionMirror(client);
+		if (both) {
+			client.respond("sessions.attach", { snapshot: snapshot(8) });
+			await mirror.attach(sessionId);
+		}
+		client.respond("sessions.attach", { snapshot: secondary(42, "original") });
+		await mirror.attach(id);
+		client.calls.length = 0;
+		const change = (generation: string, ready = true) =>
+			client.emitGlobal({ type: "worker_changed", worker: worker(generation, ready) });
+		return { client, mirror, change };
+	}
+
+	it("pauses only the lost slot and drains new events from the replacement's lower sequence", async () => {
+		const { client, mirror, change } = await setup(true);
+		const saved = mirror.get(id);
+		change("b", false);
+		expect(mirror.isSyncing(id)).toBe(true);
+		expect(mirror.isSyncing(sessionId)).toBe(false);
+		client.emit({ ...rename(43, "late"), sessionId: id });
+		client.emit(rename(9, "live"));
+		client.respond("sessions.attach", { events: [] });
+		client.gap();
+		await expect(mirror.open(path)).rejects.toMatchObject({ code: "unavailable" });
+		expect(mirror.get(id)).toBe(saved);
+		expect(mirror.get(sessionId)?.name).toBe("live");
+		expect(client.calls).toEqual([{ method: "sessions.attach", params: { sessionId, sinceSeq: 9 } }]);
+
+		client.respond("sessions.open", secondary(0, "fresh"));
+		change("b");
+		change("b");
+		client.emit({ ...rename(1, "new tail"), sessionId: id });
+		await Promise.resolve();
+		expect(client.calls.slice(1)).toEqual([{ method: "sessions.open", params: { sessionPath: path } }]);
+		expect(mirror.get(id)?.name).toBe("new tail");
+		expect(mirror.isSyncing(id)).toBe(false);
+	});
+
+	it("reopens only changed generations after a missed restart on the same gateway", async () => {
+		const { client, mirror } = await setup(true);
+		client.close();
+		client.respond("sessions.attach", { events: [rename(9, "replayed")] });
+		client.respond("sessions.open", secondary(0, "reopened"));
+		client.reconnect("gateway", [primary, worker("b")]);
+		await Promise.resolve();
+		expect(client.calls).toEqual([
+			{ method: "sessions.attach", params: { sessionId, sinceSeq: 8 } },
+			{ method: "sessions.open", params: { sessionPath: path } },
+		]);
+		expect(mirror.get(sessionId)?.name).toBe("replayed");
+		expect(mirror.get(id)?.name).toBe("reopened");
+	});
+
+	it("waits through an offline welcome and retries a recovery interrupted by a disconnect", async () => {
+		const { client, mirror, change } = await setup();
+		client.close();
+		client.reconnect("new gateway", [primary, worker("b", false)]);
+		client.gap();
+		expect(client.calls).toEqual([]);
+		expect(mirror.isSyncing(id)).toBe(true);
+		client.respond("sessions.open", secondary(10, "stale"));
+		change("b");
+		client.close();
+		client.respond("sessions.open", secondary(0, "fresh"));
+		client.reconnect("new gateway", [primary, worker("b")]);
+		await Promise.resolve();
+		expect(client.calls.map((call) => call.method)).toEqual(["sessions.open", "sessions.open"]);
+		expect(mirror.get(id)?.name).toBe("fresh");
+		expect(mirror.isSyncing(id)).toBe(false);
+	});
+
+	it("invalidates in-flight replay, recovery and first loads only on the lost slot", async () => {
+		const { client, mirror, change } = await setup();
+		client.respond("sessions.attach", { snapshot: secondary(45, "stale replay") });
+		client.gap();
+		client.respond("sessions.open", secondary(50, "stale open"));
+		const pending = mirror.open(path);
+		client.respond("sessions.create", secondary(60, "stale create"));
+		const create = mirror.create({ cwd: "/project" });
+		client.respond("sessions.open", snapshot(1, "unaffected"));
+		const other = mirror.open(sessionPath);
+		client.respond("sessions.open", secondary(0, "stale restart"));
+		change("b");
+		change("c", false);
+		await Promise.all([pending, create].map((read) => expect(read).rejects.toMatchObject({ code: "disconnected" })));
+		expect((await other).name).toBe("unaffected");
+		expect(mirror.get(id)?.name).toBe("original");
+		expect(mirror.isSyncing(id)).toBe(true);
+		client.respond("sessions.open", secondary(0, "latest"));
+		change("c");
+		await Promise.resolve();
+		expect(mirror.get(id)?.name).toBe("latest");
+	});
+
+	it("keeps the snapshot when an unavailable response races the loss notification", async () => {
+		const { client, mirror, change } = await setup();
+		client.respond("sessions.attach", new AgentClientError({ code: "unavailable", message: "worker lost" }));
+		client.gap();
+		await Promise.resolve();
+		expect(mirror.get(id)?.name).toBe("original");
+		expect(mirror.isSyncing(id)).toBe(true);
+		change("b", false);
+		client.gap();
+		client.respond("sessions.open", secondary(0, "recovered"));
+		change("b");
+		await Promise.resolve();
+		expect(mirror.get(id)?.name).toBe("recovered");
+		expect(client.calls).toHaveLength(2);
+	});
+
+	it("does not resurrect a session detached during recovery", async () => {
+		const { client, mirror, change } = await setup();
+		client.respond("sessions.open", secondary(0, "stale"));
+		change("b");
+		client.respond("sessions.detach", {});
+		await mirror.detach(id);
+		change("c");
+		expect(mirror.get(id)).toBeUndefined();
+		expect(client.calls).toHaveLength(2);
+	});
+
+	it("leaves unloaded sessions idle but recovers a user-initiated reopen interrupted by a restart", async () => {
+		const { client, mirror, change } = await setup();
+		client.emitGlobal({ type: "session_unloaded", sessionId: id });
+		change("b", false);
+		await expect(mirror.attach(id)).rejects.toMatchObject({ code: "unavailable" });
+		expect(mirror.isSyncing(id)).toBe(true);
+		client.close();
+		client.reconnect("gateway", [primary, worker("b")]);
+		expect(mirror.isUnloaded(id)).toBe(true);
+		expect(mirror.isSyncing(id)).toBe(false);
+		expect(client.calls).toEqual([]);
+		client.respond("sessions.open", secondary(3, "stale"));
+		const pending = mirror.reopen(id);
+		change("c", false);
+		client.respond("sessions.open", secondary(0, "fresh"));
+		change("c");
+		await expect(pending).rejects.toMatchObject({ code: "disconnected" });
+		expect(mirror.get(id)?.name).toBe("fresh");
+		expect(mirror.isUnloaded(id)).toBe(false);
+		expect(client.calls).toHaveLength(2);
+	});
+
+	it("drops suspended developer sessions on a member downgrade", async () => {
+		const { client, mirror, change } = await setup();
+		change("b", false);
+		client.close();
+		client.reconnect("gateway", [primary, worker("b")], ["collaboration.member"]);
+		change("c");
+		expect(mirror.get(id)).toBeUndefined();
+		expect(client.calls).toEqual([]);
+	});
+});
+
 describe("client-side cache eviction", () => {
 	it.each(["attach", "open"] as const)(
 		"serializes detach and immediate %s without replaying stale state",
@@ -362,12 +664,15 @@ describe("client-side cache eviction", () => {
 		const mirror = new SessionMirror(client);
 		client.respond("sessions.open", snapshot(0, "deleted"));
 		const pending = mirror.open(sessionPath);
+		client.emit(rename(1, "Late update"));
+		client.gap();
 		client.respond("sessions.detach", {});
 		await Promise.all([
 			mirror.detach(sessionId, sessionPath),
 			expect(pending).rejects.toMatchObject({ code: "disconnected" }),
 		]);
 		expect(mirror.get(sessionId)).toBeUndefined();
+		expect(client.calls).toHaveLength(2);
 	});
 
 	it("does not reattach evicted sessions on reconnect or adopt a late reopen", async () => {

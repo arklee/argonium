@@ -1,199 +1,135 @@
-/** Wires the parts together: engine, sessions, devices, protocol server. */
-
-import { randomUUID } from "node:crypto";
-import { homedir, hostname, platform } from "node:os";
-import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
-import { version as gatewayVersion } from "../package.json";
-import { AuthFlows } from "./auth.ts";
-import { type GatewayConfig, log } from "./config.ts";
+/** The gateway owns public transports, authenticated identities and access decisions. */
+import type { GatewayConfig } from "./config.ts";
+import { createDeviceHandler, isDeviceMethod, withAccess } from "./device-methods.ts";
 import { DeviceStore } from "./devices.ts";
-import { openEngine } from "./engine.ts";
-import { defaultChatRoot } from "./folderless.ts";
-import { magpieCapabilities } from "./magpie/handlers.ts";
-import { CAPABILITIES, createHandler } from "./methods.ts";
 import { connectRelay } from "./relay.ts";
-import { createGatewayServer, type GatewayServer } from "./server.ts";
-import { SessionRegistry, sessionPathOf } from "./sessions.ts";
-import { createWorkspace } from "./workspace/index.ts";
+import type { ExecutionEndpoint } from "./runtime/execution.ts";
+import { acquireStorageLock } from "./runtime/storage-lock.ts";
+import type { Mode } from "./runtime/supervisor.ts";
+import { workerCount } from "./runtime/topology.ts";
+import { createGatewayServer, type GatewayServer, RequestError } from "./server.ts";
+import type { SessionRegistry } from "./sessions.ts";
 
-export interface Gateway {
+declare const ARGONIUM_WITH_WORKER: boolean;
+
+function unavailable(): never {
+	throw new Error("This gateway was built without worker support. Build with ARGONIUM_EXECUTION=worker.");
+}
+
+export interface RunningGateway {
 	config: GatewayConfig;
 	model: string;
 	server: GatewayServer;
-	registry: SessionRegistry;
 	devices: DeviceStore;
 	close(): Promise<void>;
 }
 
-export async function startGateway(config: GatewayConfig): Promise<Gateway> {
-	const engine = await openEngine(config);
+/** Embedded callers can still inspect the in-process registry. */
+export interface Gateway extends RunningGateway {
+	registry: SessionRegistry;
+}
+
+export function startGateway(config: GatewayConfig): Promise<Gateway>;
+export function startGateway(
+	config: GatewayConfig,
+	mode: Mode | "inline",
+	startup?: AbortSignal,
+): Promise<RunningGateway>;
+export async function startGateway(
+	config: GatewayConfig,
+	mode: Mode | "inline" = "inline",
+	startup?: AbortSignal,
+): Promise<RunningGateway> {
+	// Load devices only after the previous gateway has flushed revocations and stopped serving.
+	const release = await acquireStorageLock(config.home, "gateway");
+	try {
+		startup?.throwIfAborted();
+		const count = workerCount(config, mode);
+		return await listen(count > 1 ? { ...config, workers: count } : config, mode, release, startup);
+	} catch (error) {
+		await release();
+		throw error;
+	}
+}
+
+async function listen(
+	config: GatewayConfig,
+	mode: Mode | "inline",
+	release: () => Promise<void>,
+	startup?: AbortSignal,
+): Promise<RunningGateway> {
 	const devices = new DeviceStore(config.home);
-
-	const environment: EnvironmentInfo = {
-		id: `gateway:${hostname()}`,
-		name: config.name ?? hostname(),
-		hostname: hostname(),
-		platform: platform(),
-		homeDir: homedir(),
-		folderlessDefaultRoot: defaultChatRoot(config.home),
-		argonVersion: gatewayVersion,
-		piVersion: "durable-1.10.0",
-		sandbox: engine.sandbox.support,
-	};
-
 	let server: GatewayServer | undefined;
-	// Session-list changes come in bursts (a prompt updates the index and the run state); tell clients once.
-	let listTimer: ReturnType<typeof setTimeout> | undefined;
-	const sessionsChanged = () => {
-		listTimer ??= setTimeout(() => {
-			listTimer = undefined;
-			server?.broadcastGlobalEvent({ type: "sessions_changed" });
-		}, 100);
+	const endpoint: ExecutionEndpoint = {
+		connections: () => server?.connections() ?? [],
+		broadcastGlobalEvent: (event) => server?.broadcastGlobalEvent(event),
+		broadcastSessionEvent: (envelope, previous) => server?.broadcastSessionEvent(envelope, previous),
 	};
-
-	// What a client turns into a system notification while its window is in the background: a session started or
-	// finished working, or waits for an answer. Live only; a client that connects later reads the state instead.
-	const work = new Map<string, string>();
-	const notify = ({ sessionId, event }: SessionEventEnvelope) => {
-		const target = { sessionId, sessionPath: sessionPathOf(sessionId) };
-		const send = (notice: Notice) =>
-			server?.broadcastGlobalEvent({ type: "system_notification", eventId: randomUUID(), notice });
-		if (event.type === "run_started" && !work.has(sessionId)) {
-			const workId = randomUUID();
-			work.set(sessionId, workId);
-			send({ ...target, kind: "work_started", workId });
-		} else if (event.type === "run_settled") {
-			const workId = work.get(sessionId);
-			work.delete(sessionId);
-			if (workId) {
-				const result = event.aborted ? "stopped" : event.outcome === "error" ? "error" : "completed";
-				send({ ...target, kind: "work_ended", workId, result });
-			}
-			const cwd = engine.sessions()[sessionId]?.cwd;
-			if (cwd) workspace.turnEnded(cwd);
-		} else if (event.type === "interaction_requested") {
-			send({
-				...target,
-				kind: "input_requested",
-				interactionId: event.interaction.id,
-				inputKind: event.interaction.kind,
-			});
-		} else if (event.type === "interaction_resolved") {
-			send({ ...target, kind: "input_resolved", interactionId: event.interactionId });
-		}
-	};
-
-	engine.onSharingChanged(sessionsChanged);
-	const sessionListeners = new Set<Parameters<Gateway["registry"]["onEvent"]>[0]>();
-	const registry = new SessionRegistry(
-		engine,
-		(envelope, previous) => {
-			server?.broadcastSessionEvent(envelope, previous);
-			for (const listener of sessionListeners) listener(envelope);
-			switch (envelope.event.type) {
-				case "run_started":
-				case "run_settled":
-				case "interaction_requested":
-				case "interaction_resolved":
-				case "queue_updated":
-				case "retry_started":
-				case "retry_ended":
-				case "reset":
-					sessionsChanged();
-			}
-			notify(envelope);
-		},
-		sessionsChanged,
-		(fromSessionId, sessionPath) =>
-			server?.broadcastGlobalEvent({ type: "session_requested", fromSessionId, sessionPath }),
-	);
-	registry.onEvent = (listener) => {
-		sessionListeners.add(listener);
-		return () => void sessionListeners.delete(listener);
-	};
-
-	const auth = new AuthFlows(
-		engine.models.models,
-		(flow) => server?.broadcastGlobalEvent({ type: "auth_flow", flow }),
-		() => engine.models.refresh(),
-	);
-	// Signing in or out, or editing a provider, changes what sessions may run with and what their model offers.
-	engine.models.onChanged(() => {
-		server?.broadcastGlobalEvent({ type: "providers_changed" });
-		void registry
-			.refreshAll()
-			.then(() => registry.syncDrafts())
-			.catch((error) => log("Could not refresh session models", error));
-	});
-	const workspace = createWorkspace({
-		home: config.home,
-		canWriteGit: (sessionId, repoRoot) => {
-			const record = engine.sessions()[sessionId];
-			if (!record || record.deleted || record.parent || record.folderless) return false;
-			return [...new Set([record.cwd, repoRoot])].every((path) => {
-				const { status } = engine.resources.trust(path);
-				return status === "trusted" || status === "not_required";
-			});
-		},
-		broadcast: (event) => server?.broadcastGlobalEvent(event),
-		sessionCwd: async (sessionId) => {
-			const record = engine.sessions()[sessionId];
-			return record && !record.deleted ? record.cwd : undefined;
-		},
-	});
-
-	const desktop =
-		process.env.ARGONIUM_EXPERIMENTAL === "1" && config.desktopPipe
-			? (await import("./desktop-automation.ts")).createAutomation(config.home, engine.services)
-			: undefined;
-	server = createGatewayServer({
+	const execution =
+		mode === "inline"
+			? await (await import("./runtime/execution.ts")).openExecution(config, devices.users, endpoint)
+			: typeof ARGONIUM_WITH_WORKER === "undefined" || ARGONIUM_WITH_WORKER
+				? await (await import("./runtime/supervisor.ts")).supervise(
+						mode,
+						config,
+						devices.users,
+						endpoint,
+						(worker) => (worker ? server?.workerChanged(worker) : server?.reset()),
+						startup,
+					)
+				: unavailable();
+	const deviceHandler = createDeviceHandler(config, devices, endpoint.connections);
+	const control = "control" in execution ? execution.control : undefined;
+	const options: Parameters<typeof createGatewayServer>[0] = {
 		config,
 		devices,
-		environment,
-		capabilities: [...CAPABILITIES, ...workspace.capabilities, ...(engine.models.magpie ? magpieCapabilities : [])],
-		desktopMethods: desktop?.methods ?? [],
-		handle: createHandler({
-			config,
-			engine,
-			registry,
-			devices,
-			auth,
-			desktop: desktop?.handlers,
-			workspace: workspace.handlers,
-			connections: () => server?.connections() ?? [],
-			broadcast: (event) => server?.broadcastGlobalEvent(event),
+		workerControl: !!control,
+		get environment() {
+			return execution.info.environment;
+		},
+		get capabilities() {
+			return execution.info.capabilities;
+		},
+		get desktopMethods() {
+			return execution.info.desktopMethods;
+		},
+		...("ready" in execution
+			? {
+					ready: execution.ready,
+					workers: execution.workers,
+					connected: execution.connected,
+					connectSync: execution.connectSync,
+				}
+			: {}),
+		handle: withAccess(devices, (method, params, client) => {
+			if (client.workerControl || method.startsWith("workers.")) {
+				if (!control) throw new RequestError("not_found", "Gateway is not in worker mode.");
+				return control(method, params, client);
+			}
+			return (isDeviceMethod(method) ? deviceHandler : execution.handle)(method, params, client);
 		}),
-	});
-
-	// Listeners are in place: continue whatever the last process left unfinished.
-	await registry.resumePending();
-	engine.start();
-	await registry.syncDrafts();
-	await server.listen();
-	const { provider, modelId } = engine.models.model;
-
-	const running = server;
-	const trim = setInterval(() => {
-		const attached = new Set(running.connections().flatMap((client) => [...client.attached]));
-		void registry.trim(attached).catch((error) => log("Could not release idle sessions", error));
-	}, 30_000);
-	trim.unref();
-	const relay = config.relay ? connectRelay(config, devices, running) : undefined;
-	return {
-		config,
-		model: `${provider}/${modelId}`,
-		server: running,
-		registry,
-		devices,
-		async close() {
-			clearInterval(trim);
-			if (listTimer) clearTimeout(listTimer);
-			relay?.close();
-			auth.dispose();
-			await Promise.all([running.close(), desktop?.dispose()]);
-			await workspace.dispose();
-			await registry.flush();
-			await engine.close();
-		},
 	};
+	try {
+		server = createGatewayServer(options);
+		const running = server;
+		await running.listen();
+		const relay = config.relay ? connectRelay(config, devices, running) : undefined;
+		return {
+			config,
+			get model() {
+				return execution.info.model;
+			},
+			server: running,
+			devices,
+			...("registry" in execution ? { registry: execution.registry } : {}),
+			async close() {
+				relay?.close();
+				await running.close().finally(execution.close).finally(release);
+			},
+		};
+	} catch (error) {
+		if (server?.http.listening) await server.close();
+		await execution.close();
+		throw error;
+	}
 }

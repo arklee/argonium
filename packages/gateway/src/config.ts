@@ -5,7 +5,21 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
+import type { TemporaryTrust } from "./settings.ts";
+
+export const WORKER_FLAG = "--argonium-execution-child";
+
 export interface GatewayConfig {
+	/** Opt-in process count. The gateway assigns shard details, never a public request. */
+	workers?: number;
+	shard?: {
+		slot: number;
+		count: number;
+		storage: string;
+		databaseId?: string;
+		existing?: boolean;
+		trust?: TemporaryTrust;
+	};
 	/** Set only by the entrypoint when Desktop owns the gateway lifetime. */
 	desktopPipe?: boolean;
 	home: string;
@@ -46,6 +60,8 @@ const BUNDLED_WEB = nativeRoot
 			.find((path) => existsSync(join(path, "index.html"))) ?? "");
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+	if (env.ARGONIUM_WORKERS !== undefined && !/^[1-8]$/.test(env.ARGONIUM_WORKERS))
+		throw new Error("ARGONIUM_WORKERS must be an integer from 1 to 8");
 	const home = env.ARGONIUM_HOME ?? join(homedir(), ".argonium");
 	mkdirSync(home, { recursive: true, mode: 0o700 });
 	// One static token for now, kept across restarts so open clients reconnect. Device pairing replaces it.
@@ -64,6 +80,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
 	const relayUrl = setting("ARGONIUM_RELAY_URL")?.replace(/\/+$/, "");
 	return {
 		home,
+		...(env.ARGONIUM_WORKERS ? { workers: Number(env.ARGONIUM_WORKERS) } : {}),
 		...(relayUrl ? { relay: { url: relayUrl, gatewayId: readFileSync(idFile, "utf8").trim() } } : {}),
 		name: setting("ARGONIUM_NAME"),
 		providerEnv: { ...fromFile, ...env },

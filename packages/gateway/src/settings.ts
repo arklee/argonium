@@ -3,7 +3,7 @@
  * defaults. Read at every use, so a change applies to the next request, tool call or new session without a restart.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type {
 	ArgonSettings,
@@ -21,6 +21,7 @@ import { isPowerShell, windowsShell } from "./exec/windows.ts";
 import { changeRules } from "./permissions.ts";
 import { promptSettings, readPrompt } from "./prompt.ts";
 import { validateProxy } from "./proxy.ts";
+import { readSharedJson, withSharedFileLock, writeSharedJson } from "./runtime/shared-files.ts";
 
 // Only settings with a runtime consumer belong in the RPC. A null patch entry clears an override.
 const model = z.strictObject({ provider: z.string(), id: z.string() });
@@ -102,6 +103,8 @@ function projectKey(cwd: string) {
 
 export type ModelDefaults = Pick<PiSettings, "defaultModel" | "defaultThinkingLevel">;
 type Preferences = ModelDefaults & { levels?: Record<string, ThinkingLevel> };
+type TrustDecision = { fingerprint: string; allow: boolean };
+export type TemporaryTrust = Array<[string, TrustDecision]>;
 
 export interface SettingsStore {
 	piFor(user: string): PiSettings;
@@ -110,36 +113,104 @@ export interface SettingsStore {
 	rememberLevel(user: string, model: ModelRef, level: ThinkingLevel): void;
 	hasDefault(provider: string): boolean;
 	forgetProvider(provider: string): void;
-	forgetUser(user: string): void;
+	retainUsers(known: (id: string) => boolean): void;
 	readonly pi: PiSettings;
 	readonly argon: ArgonSettings;
 	readonly prompt: PromptSettings;
 	savePrompt(revision: number, overrides: PromptOverrides): PromptSettings | undefined;
-	update(change: { pi?: Partial<PiSettings>; argon?: Partial<ArgonSettings> }): void;
+	update(change: {
+		pi?: Partial<PiSettings>;
+		argon?: Partial<ArgonSettings>;
+		defaultPermissionMode?: ArgonSettings["permissions"]["defaultMode"];
+	}): void;
 	projectRules(cwd: string): PermissionRule[];
 	changeRule(rule: PermissionRule, add: boolean, cwd?: string): void;
 	resourceTrust(cwd: string, fingerprint: string): boolean | undefined;
 	setResourceTrust(cwd: string, fingerprint: string, allow: boolean, temporary: boolean): void;
+	temporaryTrust?(): TemporaryTrust;
+	replaceTemporaryTrust?(entries: TemporaryTrust): void;
 	mcpDefaults(cwd: string): Record<string, boolean> | undefined;
 	setMcpDefaults(cwd: string, defaults?: Record<string, boolean>): void;
 }
 
 export function openSettings(config: GatewayConfig): SettingsStore {
 	const file = join(config.home, "settings.json");
+	const temporaryTrust = new Map<string, TrustDecision>();
+	const load = () => settingsSnapshot(config, file, temporaryTrust);
+	if (!config.shard) return load();
+
+	// Each process has its own engine. Check for an atomic replacement on reads, and
+	// always reload *inside* the writer lock, including for prompt revision checks.
+	function version() {
+		const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+		return stat && `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+	}
+	let revision = version();
+	let snapshot = load();
+	const read = () => {
+		const current = version();
+		if (current !== revision) {
+			snapshot = load();
+			revision = current;
+		}
+		return snapshot;
+	};
+	const write = <T>(change: (store: SettingsStore) => T) =>
+		withSharedFileLock(file, () => {
+			const next = load();
+			const result = change(next);
+			snapshot = next;
+			revision = version();
+			return result;
+		});
+	return {
+		get pi() {
+			return read().pi;
+		},
+		get argon() {
+			return read().argon;
+		},
+		get prompt() {
+			return read().prompt;
+		},
+		piFor: (...args) => read().piFor(...args),
+		levelFor: (...args) => read().levelFor(...args),
+		hasDefault: (...args) => read().hasDefault(...args),
+		projectRules: (...args) => read().projectRules(...args),
+		resourceTrust: (...args) => read().resourceTrust(...args),
+		mcpDefaults: (...args) => read().mcpDefaults(...args),
+		saveDefaults: (...args) => write((s) => s.saveDefaults(...args)),
+		rememberLevel: (...args) => write((s) => s.rememberLevel(...args)),
+		forgetProvider: (...args) => write((s) => s.forgetProvider(...args)),
+		retainUsers: (...args) => write((s) => s.retainUsers(...args)),
+		savePrompt: (...args) => write((s) => s.savePrompt(...args)),
+		update: (...args) => write((s) => s.update(...args)),
+		changeRule: (...args) => write((s) => s.changeRule(...args)),
+		setResourceTrust: (...args) => write((s) => s.setResourceTrust(...args)),
+		temporaryTrust: () => structuredClone([...temporaryTrust]),
+		replaceTemporaryTrust(entries) {
+			temporaryTrust.clear();
+			for (const [key, decision] of entries) temporaryTrust.set(key, { ...decision });
+		},
+		setMcpDefaults: (...args) => write((s) => s.setMcpDefaults(...args)),
+	};
+}
+
+function settingsSnapshot(
+	config: GatewayConfig,
+	file: string,
+	temporaryTrust: Map<string, TrustDecision>,
+): SettingsStore {
 	const stored: {
 		projectRules?: Record<string, PermissionRule[]>;
-		resourceTrust?: Record<string, { fingerprint: string; allow: boolean }>;
+		resourceTrust?: Record<string, TrustDecision>;
 		mcpDefaults?: Record<string, Record<string, boolean>>;
 		preferences?: Record<string, Preferences>;
 		pi?: Partial<PiSettings>;
 		argon?: Partial<ArgonSettings>;
 		prompt?: PromptOverrides & { revision: number };
-	} = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-	const save = (next = stored) => {
-		const temp = `${file}.${process.pid}.tmp`;
-		writeFileSync(temp, JSON.stringify(next, null, "\t"), { mode: 0o600 });
-		renameSync(temp, file);
-	};
+	} = readSharedJson(file, {});
+	const save = (next = stored) => writeSharedJson(file, next);
 	const piDefaults: PiSettings = {
 		steeringMode: "one-at-a-time",
 		followUpMode: "one-at-a-time",
@@ -156,7 +227,6 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 	stored.preferences ??= {};
 	const preferences = stored.preferences;
 	let prompt = readPrompt(stored.prompt);
-	const temporaryTrust = new Map<string, { fingerprint: string; allow: boolean }>();
 	return {
 		get prompt() {
 			return prompt;
@@ -178,10 +248,10 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 		setResourceTrust(cwd, fingerprint, allow, temporary) {
 			const key = projectKey(canonical(cwd));
 			if (temporary) return void temporaryTrust.set(key, { fingerprint, allow });
-			temporaryTrust.delete(key);
 			stored.resourceTrust ??= {};
 			stored.resourceTrust[key] = { fingerprint, allow };
 			save();
+			temporaryTrust.delete(key);
 		},
 		mcpDefaults: (cwd) => stored.mcpDefaults?.[projectKey(canonical(cwd))],
 		setMcpDefaults(cwd, defaults) {
@@ -232,9 +302,13 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 			}
 			save();
 		},
-		forgetUser(user) {
-			delete preferences[user];
-			save();
+		retainUsers(known) {
+			const removed = Object.keys(preferences).filter((id) => !known(id));
+			if (!removed.length) return;
+			const next = { ...preferences };
+			for (const id of removed) delete next[id];
+			save({ ...stored, preferences: next });
+			for (const id of removed) delete preferences[id];
 		},
 		get pi() {
 			return { ...piDefaults, ...stored.pi };
@@ -269,6 +343,15 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 			if (change.argon) {
 				next.argon = merge(stored.argon, change.argon);
 				delete next.argon.windowsShellResolved;
+			}
+			// Read rules under the same writer lock as the mode change. A grant made by a sibling
+			// while the request was in flight must survive unless the caller replaced the rules.
+			if (change.defaultPermissionMode !== undefined) {
+				const permissions = change.argon?.permissions === undefined ? this.argon.permissions : change.argon.permissions;
+				next.argon = {
+					...next.argon,
+					permissions: { defaultMode: change.defaultPermissionMode, rules: permissions?.rules ?? [] },
+				};
 			}
 			// Request-time settings (notably proxy policy) must not change if persistence fails.
 			save(next);

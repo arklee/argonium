@@ -13,12 +13,11 @@ import type {
 	ProjectPrefs,
 } from "@argonium/shared";
 import { isKnownThinkingLevel } from "@argonium/shared";
-import { accessTo, isAdmin, roleOf } from "./access.ts";
 import { agentInfo, agentsDirOf, DEFAULT_MAX_TURNS, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
 import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
-import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
+import { OWNER_ID, type UserStore } from "./devices.ts";
 import type { Engine } from "./engine.ts";
 import { chatRoot, checkProjectPath } from "./folderless.ts";
 import { magpieHandlers } from "./magpie/handlers.ts";
@@ -98,11 +97,12 @@ function openPrefs(config: GatewayConfig, newOwner: boolean) {
 	return { prefs, save };
 }
 
+/** The runtime receives only calls authorized by the gateway, with a read-only view of users. */
 export function createHandler(options: {
 	config: GatewayConfig;
 	engine: Engine;
 	registry: SessionRegistry;
-	devices: DeviceStore;
+	users: Pick<UserStore, "get" | "onChanged">;
 	auth: AuthFlows;
 	desktop?: Handlers;
 	/** Files, git, uploads and terminals (workspace/). */
@@ -110,7 +110,7 @@ export function createHandler(options: {
 	connections: () => ClientConnection[];
 	broadcast: (event: GlobalEvent) => void;
 }): RequestHandler {
-	const { config, engine, registry, devices, auth, broadcast } = options;
+	const { config, engine, registry, users, auth, broadcast } = options;
 	/** The settings that name a model of this provider, each with how to stop it doing so. */
 	const settingsNaming = (id: string): { label: string; clear: () => void }[] => {
 		const { pi, argon } = engine.settings;
@@ -146,7 +146,7 @@ export function createHandler(options: {
 		}
 		return {};
 	};
-	const { prefs, save } = openPrefs(config, !!devices.users.get(OWNER_ID)?.unnamed);
+	const { prefs, save } = openPrefs(config, !config.shard?.slot && !!users.get(OWNER_ID)?.unnamed);
 	const empty = {} as Record<string, never>;
 	const ruleContext = (id?: string) => {
 		const record = id === undefined ? undefined : engine.sessions()[id];
@@ -189,6 +189,7 @@ export function createHandler(options: {
 		};
 
 	const attach = (client: ClientConnection, sessionId: string, paged?: boolean) => {
+		if (client.closed) return;
 		client.attached.add(sessionId);
 		if (paged === true) {
 			client.paged ??= new Set();
@@ -213,7 +214,7 @@ export function createHandler(options: {
 		agentsDir: agentsDirOf(config.home),
 		defaultMaxTurns: DEFAULT_MAX_TURNS,
 	});
-	const sharing = collaboration(engine, registry, devices.users, options.connections);
+	const sharing = collaboration(engine, registry, users, options.connections);
 	const handlers: Handlers = {
 		...sharing,
 		...audioHandlers(engine.services),
@@ -503,88 +504,6 @@ export function createHandler(options: {
 			accepted: await registry.respond(sessionId, interactionId, response),
 		}),
 
-		// ---- devices ---------------------------------------------------------------------------------------------
-		"devices.list": (_params, client) => ({
-			devices: devices
-				.list()
-				.filter((d) => client.userId === OWNER_ID || devices.userOf(d) === client.userId)
-				.map((device) => {
-					const live = options.connections().find((connection) => connection.deviceId === device.id);
-					return {
-						id: device.id,
-						name: device.name,
-						createdAt: device.createdAt,
-						...(device.lastSeenAt === undefined ? {} : { lastSeenAt: device.lastSeenAt }),
-						userId: devices.userOf(device),
-						...(client.deviceId === device.id ? { current: true } : {}),
-						...(live ? { connected: live.via } : {}),
-					};
-				}),
-		}),
-		"devices.createPairing": ({ name, userId, newUser }, client) => {
-			if (
-				newUser !== undefined &&
-				(!newUser ||
-					typeof newUser.name !== "string" ||
-					!newUser.name.trim() ||
-					!validAccess(newUser) ||
-					userId !== undefined)
-			)
-				throw new RequestError("bad_request", "Invalid invitation.");
-			if (userId !== undefined && !devices.users.get(userId))
-				throw new RequestError("not_found", `No such user: ${userId}`);
-			return {
-				// Without a word on whose it is, a new device is the asker's own.
-				...devices.createPairing(name, newUser?.name.trim() ? { newUser } : { userId: userId ?? client.userId }),
-				...(config.relay ? { relay: config.relay } : {}),
-			};
-		},
-		"users.list": (_params, client) => {
-			const all = devices.list();
-			const live = new Set(options.connections().map((connection) => connection.userId));
-			return {
-				users: devices.users
-					.list()
-					.filter((u) => u.id === client.userId || isAdmin(devices.users.get(client.userId)))
-					.map((user) => ({
-						role: roleOf(user),
-						id: user.id,
-						name: user.name,
-						createdAt: user.createdAt,
-						deviceCount: all.filter((device) => devices.userOf(device) === user.id).length,
-						...(live.has(user.id) ? { online: true } : {}),
-						...(client.userId === user.id ? { current: true } : {}),
-						...(user.id === OWNER_ID ? { owner: true } : {}),
-						...(user.admin ? { admin: true } : {}),
-						...(user.unnamed ? { needsSetup: true } : {}),
-						projects: client.userId === OWNER_ID ? (user.projects ?? []) : [],
-						...(client.userId === OWNER_ID ? { askProjects: user.askProjects ?? [] } : {}),
-					})),
-			};
-		},
-		"users.rename": ({ userId, name }) => {
-			if (!name.trim()) throw new RequestError("bad_request", "A name is needed.");
-			if (!devices.users.rename(userId, name)) throw new RequestError("not_found", `No such user: ${userId}`);
-			return empty;
-		},
-		"users.update": ({ userId, admin, projects, askProjects }) => {
-			if (userId === OWNER_ID || !validAccess({ admin, projects, askProjects }))
-				throw new RequestError("bad_request", "Invalid role or project access.");
-			if (!devices.users.update(userId, { admin, projects, askProjects }))
-				throw new RequestError("not_found", `No such user: ${userId}`);
-			return empty;
-		},
-		"users.remove": ({ userId }) => {
-			if (userId === OWNER_ID) throw new RequestError("bad_request", "The owner cannot be removed.");
-			if (!devices.removeUser(userId)) throw new RequestError("not_found", `No such user: ${userId}`);
-			engine.settings.forgetUser(userId);
-			return empty;
-		},
-		"devices.revoke": ({ deviceId }) => {
-			if (!devices.revoke(deviceId)) throw new RequestError("not_found", `No such device: ${deviceId}`);
-			return empty;
-		},
-
 		// ---- environment ------------------------------------------------------------------------------------------
 		"models.list": () => ({ models: engine.models.list() }),
 		"models.setDefaults": async (patch, client) => {
@@ -614,7 +533,7 @@ export function createHandler(options: {
 			for (const record of Object.values(engine.sessions())) {
 				if (!record.deleted && !record.folderless && !record.parent) projects.set(record.cwd, { cwd: record.cwd });
 			}
-			for (const [cwd, stored] of Object.entries(prefs.projects)) projects.set(cwd, stored);
+			if (!config.shard?.slot) for (const [cwd, stored] of Object.entries(prefs.projects)) projects.set(cwd, stored);
 			return { projects: [...projects.values()] };
 		},
 		"projects.update": (params) => {
@@ -695,11 +614,7 @@ export function createHandler(options: {
 			}
 			if (argon?.folderlessRoot != null && argon.folderlessRoot !== "")
 				chatRoot(config.home, argon.folderlessRoot, engine.sessions());
-			if (defaultPermissionMode !== undefined) {
-				const permissions = argon?.permissions === undefined ? engine.settings.argon.permissions : argon.permissions;
-				argon = { ...argon, permissions: { defaultMode: defaultPermissionMode, rules: permissions?.rules ?? [] } };
-			}
-			engine.settings.update({ ...(pi ? { pi } : {}), ...(argon ? { argon } : {}) });
+			engine.settings.update({ pi, argon, defaultPermissionMode });
 			if (argon?.permissions !== undefined || defaultPermissionMode) syncResources();
 			await engine.recheckApprovals();
 			// A new default permission mode shows in every session that follows it.
@@ -826,21 +741,10 @@ export function createHandler(options: {
 	};
 
 	return async (method, params, client) => {
-		const handler = handlers[method] as ((params: unknown, client: ClientConnection) => unknown) | undefined;
-		if (!handler) throw new RequestError("not_found", `Not supported by this gateway: ${method}`);
-		const access = accessTo(devices.users.get(client.userId), method, (params ?? {}) as Record<string, unknown>, {
-			deviceUser: (deviceId) => {
-				const device = devices.get(deviceId);
-				return device && devices.userOf(device);
-			},
-		});
-		if (!access.allow)
-			throw new RequestError(
-				"forbidden",
-				access.reason === "owner"
-					? "Only the gateway creator can do this."
-					: "Members can only access shared conversations.",
-			);
+		if (typeof method !== "string") throw new RequestError("bad_request", "Invalid method.");
+		if (!Object.hasOwn(handlers, method))
+			throw new RequestError("not_found", `Not supported by this gateway: ${method}`);
+		const handler = handlers[method] as (params: unknown, client: ClientConnection) => unknown;
 		const target = (params as { sessionId?: unknown } | undefined)?.sessionId;
 		const release = typeof target === "string" ? registry.hold(target) : undefined;
 		try {

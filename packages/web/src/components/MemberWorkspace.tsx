@@ -152,42 +152,82 @@ export function ShareButton({ session }: { session: SessionSummary }) {
 export function MemberWorkspace() {
 	const { t } = useTranslation();
 	const me = useMe();
+	const connection = useApp((s) => s.connection);
+	const client = getClient();
+	const sync = client.sync;
 	const [list, setList] = useState<SharedConversation[]>();
 	const [selected, select] = useState<string>();
-	const [detail, setDetail] = useState<SharedTranscript>();
+	const [transcript, setTranscript] = useState<{ connection: typeof connection; detail: SharedTranscript }>();
+	const detail = transcript?.connection === connection ? transcript?.detail : undefined;
 	const [error, setError] = useState(false);
 	const [account, setAccount] = useState(false);
 	const [reading, setReading] = useState(false);
 	const current = useRef(0);
+	const requested = useRef<string | undefined>(undefined);
+	const applyList = useCallback((sessions: SharedConversation[], fallback?: string) => {
+		const id =
+			sessions.find((s) => s.sessionId === requested.current)?.sessionId ??
+			sessions.find((s) => s.sessionId === fallback)?.sessionId ??
+			sessions[0]?.sessionId;
+		setList(sessions);
+		setError(false);
+		if (requested.current !== id) {
+			requested.current = id;
+			setReading(false);
+			setTranscript(undefined);
+		}
+		select(id);
+		return id;
+	}, []);
 	const refresh = useCallback(async () => {
+		if (client.connection !== connection) return;
 		const seq = ++current.current;
 		try {
-			const client = getClient();
-			const { sessions } = await client.request("collaboration.list", {});
-			if (seq !== current.current) return;
-			const id = sessions.find((s) => s.sessionId === selected)?.sessionId ?? sessions[0]?.sessionId;
-			setList(sessions);
-			setError(false);
-			if (id !== selected) {
-				select(id);
-				setReading(false);
-				setDetail(undefined);
+			if (sync) {
+				await sync.selectShared(requested.current ?? "");
 				return;
 			}
+			const { sessions } = await client.request("collaboration.list", {});
+			if (seq !== current.current) return;
+			const id = applyList(sessions);
 			if (!id) return;
-			const transcript = await client.request("collaboration.read", { sessionId: id });
-			if (seq === current.current) setDetail(transcript);
+			const detail = await client.request("collaboration.read", { sessionId: id });
+			if (seq === current.current) setTranscript({ connection, detail });
 		} catch {
 			if (seq === current.current) {
 				setError(true);
 				setList([]);
-				setDetail(undefined);
+				setTranscript(undefined);
 			}
 		}
-	}, [selected]);
+	}, [applyList, client, connection, sync]);
 	useEffect(() => {
+		requested.current = undefined;
+		if (sync) {
+			const off = sync.onShared(({ sessions, detail, unavailable }) => {
+				if (client.connection !== connection) return;
+				// Keep the selection while its worker restarts. Other conversations remain selectable.
+				if (unavailable && !detail && requested.current && !sessions.some((s) => s.sessionId === requested.current)) {
+					current.current++;
+					setList(sessions);
+					setError(true);
+					setTranscript(undefined);
+					return;
+				}
+				const id = applyList(sessions, detail?.sessionId);
+				// A prior selection can still arrive while the next conversation is opening.
+				if (detail && detail.sessionId !== id) return;
+				current.current++;
+				setError(unavailable);
+				setTranscript(detail ? { connection, detail } : undefined);
+			});
+			return () => {
+				current.current++;
+				off();
+			};
+		}
 		void refresh();
-		const off = getClient().onGlobalEvent((e) => {
+		const off = client.onGlobalEvent((e) => {
 			if (e.type === "shared_changed") void refresh();
 		});
 		window.addEventListener("focus", refresh);
@@ -196,7 +236,7 @@ export function MemberWorkspace() {
 			off();
 			window.removeEventListener("focus", refresh);
 		};
-	}, [refresh]);
+	}, [applyList, client, connection, refresh, sync]);
 	return (
 		<div className="flex h-full w-full">
 			<aside
@@ -227,8 +267,12 @@ export function MemberWorkspace() {
 								item.sessionId === selected && "bg-primary/[.08]",
 							)}
 							onClick={() => {
-								if (selected !== item.sessionId) setDetail(undefined);
-								select(item.sessionId);
+								if (selected !== item.sessionId || !detail) {
+									requested.current = item.sessionId;
+									// Keep the last value hidden by its id. A rapid A → B → A may coalesce to no change.
+									select(item.sessionId);
+									void refresh();
+								}
 								setReading(true);
 							}}
 						>
@@ -267,10 +311,15 @@ export function MemberWorkspace() {
 			</aside>
 			<main className={cn("flex min-w-0 flex-1 flex-col", !reading && "max-sm:hidden")}>
 				{detail && detail.sessionId === selected ? (
-					<Reader key={detail.sessionId} data={detail} back={() => setReading(false)} refresh={refresh} />
+					<Reader
+						key={detail.sessionId}
+						data={detail}
+						back={() => setReading(false)}
+						refresh={sync ? undefined : refresh}
+					/>
 				) : (
 					<div className="m-auto max-w-sm p-6 text-center text-sm text-muted-foreground">
-						{list?.length === 0 ? (
+						{error || list?.length === 0 ? (
 							<>
 								<MessageCircle className="mx-auto mb-3 size-7" />
 								{t(error ? "collab.unavailable" : "collab.empty")}
@@ -299,7 +348,7 @@ export function MemberWorkspace() {
 	);
 }
 
-function Reader({ data, back, refresh }: { data: SharedTranscript; back: () => void; refresh: () => Promise<void> }) {
+function Reader({ data, back, refresh }: { data: SharedTranscript; back: () => void; refresh?: () => Promise<void> }) {
 	const { t } = useTranslation();
 	const [privateMode, setPrivate] = useState(false);
 	const [draft, setDraft] = useState("");
@@ -315,10 +364,10 @@ function Reader({ data, back, refresh }: { data: SharedTranscript; back: () => v
 		try {
 			await getClient().request("collaboration.ask", { sessionId: data.sessionId, question: draft });
 			setDraft("");
-			await refresh();
+			await refresh?.();
 		} catch {
 			toast.error(t("collab.failed"));
-			await refresh();
+			await refresh?.();
 		} finally {
 			setWaiting(false);
 		}
@@ -405,7 +454,7 @@ function Reader({ data, back, refresh }: { data: SharedTranscript; back: () => v
 									if (!window.confirm(t("collab.clearConfirm"))) return;
 									try {
 										await getClient().request("collaboration.clear", { sessionId: data.sessionId });
-										await refresh();
+										await refresh?.();
 									} catch {
 										toast.error(t("collab.unavailable"));
 									}

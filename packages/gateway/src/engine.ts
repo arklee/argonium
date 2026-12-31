@@ -190,7 +190,7 @@ export interface SessionRecord {
 
 /** The gateway's index of conversations. Durable has no "list conversations", and titles, pins and so on are ours. */
 // Stored as plain JSON; `SessionRecord` is its shape.
-const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject> }>({
+const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject>; worker?: { slot: number; id: string } }>({
 	kind: "argonium.sessions",
 	version: 1,
 	scope: "session",
@@ -216,6 +216,8 @@ export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" 
 export type ApprovalDecision = "allow" | "allow_session" | "allow_project" | "allow_always" | "deny";
 
 export interface Engine {
+	/** Private Durable database identity, independent of process restarts. */
+	readonly databaseId?: string;
 	readonly resources: Resources;
 	readonly services: AiServices;
 	readonly edits: EditUndo;
@@ -312,6 +314,7 @@ export interface Engine {
 	onSubagentsChanged(listener: (sessionId: string) => void): void;
 	agentTypes(cwd: string | undefined, all?: boolean): AgentDefinition[];
 	customAgents(): boolean;
+	syncCodemode(): void;
 	recheckApprovals(): Promise<void>;
 	/** The user's `@name text`: say it to the session's subagent of that name, or start one of that type with it. */
 	mentionSubagent(
@@ -328,6 +331,7 @@ export const sessionIdOf = (conversationId: number | string) => `c${conversation
 
 export async function openEngine(config: GatewayConfig): Promise<Engine> {
 	const settings = openSettings(config);
+	if (config.shard?.trust) settings.replaceTemporaryTrust?.(config.shard.trust);
 	const uninstall = installProxy(() => settings.argon.proxy, config.providerEnv);
 	try {
 		const engine = await createEngine(config, settings);
@@ -342,7 +346,10 @@ export async function openEngine(config: GatewayConfig): Promise<Engine> {
 
 async function createEngine(config: GatewayConfig, settings: SettingsStore): Promise<Engine> {
 	const renderPrompt = promptRenderer(() => settings.prompt);
-	const models = await setupModels(config.providerEnv, config.home);
+	const models = await setupModels(config.providerEnv, config.home, config.shard?.slot);
+	const storage = config.shard?.storage ?? config.home;
+	const slot = config.shard?.slot;
+	const localId = (id: number | string) => (slot ? `w${slot}-${sessionIdOf(id)}` : sessionIdOf(id));
 	const services = new AiServices(config, models);
 	const predictions = configurePromptPredictions(models.models);
 	configureToolDescriptions(models.models, () => settings.argon.toolDescriptions);
@@ -359,12 +366,10 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			for (const listener of approvalListeners) listener(sessionId);
 		});
 
-	const previews = openPreviews(join(config.home, "write-diffs.jsonl"));
+	const previews = openPreviews(join(storage, "write-diffs.jsonl"));
 	const edits = new EditUndo();
 	const sandbox = openSandbox(config.sandbox);
-	const jobs = new JobManager(config.home, sandbox);
-	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
-	const lostJobs = await jobs.reconcile();
+	const jobs = new JobManager(storage, sandbox);
 	let index: Record<string, SessionRecord> = {};
 	const owners = new Map<string, string>();
 	function rememberOwner(id: string, record: SessionRecord) {
@@ -374,7 +379,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	/** Which session a conversation belongs to. Usually `sessionIdOf`, but an edited message moves a session to a fork. */
 	const sessionOfConversation = (conversationId: unknown) => {
 		const key = String(conversationId);
-		return owners.get(key) ?? sessionIdOf(key);
+		return owners.get(key) ?? localId(key);
 	};
 	/** Where a conversation works: its session's folder, or for a subagent with a worktree of its own, that. */
 	const cwdOf = (conversationId: unknown) => {
@@ -382,7 +387,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		const child = record?.children?.find((candidate) => String(candidate.conversationId) === String(conversationId));
 		return child?.cwd ?? record?.cwd ?? config.defaultCwd;
 	};
-	const planPathOf = (id: string) => join(config.home, "plans", `${id}.md`);
+	const planPathOf = (id: string) => join(storage, "plans", `${id}.md`);
 	const mainConversation = (conversationId: unknown) => {
 		const record = index[sessionOfConversation(conversationId)];
 		return !!record && !record.parent && !record.deleted && record.conversationId === conversationId;
@@ -1517,7 +1522,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	};
 
 	const harness = await Harness.open(
-		await openNodeSqliteStorage(join(config.home, "argonium.sqlite")),
+		await openNodeSqliteStorage(join(storage, "argonium.sqlite")),
 		{
 			models: models.models,
 			registry,
@@ -1544,8 +1549,33 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		},
 		context,
 	);
-	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
-	index = structuredClone(index);
+	// Validate the Durable index before aborting tasks, replaying jobs or changing any session.
+	let databaseId: string | undefined;
+	try {
+		const stored = await harness.snapshot(SessionIndex, context);
+		index = structuredClone(stored?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
+		const owner = stored?.worker;
+		if (owner && owner.slot !== (slot ?? 0)) throw new Error("Worker database belongs to another slot");
+		if (config.shard) {
+			const prefix = slot ? `w${slot}-c` : "c";
+			if (Object.keys(index).some((id) => !id.startsWith(prefix)))
+				throw new Error(`Session index does not belong to worker ${slot}`);
+			if (config.shard.databaseId && config.shard.databaseId !== owner?.id)
+				throw new Error(`Unexpected database for worker ${slot}. Restore the matching database and pool.json.`);
+			const identity = owner ?? { slot: config.shard.slot, id: randomUUID() };
+			if (!owner)
+				await harness.commit(async (tx) => {
+					(await tx.doc(SessionIndex)).worker = identity;
+				}, context);
+			databaseId = identity.id;
+		}
+	} catch (error) {
+		jobs.dispose();
+		predictions.close();
+		await harness.close(context).finally(() => models.magpie?.close());
+		throw error;
+	}
+	const lostJobs = await jobs.reconcile();
 	const resumeIds = new Set(lostJobs.map((job) => job.sessionId));
 	const backfill = new Map<string, NonNullable<SessionRecord["result"]>>();
 	for (const [id, record] of Object.entries(index)) rememberOwner(id, record);
@@ -1650,7 +1680,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			(bind || previous?.permissionMode !== record.permissionMode || previous?.planMode !== record.planMode)
 		)
 			resources.sync(id);
-		if (!!previous?.shared !== !!record.shared) for (const listener of sharingListeners) listener(id, !!record.shared);
+		if (!!previous?.shared !== !!record.shared || (record.shared && previous?.name !== record.name))
+			for (const listener of sharingListeners) listener(id, !!record.shared);
 	};
 	const changeSessionRule = (id: string, rule: PermissionRule, add: boolean) =>
 		serializeRecord(id, async () => {
@@ -1832,6 +1863,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	// Concurrent clicks (including another device) must not interrupt the replacement run.
 	const delivering = new Set<string>();
 	const engine: Engine = {
+		databaseId,
 		resources,
 		resumeIds,
 		edits,
@@ -1845,6 +1877,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		onSubagentsChanged: (listener) => void subagentListeners.add(listener),
 		agentTypes,
 		customAgents,
+		syncCodemode,
 		recheckApprovals,
 		async mentionSubagent(sessionId, target, text, key) {
 			// Type names start a new task. Older, colliding handles remain addressable by id.
@@ -1912,7 +1945,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				{ ownership: { kind: "ownerless" }, agent: startingAgent(model, cwd, level) },
 				context,
 			);
-			const id = sessionIdOf(conversation.id as never);
+			const id = localId(conversation.id as never);
 			const now = Date.now();
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
@@ -1930,7 +1963,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		async forkSession(id, at, view) {
 			const source = index[id]!;
 			const conversation = await forkConversation(id, at, view);
-			const forkId = sessionIdOf(conversation.id as never);
+			const forkId = localId(conversation.id as never);
 			const now = Date.now();
 			const record: SessionRecord = {
 				conversationId: conversation.id as never,
@@ -2286,7 +2319,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 				if (active) {
 					if ((await harness.snapshot(WorkflowDoc, current.conversationId as never, context))?.run)
 						throw new RequestError("conflict", "Pause the goal before entering Plan Mode.");
-					mkdirSync(join(config.home, "plans"), { recursive: true });
+					mkdirSync(join(storage, "plans"), { recursive: true });
 				}
 				await writeRecord(id, { ...current, planMode: active });
 			});

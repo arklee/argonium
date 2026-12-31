@@ -4,15 +4,65 @@
 
 [startGateway](../packages/gateway/src/gateway.ts) 把几组服务接到同一个协议入口。[methods.ts](../packages/gateway/src/methods.ts) 决定 RPC 交给谁，[sessions.ts](../packages/gateway/src/sessions.ts) 管已打开的会话和用户操作，[engine.ts](../packages/gateway/src/engine.ts) 把项目规则接到 Pi Durable。工作区的文件、Git 和人工终端走[独立处理表](../packages/gateway/src/workspace/index.ts)。
 
+## 试用独立执行进程
+
+默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev` 同时启动网关和支持 Chord 订阅的 Web。只启动后端可用 `dev:gateway`。先停止正在使用同一数据目录的网关。单库试用结束后，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
+
+| `ARGONIUM_EXECUTION` | 执行方式                                                   | 用途                             |
+| -------------------- | ---------------------------------------------------------- | -------------------------------- |
+| `inline` 或未设置    | Gateway 直接调用执行层                                     | 默认运行，对照基线               |
+| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信        | 验证请求、事件和多端订阅         |
+| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个或多个常驻 Bun 子进程 | 验证多端订阅、进程隔离和崩溃恢复 |
+
+默认打包剔除 Chord 运行库和子进程管理模块。启用 `worker` 或 `chord` 后，Web 仅在网关协商成功时加载 Chord。切换构建模式时要重建 Web。要试用打包版，构建时运行 `ARGONIUM_EXECUTION=worker bun run package:gateway`，启动产物时也设置 `ARGONIUM_EXECUTION=worker`。单独启用它不会打开浏览器或 Skydive。该变量由启动进程读取，写入供应商配置文件无效。
+
+- [Gateway](../packages/gateway/src/gateway.ts) 持有 HTTP、WebSocket、Relay、设备和用户目录。[权限检查](../packages/gateway/src/device-methods.ts)在请求分发前执行。设备令牌留在 Gateway，执行端接收网关生成的连接标识和用户权限快照。两端使用同一系统账号，进程隔离不提供额外沙箱。
+- [执行层](../packages/gateway/src/runtime/execution.ts) 独占 Durable、会话索引、模型、工具、工作区和审批。网关与执行层分别对同一数据目录的身份文件和执行状态[加锁](../packages/gateway/src/runtime/storage-lock.ts)，避免重启时同时写库或重复清理后台任务。
+- [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口。单 Worker 模式下网关更新 `instanceId` 并断开客户端，多 Worker 模式支持按进程恢复。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
+- 多端通过 [Chord 订阅](sessions.md#chord-多端订阅)接收更新，继续使用 SessionMirror 的快照和补读机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
+
+用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、新旧客户端并存、断线重连、重复提交、审批竞争、共享内容更新、私人问答隔离、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。
+
+### 多 Worker 分库
+
+默认只启动一个 Worker。首次试用建议给多进程单独的数据目录，便于随时切回原来的开发环境。
+
+```sh
+ARGONIUM_HOME="$HOME/.argonium-pool-dev" ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run dev
+```
+
+- **项目分配**。0 号 Worker 继续打开原来的 `argonium.sqlite`，保留原会话路径和无文件夹会话。其他 Worker 各自使用 `workers/<编号>/` 下的数据库、任务日志、计划和编辑记录。每个库各有一个 Chord 进程锁和一个 Durable Harness。启动时从完整索引恢复项目归属，包含空草稿。新项目分给在线进程中项目数最少的 Worker，原项目、复制、分叉和子代理留在原库。
+- **统一访问**。[路由](../packages/gateway/src/runtime/pool.ts)按会话 ID 选择进程，合并各库的会话、项目和已授权的共享列表。0 号管理全局配置、人工终端、上传和 Magpie 插件。使用 Magpie 默认模型的新项目固定分给 0 号，其他 Worker 上已有的项目需要使用常规模型。设置写入在锁内重读，临时项目信任只在进程间同步，不写入磁盘。
+- **故障恢复**。每个 Worker 有独立的 Chord IPC 连接和重启退避。协商 `sessions.worker.v1` 的客户端保持连接，健康进程上的会话可以继续收发消息和处理审批。只要还有一个进程可用，支持该能力的新客户端也能登录。旧客户端收到 1012 断开通知，等全部进程恢复后重连。整个网关退出时一并关闭所有子进程。
+- **恢复期间的限制**。故障库的请求返回 `unavailable`，不会改投其他库或重发在途写入。开发者列表暂时沿用该库最近一次完整查询的摘要。成员只能看到在线库中仍有权访问的对话。跨库设置、项目信任和完整引用统计需要所有进程在线。
+- **0 号离线**。其他在线 Worker 仍能列出本地可用的模型，读取已有项目的文件和 Git 状态，并在原项目新建普通会话。网关核对目录归属及文件系统标识，目标进程核对会话索引和用户默认模型。新项目、无文件夹会话、依赖 Magpie 的模型、人工终端、上传和文件管理写入需要等 0 号恢复。原人工终端需手动新开。
+- **扩容与回退**。`ARGONIUM_WORKERS` 接受 1–8 的整数。多库启动成功后，`workers/pool.json` 记录数量和每个库的唯一标识。标识也保存在各库的 Durable 会话索引中。旧清单只有数量时，首次成功启动会补齐标识。以后用 `worker` 模式启动可省略数量，也可以调大后重启。当前不自动迁移旧会话或合库，直接减少数量、改用单库模式或缺少已登记数据库会拒绝启动。如果清单与数据库不匹配，网关拒绝接管该库。备份时先停网关，再复制整个数据目录，恢复时使用同一份备份里的清单和所有数据库。不要删除清单来绕过校验。
+
+### 查看和重试 Worker
+
+在网关所在机器上使用同一份 `ARGONIUM_HOME` 和端口。管理连接只接受本机直连和网关自身令牌。即使所有子进程都在恢复，只要网关还在监听就能查询。配对设备和中转连接无权使用，公开的 `/healthz` 仍只报告整体健康状态。
+
+```sh
+argonium workers
+argonium workers --json
+argonium workers retry 1
+```
+
+从源码运行时，把 `argonium` 换成 `bun run --cwd packages/gateway cli`。列表会显示进程号、状态、成功重启次数、退避计数和下次重试时间。退避从 250 毫秒增加到最多 10 秒，进程稳定运行 30 秒后再掉线会从头计数。`retry` 只提前执行当前等待中的一次重试。进程健康、正在启动、正在退出或这次重试已被执行时，命令会拒绝操作。数据库和进程锁检查始终有效。
+
+用 `bun run verify:pool` 验证从单库到多库、多端同步、交替和同时终止两个进程、故障期间登录和审批、成员权限、管理命令、旧客户端重连、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
+
+`bun run verify:worker-builds` 在临时目录打包当前平台的 Gateway 普通包和 AOT 独立程序，再对两种产物分别执行上述进程验证。[五平台工作流](../.github/workflows/workers.yml)覆盖 macOS arm64、Windows 和 Linux 的 x64、arm64。它只测试，不签名、上传或发布安装包。
+
 ## 谁可以做什么
 
 用“改一个文件”区分三层判断。开发者在编辑器按保存、要求模型改文件、在终端运行命令，会进入三条不同的执行路径。
 
-| 层次         | 谁做判断                                                                                                                                                              | 实际范围                                                                                                      |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| 人和设备     | [devices.ts](../packages/gateway/src/devices.ts)、[accessTo](../packages/gateway/src/access.ts)                                                                       | 创建者管理网关身份和配置。管理员操作所有项目。成员只能使用个人资料、本人设备和共享对话的专用接口。            |
-| 模型工具     | [beforeTool](../packages/gateway/src/engine.ts)、[needsApproval](../packages/gateway/src/permissions.ts)                                                              | 子代理约束、计划模式、文件路径保护、会话权限模式和规则共同决定拦截、等待或放行。这里主要依据会话和工作目录。  |
-| 模型命令进程 | [policyFor](../packages/gateway/src/exec/policy.ts)、[openSandbox](../packages/gateway/src/exec/sandbox.ts)、[JobManager.start](../packages/gateway/src/exec/jobs.ts) | 在启动命令时应用系统沙箱。网关进程内的文件工具靠代码检查。编辑器 RPC 和人工终端不会作为模型工具再走一次审批。 |
+| 层次         | 谁做判断                                                                                                                                                              | 实际范围                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 人和设备     | [devices.ts](../packages/gateway/src/devices.ts)、[accessTo](../packages/gateway/src/access.ts)                                                                       | 创建者管理网关身份和配置。管理员操作所有项目。成员只能使用个人资料、本人设备和共享对话的专用接口。           |
+| 模型工具     | [beforeTool](../packages/gateway/src/engine.ts)、[needsApproval](../packages/gateway/src/permissions.ts)                                                              | 子代理约束、计划模式、文件路径保护、会话权限模式和规则共同决定拦截、等待或放行。这里主要依据会话和工作目录。 |
+| 模型命令进程 | [policyFor](../packages/gateway/src/exec/policy.ts)、[openSandbox](../packages/gateway/src/exec/sandbox.ts)、[JobManager.start](../packages/gateway/src/exec/jobs.ts) | 在启动命令时应用系统沙箱。执行层内的文件工具靠代码检查。编辑器 RPC 和人工终端不会作为模型工具再走一次审批。  |
 
 ### 可信协作
 
@@ -28,7 +78,7 @@
 
 - 创建者沿用 `OWNER_ID`，不可降级或删除。旧管理员保留开发权限。旧成员的项目列表迁移为仅查看明确共享的对话，无权提问。项目按会话根目录匹配，不向子目录的独立项目继承。新成员默认没有项目。
 - 创建者在「设置 → 成员」为每个项目选择不可见、仅查看或可提问。开发者从会话顶栏预览并开启共享。成员通过 [collaboration.ts](../packages/gateway/src/collaboration.ts) 查看标题、项目名和当前对话正文，含后续完成的回复。正文可能包含代码和敏感信息，不自动脱敏。工具参数、思考、附件、审批、终端、执行记录和开发会话重放都不提供给成员。分叉和复制不会继承共享。编辑历史消息或切换对话分支时自动停止共享并清空个人问答。重新共享前需重新预览当前分支。
-- 可提问的成员通过独立模型请求，使用源会话模型、最近共享正文和个人追问，消耗网关模型额度。每次最多取最近 60 条正文、12 条个人问答消息，合并后截取末尾 32,000 个字符。无工具、项目文件、系统终端和原会话的隐藏提示。问答按人和会话分别在网关内存保留最近 20 轮，可清空。网关重启、关闭共享、归档、删除或失去提问权会清除问答。模型提供方仍按其服务配置处理输入。
+- 可提问的成员通过独立模型请求，使用源会话模型、最近共享正文和个人追问，消耗网关模型额度。每次最多取最近 60 条正文、12 条个人问答消息，合并后截取末尾 32,000 个字符。无工具、项目文件、系统终端和原会话的隐藏提示。问答按人和会话分别在执行层内存保留最近 20 轮，可清空。执行进程重启、关闭共享、归档、删除或失去提问权会清除问答。模型提供方仍按其服务配置处理输入。
 - [协议服务](../packages/gateway/src/server.ts)在角色或项目变化时立即停止旧连接的推送和响应，客户端重连并重新授权。成员使用独立的 `collaboration.member` 界面。旧客户端不能通过开发接口恢复成员会话。已送达的内容和已经启动的开发任务不随撤权回收。
 - 在仓库根目录运行 `bun --no-env-file packages/gateway/scripts/verify-collaboration.ts` 可用临时网关和脚本模型验证邀请、跨项目拒绝、问答、撤权与重连。
 

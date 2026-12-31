@@ -630,7 +630,7 @@ export const zhCN = {
 		steerQueue: "插话",
 		steerQueueTooltip: "将排队消息改为运行中插话，在 Agent 下次可接收消息时送达",
 		stop: "停止（Esc）",
-		resultUnknown: "发送时连接断开，消息可能已经送达。重连后请先查看对话，再决定是否重发。",
+		resultUnknown: "暂时无法确认消息是否送达。请等会话同步后查看对话，再决定是否重发。",
 		unsupportedCommand: "/{{command}} 是 pi 终端命令，Argonium 暂不支持",
 	},
 	gateways: {

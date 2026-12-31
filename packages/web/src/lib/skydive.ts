@@ -173,6 +173,9 @@ export async function runSkydive(
 	view?.addEventListener("argon-window-prepare-hide", hide, options);
 	view?.addEventListener("argon-window-hide", hide, options);
 	const off = client.onConnectionChange(() => finish("gatewayLost"));
+	const offWorker = client.onGlobalEvent((event) => {
+		if (event.type === "worker_changed" && event.worker.slot === 0 && !event.worker.ready) finish("gatewayLost");
+	});
 	view.addEventListener(
 		"storage",
 		() => {
@@ -555,6 +558,7 @@ export async function runSkydive(
 		return result;
 	} finally {
 		off();
+		offWorker();
 		clearTimeout(timer);
 		clearTimeout(expiry);
 		clearTimeout(grace);

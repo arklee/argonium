@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildWeb, root, webDist } from "./build.mjs";
-import { experimental, profile } from "./features.ts";
+import { experimental, profile, withWorker } from "./features.ts";
 
-function verify(component, source, markers) {
+function verify(component, source, markers, expected = experimental) {
 	for (const marker of markers) {
 		assert.equal(
 			source.includes(marker),
-			experimental,
+			expected,
 			`${component} (${profile}): unexpected presence or absence of ${marker}`,
 		);
 	}
@@ -17,8 +17,8 @@ function verify(component, source, markers) {
 
 buildWeb(true);
 const assets = join(webDist, "assets");
-const web = readdirSync(assets)
-	.filter((name) => name.endsWith(".js"))
+const web = readdirSync(assets, { recursive: true })
+	.filter((name) => /\.m?js$/.test(name))
 	.map((name) => readFileSync(join(assets, name), "utf8"))
 	.join("\n");
 verify("Web", web, [
@@ -35,4 +35,10 @@ const bridge = readFileSync(join(desktop, "dist/web/host.js"), "utf8");
 verify("Desktop", bridge, ["skydive_pointer_commit", "RTCPeerConnection"]);
 const gateway = readFileSync(join(desktop, "src-tauri/runtime/gateway/gateway.mjs"), "utf8");
 verify("Gateway", gateway, ["browser.launch", "browser.stop", "skydive.offer", "chatgpt.com/realtime/sd"]);
+const syncContracts = ["argonium.sync.development", "argonium.sync.shared"];
+const privateContracts = ["argonium.execution", "argonium.delivery"];
+verify("Web", web, syncContracts, withWorker);
+verify("Web", web, privateContracts, false);
+verify("Gateway", gateway, [...privateContracts, ...syncContracts], withWorker);
+verify("Gateway", gateway, ["workers.status", "workers.retry", "Usage: argonium workers"], withWorker);
 console.log(`Verified ${profile} Web, desktop bridge and Gateway.`);

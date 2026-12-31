@@ -1,4 +1,10 @@
-import { createEmptySessionState, type GlobalEvent, type SessionEventEnvelope } from "@argonium/shared";
+import {
+	type ClientSync,
+	createEmptySessionState,
+	type GlobalEvent,
+	type SessionEventEnvelope,
+	type SessionSummary,
+} from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { watchWorkspaces } from "@/gui/adapters/workspaces";
 import { reserveVoiceSession, returnToVoiceSession, useApp } from "./app";
@@ -20,6 +26,7 @@ const connection = { status: "connected", capabilities: ["audio.live"], environm
 const connect = new Set<(state: typeof connection) => void>();
 const globalEvents = new Set<(event: GlobalEvent) => void>();
 const events = new Set<(event: SessionEventEnvelope) => void>();
+let sync: Pick<ClientSync, "onSessions"> | undefined;
 const calls = vi.fn(async (method: string, { sessionId }: { sessionId: string }) => {
 	if (method === "sessions.list") return { sessions };
 	if (method === "users.list") return { users: [] };
@@ -33,6 +40,9 @@ const calls = vi.fn(async (method: string, { sessionId }: { sessionId: string })
 vi.mock("@argonium/shared", async (original) => ({
 	...(await original<typeof import("@argonium/shared")>()),
 	WebSocketAgentClient: class {
+		get sync() {
+			return sync;
+		}
 		connection = connection;
 		request = calls;
 		hasCapability = () => false;
@@ -53,11 +63,42 @@ vi.mock("@argonium/shared", async (original) => ({
 }));
 
 afterEach(() => {
+	sync = undefined;
 	connection.capabilities = ["audio.live"];
 	useApp.getState().disconnect();
 	useSidePanel.setState(useSidePanel.getInitialState(), true);
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+it("uses live summaries, ignores a stale manual refresh and stops listening on role change", async () => {
+	const stop = vi.fn();
+	let push!: (sessions: SessionSummary[]) => void;
+	sync = {
+		onSessions(listener) {
+			push = listener;
+			listener(sessions.slice(0, 1));
+			return stop;
+		},
+	};
+	calls.mockClear();
+	const app = setup();
+	expect(app().sessions).toEqual(sessions.slice(0, 1));
+	for (const listener of globalEvents) listener({ type: "sessions_changed" });
+	await vi.advanceTimersByTimeAsync(200);
+	expect(calls.mock.calls.map(([method]) => method)).not.toContain("sessions.list");
+
+	const pending = app().refreshSessions();
+	push(sessions.slice(1));
+	await pending;
+	expect(app().sessions).toEqual(sessions.slice(1));
+	await app().refreshSessions();
+	expect(app().sessions).toEqual(sessions);
+
+	for (const listener of connect) listener({ ...connection, capabilities: ["collaboration.member"] });
+	expect(stop).toHaveBeenCalledTimes(1);
+	push(sessions);
+	expect(app().sessions).toEqual([]);
 });
 
 it("allows dictation alone, keeps a blank origin on Welcome and excludes live calls in both directions", async () => {
@@ -303,4 +344,24 @@ it("drops developer snapshots and scheduled frames before reconnecting as a memb
 	expect(app().sessionStates).toEqual({});
 	expect(app().activeSessionId).toBeUndefined();
 	expect(calls.mock.calls.map(([name]) => name)).not.toContain("sessions.attach");
+});
+
+it("keeps capture on unrelated worker loss and refreshes primary services after recovery", async () => {
+	const app = setup();
+	await app().openSession(sessions[0]!);
+	const call = new AbortController();
+	expect(reserveVoiceSession("0", call)).toBe(true);
+	function worker(slot: number, ready: boolean) {
+		for (const listener of globalEvents)
+			listener({ type: "worker_changed", worker: { slot, ready, generation: "next" } });
+	}
+	calls.mockClear();
+	worker(1, false);
+	worker(1, true);
+	expect(call.signal.aborted).toBe(false);
+	expect(calls.mock.calls.map(([method]) => method)).toEqual(["projects.list"]);
+	worker(0, false);
+	expect(call.signal.aborted).toBe(true);
+	worker(0, true);
+	expect(calls.mock.calls.map(([method]) => method)).toContain("models.list");
 });

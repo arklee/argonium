@@ -29,6 +29,69 @@ const endpoint = async () => {
 };
 
 describe("providers", () => {
+	it("loads provider settings on replicas without a second importer or plugin host", async () => {
+		const dir = home();
+		const primary = await setupModels({}, dir, 0);
+		const replica = await setupModels({ GEMINI_API_KEY: "replica-only" }, dir, 1);
+		expect(replica.magpie).toBeUndefined();
+		expect(await replica.providers()).toEqual([]);
+		expect(existsSync(join(dir, "providers.json"))).toBe(false);
+		const id = await primary.add("anthropic", { name: "Test", apiKey: "key" });
+		await replica.reload!();
+		expect(await replica.providers()).toMatchObject([{ id, name: "Test", stored: "api_key" }]);
+		await expect(replica.add("openai", {})).rejects.toThrow(/worker zero/);
+		await expect(replica.update(id, { apiKey: "other" })).rejects.toThrow(/worker zero/);
+		await expect(replica.models.logout(id)).rejects.toThrow(/worker zero/);
+		await expect(replica.setEnabled(id, false)).rejects.toThrow(/worker zero/);
+		await expect(replica.remove(id)).rejects.toThrow(/worker zero/);
+		expect((await primary.models.getAuth(id))?.auth.apiKey).toBe("key");
+		await primary.update(id, { name: "Renamed", apiKey: "new" });
+		await replica.reload!();
+		expect(await replica.providers()).toMatchObject([{ id, name: "Renamed" }]);
+		expect((await replica.models.getAuth(id))?.auth.apiKey).toBe("new");
+		await primary.remove(id);
+		await replica.reload!();
+		expect(replica.models.getProvider(id)).toBeUndefined();
+		expect(await replica.providers()).toEqual([]);
+	});
+
+	it("rotates an expired OAuth credential once across workers without overwriting unrelated changes", async () => {
+		const dir = home();
+		const primary = await setupModels({}, dir, 0);
+		const id = await primary.add("openai", {});
+		const second = await primary.add("anthropic", { apiKey: "old" });
+		const file = join(dir, "auth.json");
+		const expired = { type: "oauth", access: "old", refresh: "original", expires: 0 } as const;
+		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), [id]: expired }));
+		const replica = await setupModels({}, dir, 1);
+		const fresh = { ...expired, access: "new", refresh: "rotated", expires: Date.now() + 3600_000 };
+		const refresh = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return fresh;
+		});
+		for (const { models } of [primary, replica]) {
+			const provider = models.getProvider(id)!;
+			models.setProvider({
+				...provider,
+				auth: {
+					oauth: { ...provider.auth.oauth!, refresh, toAuth: async (credential) => ({ apiKey: credential.access }) },
+				},
+			});
+		}
+		const [first, other] = await Promise.all([
+			replica.models.getAuth(id),
+			primary.models.getAuth(id),
+			primary.update(second, { apiKey: "replacement" }),
+		]);
+		expect(refresh).toHaveBeenCalledOnce();
+		expect(first?.auth.apiKey).toBe("new");
+		expect(other?.auth.apiKey).toBe("new");
+		expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+			[id]: fresh,
+			[second]: { type: "api_key", key: "replacement" },
+		});
+	});
+
 	it("lists nothing that was not added, and offers every type to add", async () => {
 		const setup = await setupModels({}, home());
 		expect(await setup.providers()).toEqual([]);

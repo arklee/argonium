@@ -1,4 +1,4 @@
-import type { AgentClient } from "@argonium/shared";
+import type { AgentClient, GlobalEvent } from "@argonium/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareMicrophone } from "./microphone";
 import { runSkydive, type ScreenSession, type SkydiveMode } from "./skydive";
@@ -95,9 +95,14 @@ function fixture(mode: SkydiveMode = "read") {
 	const request = vi.fn(async () => ({ sdp: "answer", sessionId: "rtc_test" }));
 	const c = new AbortController();
 	let disconnect = () => {};
+	let global: (event: GlobalEvent) => void;
 	const client = {
 		request,
 		connection: { status: "connected", capabilities: ["skydive.offer"] },
+		onGlobalEvent: (listener: typeof global) => {
+			global = listener;
+			return () => {};
+		},
 		onConnectionChange: (listener: () => void) => {
 			disconnect = listener;
 			return () => {};
@@ -134,6 +139,7 @@ function fixture(mode: SkydiveMode = "read") {
 		replaceTrack,
 		screen,
 		disconnect: () => disconnect(),
+		primaryLost: () => global({ type: "worker_changed", worker: { slot: 0, ready: false, generation: "next" } }),
 	};
 }
 
@@ -589,6 +595,7 @@ it.each([
 	["hide", "windowHidden"],
 	["abort", "stopped"],
 	["disconnect", "gatewayLost"],
+	["primary", "gatewayLost"],
 	["expiry", "expired"],
 	["server", "remoteClosed"],
 ])("stops capture on %s", async (reason, expected) => {
@@ -602,6 +609,7 @@ it.each([
 	if (reason === "hide") window.dispatchEvent(new Event("argon-window-prepare-hide"));
 	if (reason === "abort") f.c.abort();
 	if (reason === "disconnect") f.disconnect();
+	if (reason === "primary") f.primaryLost();
 	if (reason === "expiry") await vi.advanceTimersByTimeAsync(300000);
 	if (reason === "server") f.receive({ type: "session.closed" });
 	expect(await result).toBe(expected);

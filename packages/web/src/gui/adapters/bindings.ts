@@ -21,7 +21,8 @@ function assertJson(value: unknown, parents = new Set<object>()) {
 export function asGuiError(error: unknown) {
 	if (error instanceof GuiError) return error;
 	if (error instanceof AgentClientError) {
-		if (error.code === "timeout" || error.code === "disconnected") return new GuiError("unknown_outcome");
+		if (error.code === "timeout" || error.code === "disconnected" || error.code === "unavailable")
+			return new GuiError("unknown_outcome");
 		if (error.code === "unauthorized") return new GuiError("forbidden");
 		if (error.code === "not_found") return new GuiError("unavailable");
 	}

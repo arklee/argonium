@@ -21,6 +21,7 @@ import {
 	type ServerFrame,
 	type SessionEventEnvelope,
 	type SessionState,
+	type WorkerState,
 } from "@argonium/shared";
 import { type WebSocket, WebSocketServer } from "ws";
 import { serveWeb } from "../../server/web-assets.ts";
@@ -34,6 +35,14 @@ export interface ClientConnection {
 	readonly name: string;
 	/** Sessions whose events this client receives. */
 	readonly attached: Set<string>;
+	readonly closed?: boolean;
+	/** A negotiated, read-only projection on the outer gateway only. */
+	sync?: {
+		receive(data: string): void;
+		publish(envelope: SessionEventEnvelope): void;
+		refresh(): void;
+		workerChanged(worker: WorkerState): void;
+	};
 	paged?: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
 	readonly deviceId?: string;
@@ -41,11 +50,51 @@ export interface ClientConnection {
 	readonly userId: string;
 	readonly via: "direct" | "relay";
 	readonly loopback?: boolean;
+	readonly workerControl?: boolean;
 	readonly localDesktop?: boolean;
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
 	/** Run when this client goes away, to drop what it subscribed to. */
-	onClose(listener: () => void): void;
+	onClose(listener: () => void): () => void;
+}
+
+export type ClientIdentity = Pick<
+	ClientConnection,
+	"id" | "name" | "userId" | "deviceId" | "via" | "loopback" | "localDesktop" | "workerControl"
+>;
+
+/** Revocation must take effect even when a transport never completes its close handshake. */
+export function createConnection(identity: ClientIdentity, send: ClientConnection["send"]) {
+	const listeners = new Set<() => void>();
+	let closed = false;
+	const client: ClientConnection & { close(): void } = {
+		...identity,
+		attached: new Set(),
+		get closed() {
+			return closed;
+		},
+		send(frame) {
+			if (closed) return;
+			if (client.sync && frame.kind === "session_event") return client.sync.publish(frame.envelope);
+			if (client.sync && frame.kind === "global_event" && frame.event.type === "shared_changed")
+				return client.sync.refresh();
+			send(frame);
+		},
+		onClose(listener) {
+			if (closed) listener();
+			else listeners.add(listener);
+			return () => void listeners.delete(listener);
+		},
+		close() {
+			if (closed) return;
+			closed = true;
+			client.attached.clear();
+			client.paged?.clear();
+			for (const listener of listeners) listener();
+			listeners.clear();
+		},
+	};
+	return client;
 }
 
 /** One client's byte pipe, whatever carries it: a WebSocket, or an encrypted relay tunnel. */
@@ -76,6 +125,9 @@ export interface GatewayServer {
 	/** Run a protocol session over a transport. */
 	accept(transport: Transport): void;
 	connections(): ClientConnection[];
+	/** A replacement execution owner has a new replay sequence. Disconnect all old consumers. */
+	reset(): void;
+	workerChanged(worker: WorkerState): void;
 	broadcastSessionEvent(envelope: SessionEventEnvelope, previous: SessionState): void;
 	broadcastGlobalEvent(event: GlobalEvent): void;
 	listen(): Promise<void>;
@@ -89,10 +141,23 @@ export function createGatewayServer(options: {
 	capabilities: string[];
 	desktopMethods: readonly MethodName[];
 	handle: RequestHandler;
+	ready?(): boolean;
+	workers?(): WorkerState[];
+	workerControl?: boolean;
+	connected?(client: ClientConnection): void;
+	connectSync?(
+		client: ClientConnection,
+		developer: boolean,
+		read: RequestHandler,
+		lost: () => void,
+	): NonNullable<ClientConnection["sync"]>;
 }): GatewayServer {
 	const { config, devices } = options;
-	const instanceId = randomUUID();
-	const clients = new Map<Transport, ClientConnection>();
+	let instanceId = randomUUID();
+	// Legacy clients only understand a single, gateway-wide replay epoch.
+	let legacyId = instanceId;
+	const selective = new WeakSet<ClientConnection>();
+	const clients = new Map<Transport, ReturnType<typeof createConnection>>();
 	const versions = new WeakMap<ClientConnection, string>();
 	const limiter = new AttemptLimiter();
 
@@ -114,7 +179,10 @@ export function createGatewayServer(options: {
 			return;
 		}
 		const path = new URL(request.url ?? "/", "http://gateway").pathname;
-		if (path === "/healthz") return json(response, 200, { ok: true, name: options.environment.name });
+		if (path === "/healthz") {
+			const ok = options.ready?.() ?? true;
+			return json(response, ok ? 200 : 503, { ok, name: options.environment.name });
+		}
 		if (path === "/pair") {
 			if (request.method === "OPTIONS") return json(response, 204, {});
 			if (request.method !== "POST") return json(response, 405, { error: "POST only" });
@@ -176,9 +244,8 @@ export function createGatewayServer(options: {
 	const sendFrame = (transport: Transport, frame: ServerFrame) => transport.send(JSON.stringify(frame));
 
 	function accept(transport: Transport) {
-		let client: ClientConnection | undefined;
+		let client: ReturnType<typeof createConnection> | undefined;
 		const helloTimer = setTimeout(() => transport.close(4401, "hello timeout"), 10_000);
-		const closeListeners: (() => void)[] = [];
 
 		transport.onMessage((text) => {
 			let frame: ClientFrame;
@@ -190,6 +257,12 @@ export function createGatewayServer(options: {
 			}
 			if (!client) {
 				clearTimeout(helloTimer);
+				const capabilities = frame.kind === "hello" && Array.isArray(frame.capabilities) ? frame.capabilities : [];
+				const wantsControl = capabilities.includes("workers.manage.v1");
+				const control = !!options.workerControl && wantsControl;
+				const workers = !control && capabilities.includes("sessions.worker.v1") ? options.workers?.() : undefined;
+				if (!control && options.ready && !options.ready() && !workers?.some((worker) => worker.ready))
+					return transport.close(1012, "execution restarting");
 				const refuse = (message: string) => {
 					sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message } });
 					transport.close(4401, "unauthorized");
@@ -216,24 +289,46 @@ export function createGatewayServer(options: {
 				const user = devices.users.get(device ? devices.userOf(device) : OWNER_ID);
 				if (!user) return refuse("Unknown user");
 				const role = roleOf(user);
-				if (device) devices.touch(device.id);
 				const loopback = transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, ""));
-				client = {
-					id: randomUUID(),
-					name: String(frame.clientName ?? "client"),
-					attached: new Set(),
-					...(device ? { deviceId: device.id } : {}),
-					userId: device ? devices.userOf(device) : OWNER_ID,
-					via: transport.via,
-					loopback,
-					localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
-					send: (pushed) => {
-						if (clients.has(transport)) sendFrame(transport, pushed);
+				if (wantsControl && (!loopback || device || user.id !== OWNER_ID))
+					return refuse("Local gateway owner required.");
+				if (wantsControl && !control) {
+					sendFrame(transport, {
+						kind: "fatal",
+						error: { code: "not_found", message: "Gateway is not in worker mode." },
+					});
+					return transport.close(4404, "no workers");
+				}
+				if (device) devices.touch(device.id);
+				client = createConnection(
+					{
+						id: randomUUID(),
+						name: String(frame.clientName ?? "client"),
+						...(device ? { deviceId: device.id } : {}),
+						userId: device ? devices.userOf(device) : OWNER_ID,
+						via: transport.via,
+						loopback,
+						...(control ? { workerControl: true } : {}),
+						localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
 					},
-					onClose: (listener) => void closeListeners.push(listener),
-				};
+					(pushed) => sendFrame(transport, pushed),
+				);
 				clients.set(transport, client);
 				versions.set(client, accessVersion(user)!);
+				if (workers) selective.add(client);
+				if (!control) options.connected?.(client);
+				if (!control && options.connectSync && capabilities.includes("sync.chord.v1")) {
+					client.sync = options.connectSync(client, isAdmin(user), options.handle, () => {
+						const peer = clients.get(transport);
+						if (!peer) return;
+						clients.delete(transport);
+						peer.close();
+						// Relay tunnels propagate frames but do not preserve WebSocket close codes.
+						sendFrame(transport, { kind: "chord_unavailable" });
+						transport.close(4002, "sync unavailable");
+					});
+				}
+				const sync = client.sync ? ["sync.chord.v1"] : [];
 				sendFrame(transport, {
 					kind: "welcome",
 					protocolVersion: PROTOCOL_VERSION,
@@ -248,11 +343,15 @@ export function createGatewayServer(options: {
 									sandbox: { supported: false },
 								}
 							: options.environment,
-					instanceId,
-					capabilities:
-						role === "member"
-							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member"]
+					instanceId: workers ? instanceId : legacyId,
+					...(workers && role !== "member" ? { workers } : {}),
+					capabilities: control
+						? ["heartbeat", "workers.manage.v1"]
+						: role === "member"
+							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member", ...sync]
 							: [
+									...sync,
+									...(workers ? ["sessions.worker.v1"] : []),
 									...(client.localDesktop ? options.desktopMethods : []),
 									...options.capabilities.filter(
 										(c) =>
@@ -280,6 +379,12 @@ export function createGatewayServer(options: {
 				return;
 			}
 			if (!clients.has(transport)) return;
+			if (frame.kind === "chord") {
+				if (!client.sync || typeof frame.data !== "string" || frame.data.length > 64 * 1024)
+					return transport.close(4400, "invalid sync frame");
+				client.sync.receive(frame.data);
+				return;
+			}
 			if (frame.kind === "ping") {
 				sendFrame(transport, { kind: "pong", nonce: frame.nonce });
 				return;
@@ -324,7 +429,7 @@ export function createGatewayServer(options: {
 		transport.onClose(() => {
 			clearTimeout(helloTimer);
 			clients.delete(transport);
-			for (const listener of closeListeners.splice(0)) listener();
+			client?.close();
 		});
 	}
 
@@ -334,7 +439,7 @@ export function createGatewayServer(options: {
 			if (versions.get(client) !== accessVersion(user)) {
 				// Invalidate attachments, terminal sends and outstanding responses before reconnect.
 				clients.delete(transport);
-				client.attached.clear();
+				client.close();
 				transport.close(4001, "access changed");
 			} else sendFrame(transport, { kind: "global_event", event: { type: "users_changed" } });
 		}
@@ -344,6 +449,7 @@ export function createGatewayServer(options: {
 		for (const [transport, client] of clients) {
 			if (client.deviceId !== deviceId) continue;
 			clients.delete(transport);
+			client.close();
 			sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message: "This device was revoked." } });
 			transport.close(4401, "revoked");
 		}
@@ -352,7 +458,34 @@ export function createGatewayServer(options: {
 	return {
 		http,
 		accept,
-		connections: () => [...clients.values()],
+		connections: () => [...clients.values()].filter((client) => !client.workerControl),
+		workerChanged(worker) {
+			if (!worker.ready) legacyId = randomUUID();
+			for (const [transport, client] of clients) {
+				if (client.workerControl) continue;
+				if (!selective.has(client)) {
+					if (worker.ready) continue;
+					clients.delete(transport);
+					client.close();
+					transport.close(1012, "execution restarting");
+					continue;
+				}
+				const developer = isAdmin(devices.users.get(client.userId));
+				if (developer) client.send({ kind: "global_event", event: { type: "worker_changed", worker } });
+				// Member clients only see the resulting authorized view, never the worker directory.
+				if (client.sync) client.sync.workerChanged(worker);
+				else client.send({ kind: "global_event", event: { type: developer ? "sessions_changed" : "shared_changed" } });
+			}
+		},
+		reset() {
+			instanceId = legacyId = randomUUID();
+			for (const [transport, client] of clients) {
+				if (client.workerControl) continue;
+				clients.delete(transport);
+				client.close();
+				transport.close(1012, "execution restarting");
+			}
+		},
 		broadcastSessionEvent(envelope, previous) {
 			let full: string | undefined;
 			let paged: string | undefined;
@@ -369,16 +502,35 @@ export function createGatewayServer(options: {
 		},
 		broadcastGlobalEvent(event) {
 			for (const [transport, client] of clients) {
-				if (!isAdmin(devices.users.get(client.userId))) continue;
+				if (client.workerControl || !isAdmin(devices.users.get(client.userId))) continue;
 				if ((event.type === "auth_flow" || event.type === "plugins_status") && client.userId !== OWNER_ID) continue;
+				if (client.sync && (event.type === "sessions_changed" || event.type === "session_unloaded")) {
+					client.sync.refresh();
+					if (event.type === "sessions_changed") continue;
+				}
 				sendFrame(transport, { kind: "global_event", event });
 			}
 		},
-		listen: () => new Promise((resolve) => http.listen(config.port, config.host, resolve)),
+		listen: () =>
+			new Promise((resolve, reject) => {
+				http.once("error", reject);
+				http.listen(config.port, config.host, () => {
+					http.off("error", reject);
+					resolve();
+				});
+			}),
 		async close() {
-			for (const transport of clients.keys()) transport.close(1001, "gateway shutting down");
+			for (const [transport, client] of clients) {
+				clients.delete(transport);
+				client.close();
+				transport.close(1001, "gateway shutting down");
+			}
 			wss.close();
-			await new Promise((resolve) => http.close(resolve));
+			await new Promise<void>((resolve) => {
+				http.close(() => resolve());
+				// An unfinished HTTP request must not hold the writer lock during shutdown.
+				http.closeAllConnections();
+			});
 		},
 	};
 }

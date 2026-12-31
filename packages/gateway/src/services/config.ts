@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AiServiceChoice, AiServiceConfig, AiServiceInfo, AiServiceKind, ProviderInfo } from "@argonium/shared";
 import * as z from "zod";
 import type { GatewayConfig } from "../config.ts";
 import type { ModelChoice, ModelSetup } from "../models.ts";
+import { readSharedJson, writeSharedJson } from "../runtime/shared-files.ts";
 import { RequestError } from "../server.ts";
 import { requestJson } from "./http.ts";
 
@@ -102,19 +102,24 @@ export class AiServices {
 	private data: Data;
 	private file: string;
 	constructor(
-		private config: Pick<GatewayConfig, "home" | "providerEnv">,
+		private config: Pick<GatewayConfig, "home" | "providerEnv" | "shard">,
 		readonly models: ModelSetup,
 	) {
 		this.file = join(config.home, "ai-services.json");
-		this.data = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { routes: {}, keys: {} };
+		this.data = this.read();
+	}
+	private read(): Data {
+		return readSharedJson(this.file, { routes: {}, keys: {} });
+	}
+	reload(): void {
+		this.data = this.read();
 	}
 	configFor(kind: AiServiceKind): AiServiceConfig {
 		return this.data.routes[kind] ?? { enabled: false, source: kind === "search" ? "current" : "" };
 	}
 	private store(data: Data) {
-		const tmp = `${this.file}.tmp`;
-		writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-		renameSync(tmp, this.file);
+		if (this.config.shard?.slot) throw new Error("Only worker zero can change AI services.");
+		writeSharedJson(this.file, data);
 		this.data = data;
 	}
 	references(id: string) {
