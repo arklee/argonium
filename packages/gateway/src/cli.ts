@@ -18,7 +18,6 @@ import WebSocket from "ws";
 import { loadConfig, nativeRoot } from "./config.ts";
 
 declare const ARGONIUM_WITH_WORKER: boolean;
-const withWorker = typeof ARGONIUM_WITH_WORKER === "undefined" || ARGONIUM_WITH_WORKER;
 const [command = "serve", ...args] = process.argv.slice(2);
 
 if (command === "serve") {
@@ -28,31 +27,18 @@ if (command === "serve") {
 	await import("./main.ts");
 } else {
 	const config = loadConfig();
+	const workers = typeof ARGONIUM_WITH_WORKER === "undefined" || ARGONIUM_WITH_WORKER ? workerCommands() : undefined;
 	const client = new WebSocketAgentClient({
 		url: `ws://127.0.0.1:${config.port}`,
 		token: config.token,
 		clientName: "argonium-cli",
-		workerControl: withWorker && command === "workers",
+		workerControl: !!workers && command === "workers",
 		requestTimeoutMs: 5000,
 		WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
 	});
 	try {
-		if (withWorker && command === "workers") {
-			// The request timeout alone does not cover a gateway that never accepts the connection.
-			let timer: ReturnType<typeof setTimeout>;
-			try {
-				await Promise.race([
-					manageWorkers(client),
-					new Promise<never>((_, reject) => {
-						timer = setTimeout(
-							() => reject(new Error("Worker command timed out.")),
-							args[0] === "retry" ? 12000 : 6000,
-						);
-					}),
-				]);
-			} finally {
-				clearTimeout(timer!);
-			}
+		if (workers && command === "workers") {
+			await workers.run(client);
 		} else if (command === "users") {
 			const { users } = await client.request("users.list", {});
 			for (const user of users) {
@@ -100,7 +86,7 @@ if (command === "serve") {
 			console.log(`Revoked ${args[0]}.`);
 		} else {
 			console.log(
-				`Usage: argonium [serve | pair [name] | invite <person> [--admin] [--project <folder>]... | users | devices | revoke <id>${withWorker ? " | workers [--json | retry <slot>]" : ""}]`,
+				`Usage: argonium [serve | pair [name] | invite <person> [--admin] [--project <folder>]... | users | devices | revoke <id>${workers?.usage ?? ""}]`,
 			);
 			process.exitCode = 2;
 		}
@@ -110,6 +96,30 @@ if (command === "serve") {
 	} finally {
 		client.close();
 	}
+}
+
+// Keep the command, help and timeout out of the inline Gateway bundle.
+function workerCommands() {
+	return {
+		usage: " | workers [--json | retry <slot>]",
+		async run(client: WebSocketAgentClient) {
+			// The request timeout alone does not cover a gateway that never accepts the connection.
+			let timer: ReturnType<typeof setTimeout>;
+			try {
+				await Promise.race([
+					manageWorkers(client),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(
+							() => reject(new Error("Worker command timed out.")),
+							args[0] === "retry" ? 12000 : 6000,
+						);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer!);
+			}
+		},
+	};
 }
 
 async function manageWorkers(client: WebSocketAgentClient) {

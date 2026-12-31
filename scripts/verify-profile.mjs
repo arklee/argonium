@@ -40,4 +40,5 @@ const privateContracts = ["argonium.execution", "argonium.delivery"];
 verify("Web", web, syncContracts, withWorker);
 verify("Web", web, privateContracts, false);
 verify("Gateway", gateway, [...privateContracts, ...syncContracts], withWorker);
+verify("Gateway", gateway, ["workers.status", "workers.retry", "Usage: argonium workers"], withWorker);
 console.log(`Verified ${profile} Web, desktop bridge and Gateway.`);

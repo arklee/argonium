@@ -7,6 +7,57 @@ import { loadConfig } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { createGatewayServer } from "./server.ts";
 
+it.each([
+	{ via: "relay", remote: "127.0.0.1", enabled: true, code: "unauthorized" },
+	{ via: "direct", remote: "192.0.2.1", enabled: true, code: "unauthorized" },
+	{ via: "direct", remote: "::1", enabled: false, code: "not_found" },
+] as const)(
+	"rejects unsupported worker management without opening a regular session ($via $remote)",
+	async ({ via, remote, enabled, code }) => {
+		const home = mkdtempSync(join(tmpdir(), "argonium-monitor-"));
+		const config = loadConfig({ ARGONIUM_HOME: home });
+		const connected = vi.fn();
+		const server = createGatewayServer({
+			config,
+			devices: new DeviceStore(home),
+			environment: {} as EnvironmentInfo,
+			capabilities: [],
+			desktopMethods: [],
+			handle: vi.fn(),
+			workerControl: enabled,
+			connected,
+		});
+		try {
+			let receive!: (text: string) => void;
+			const send = vi.fn();
+			server.accept({
+				via,
+				remote,
+				send,
+				close: vi.fn(),
+				onMessage: (listener) => {
+					receive = listener;
+				},
+				onClose: vi.fn(),
+			});
+			receive(
+				JSON.stringify({
+					kind: "hello",
+					token: config.token,
+					capabilities: ["workers.manage.v1", "sync.chord.v1"],
+					protocolVersion: PROTOCOL_VERSION,
+				}),
+			);
+			expect(JSON.parse(send.mock.calls[0]![0])).toMatchObject({ kind: "fatal", error: { code } });
+			expect(connected).not.toHaveBeenCalled();
+			expect(server.connections()).toHaveLength(0);
+		} finally {
+			await server.close();
+			rmSync(home, { recursive: true, force: true });
+		}
+	},
+);
+
 it.each(["revoke", "access", "restart"])(
 	"invalidates subscriptions before the transport closes (%s)",
 	async (reason) => {

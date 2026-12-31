@@ -31,6 +31,7 @@
 		"test:integration": "bun run verify && bun run verify:collaboration && bun run verify:worker && bun run verify:pool",
 		"verify:worker": "bun --no-env-file packages/gateway/scripts/verify-worker.ts",
 		"verify:pool": "bun --no-env-file packages/gateway/scripts/verify-pool.ts",
+		"verify:worker-builds": "bun --no-env-file scripts/verify-worker-builds.mjs",
 		"verify": "bun --no-env-file packages/gateway/scripts/verify.ts",
 		"verify:collaboration": "bun --no-env-file packages/gateway/scripts/verify-collaboration.ts",
 		"package": "bun run package:desktop",

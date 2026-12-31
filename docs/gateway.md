@@ -52,6 +52,8 @@ argonium workers retry 1
 
 用 `bun run verify:pool` 验证从单库到多库、多端同步、交替和同时终止两个进程、故障期间登录和审批、成员权限、管理命令、旧客户端重连、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
 
+`bun run verify:worker-builds` 在临时目录打包当前平台的 Gateway 普通包和 AOT 独立程序，再对两种产物分别执行上述进程验证。[五平台工作流](../.github/workflows/workers.yml)覆盖 macOS arm64、Windows 和 Linux 的 x64、arm64。它只测试，不签名、上传或发布安装包。
+
 ## 谁可以做什么
 
 用“改一个文件”区分三层判断。开发者在编辑器按保存、要求模型改文件、在终端运行命令，会进入三条不同的执行路径。

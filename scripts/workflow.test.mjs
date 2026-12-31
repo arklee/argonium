@@ -168,7 +168,7 @@ test("profile verification checks lazy Web sync contracts and the private Gatewa
 	const internal = "argonium.execution argonium.delivery";
 	const development = "argonium.sync.development";
 	const shared = "argonium.sync.shared";
-	const contracts = `${internal} ${development} ${shared}`;
+	const contracts = `${internal} ${development} ${shared} workers.status workers.retry Usage: argonium workers`;
 	index("stable", true);
 	writeFileSync(entry, development);
 	writeFileSync(chunk, shared);
@@ -193,6 +193,8 @@ test("profile verification checks lazy Web sync contracts and the private Gatewa
 	writeFileSync(chunk, "");
 	const stable = verify();
 	assert.equal(stable.status, 0, stable.stderr);
+	writeFileSync(gateway, "workers.retry");
+	assert.match(verify().stderr, /Gateway .*workers\.retry/);
 });
 
 test("cleanup is scoped, can be previewed, and refuses linked output folders", () => {

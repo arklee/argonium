@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import type { WorkerState } from "@argonium/shared";
+import type { MethodParams, WorkerState } from "@argonium/shared";
 import { ipcLink, memoryLinkPair } from "@earendil-works/chord";
 import { type GatewayConfig, log, nativeRoot, WORKER_FLAG } from "../config.ts";
 import type { UserStore } from "../devices.ts";
-import type { ClientConnection, RequestHandler } from "../server.ts";
+import { type ClientConnection, RequestError, type RequestHandler } from "../server.ts";
 import type { TemporaryTrust } from "../settings.ts";
 import { executionConnection } from "./connection.ts";
 import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
@@ -246,6 +246,23 @@ export async function supervise(
 		};
 	}
 	const slots = topology.slots.map(manage);
+	const control: RequestHandler = async (method, params, client) => {
+		if (!client.workerControl) throw new RequestError("forbidden", "Local worker management connection required.");
+		if (method === "workers.status") return { workers: slots.map((slot) => slot.recovery.status()) };
+		if (method !== "workers.retry") throw new RequestError("forbidden", "Worker management only.");
+		if (!params || typeof params !== "object") throw new RequestError("bad_request", "Missing retry parameters.");
+		const { slot, generation, attempt } = params as MethodParams<"workers.retry">;
+		if (
+			!Number.isSafeInteger(slot) ||
+			slot < 0 ||
+			slot >= slots.length ||
+			typeof generation !== "string" ||
+			!Number.isSafeInteger(attempt) ||
+			attempt < 1
+		)
+			throw new RequestError("bad_request", "Expected a slot, generation and retry attempt.");
+		return { accepted: slots[slot]!.recovery.retry(generation, attempt) };
+	};
 	const ready = () => !booting && !stopping && slots.every((slot) => slot.current);
 	const snapshot = () => slots.map((slot) => slot.current?.connection);
 	async function close() {
@@ -309,14 +326,7 @@ export async function supervise(
 		},
 		ready,
 		workers: multiple ? () => slots.map((slot) => slot.recovery.state()) : undefined,
-		control:
-			mode === "worker"
-				? {
-						status: () => slots.map((slot) => slot.recovery.status()),
-						retry: (slot: number, generation: string, attempt: number) =>
-							slots[slot]?.recovery.retry(generation, attempt) ?? false,
-					}
-				: undefined,
+		control: mode === "worker" ? control : undefined,
 		connected(client: ClientConnection) {
 			for (const peer of snapshot()) peer?.connected(client);
 		},

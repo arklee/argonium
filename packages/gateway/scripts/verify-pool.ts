@@ -23,6 +23,11 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "argonium-pool-")));
 const primary = join(root, "primary");
 const secondary = join(root, "secondary");
 const token = randomUUID();
+// Windows PowerShell 5 redirects echo to UTF-16. Write the same UTF-8 bytes in either Windows shell.
+const appendCommand =
+	process.platform === "win32"
+		? `!bun -e "require('node:fs').appendFileSync('runs.txt','approved')"`
+		: "!echo approved >> runs.txt";
 const executable = process.env.ARGONIUM_VERIFY_EXECUTABLE;
 const entry = process.env.ARGONIUM_VERIFY_BUNDLE ?? join(import.meta.dirname, "../src/main.ts");
 
@@ -37,6 +42,7 @@ function pool(count?: number) {
 		HOME: root,
 		USERPROFILE: root,
 		SystemRoot: process.env.SystemRoot,
+		ProgramFiles: process.env.ProgramFiles,
 		COMSPEC: process.env.COMSPEC,
 		TMPDIR: process.env.TMPDIR,
 		TMP: process.env.TMP,
@@ -46,6 +52,7 @@ function pool(count?: number) {
 		ARGONIUM_HOST: "127.0.0.1",
 		ARGONIUM_PORT: "0",
 		ARGONIUM_TOKEN: token,
+		ARGONIUM_DESKTOP_STDIN: "1",
 		ARGONIUM_EXECUTION: "worker",
 		...(count === undefined ? {} : { ARGONIUM_WORKERS: String(count) }),
 		ARGONIUM_EXTERNAL_AGENTS: "off",
@@ -59,7 +66,7 @@ function pool(count?: number) {
 		{
 			cwd: join(import.meta.dirname, ".."),
 			env,
-			stdio: ["ignore", "ignore", "pipe", "ipc"],
+			stdio: ["pipe", "ignore", "pipe", "ipc"],
 		},
 	);
 	let port = 0;
@@ -170,7 +177,8 @@ function pool(count?: number) {
 		const exited = once(gateway, "exit");
 		const timer = setTimeout(() => gateway.kill("SIGKILL"), 12_000);
 		try {
-			gateway.kill("SIGTERM");
+			// Use the desktop lifeline on all platforms. SIGTERM forcibly exits a Windows process.
+			gateway.stdin!.end();
 			const [status] = await exited;
 			assert.equal(status, 0);
 			for (const pid of workers.values()) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
@@ -336,7 +344,7 @@ async function exercise(original: string) {
 		assert.equal(member.shared()?.detail?.messages[0]?.text, prompts[1]!.text);
 
 		const sessionId = second.sessionId;
-		const command = { sessionId, clientMessageId: randomUUID(), text: "!echo approved >> runs.txt" };
+		const command = { sessionId, clientMessageId: randomUUID(), text: appendCommand };
 		await b.client.request("sessions.prompt", command);
 		const waiting = () => mirrors.every((mirror) => mirror.get(sessionId)?.pendingInteractions.length === 1);
 		await until("secondary approval", waiting);
@@ -532,7 +540,7 @@ try {
 		);
 		assert.deepEqual(
 			b.items.filter((item) => item.kind === "user").map((item) => item.text),
-			["Project 1", "!echo approved >> runs.txt"],
+			["Project 1", appendCommand],
 		);
 		assert(owner.sessions()?.some((s) => s.sessionId === b.sessionId && s.pinnedAt));
 		const reader = await connect("Reader", credential);

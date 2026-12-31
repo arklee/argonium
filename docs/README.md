@@ -31,17 +31,17 @@ Web + shared ──┬── WebSocket 直连 ──┐
 
 ## 工作区
 
-| 工作区与入口                                                              | 职责及依赖方向                                                                                                                                  |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                                |
-| [mobile](../packages/mobile/src/App.tsx)                                  | React Native 与 Expo。独立的手机聊天界面和只读代码预览，复用 shared 的协议、会话镜像和事件归并。                                                |
-| [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                        |
-| [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Bun 服务。依赖 shared、ws、Pi Durable 及配套 Pi 库、Bun.Terminal 等。[清单](../packages/gateway/package.json)把 Pi 系列依赖固定在 1.10.0。 |
-| [macOS 原生实验](desktop-mac.md) · [Windows 原生实验](desktop-windows.md) | 暂停开发，仅保留源码与复现说明。                                                                                                                |
-| [desktop-tauri](desktop-tauri.md)                                         | 三端共用的桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。                                                                                |
-| [relay](../packages/relay/src/main.ts)                                    | 独立 Bun + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                                |
-| [gui-sdk](../packages/gui-sdk/src/index.ts)                               | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                           |
-| [gui-plugins](../packages/gui-plugins/src/catalog.ts)                     | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                              |
+| 工作区与入口                                                              | 职责及依赖方向                                                                                                                              |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [web](../packages/web/src/main.tsx)                                       | React 19、Vite、Zustand。装配界面、连接、消息显示和工作区。依赖 shared、gui-sdk 和 gui-plugins。                                            |
+| [mobile](../packages/mobile/src/App.tsx)                                  | React Native 与 Expo。独立的手机聊天界面和只读代码预览，复用 shared 的协议、会话镜像和事件归并。                                            |
+| [shared](../packages/shared/src/index.ts)                                 | JSON 协议、WebSocket 客户端、会话镜像、归并函数、隧道与桌面桥类型。网关也用它验证事件。无 React 或 Electron 运行时依赖。                    |
+| [gateway](../packages/gateway/src/gateway.ts)                             | 常驻 Bun 服务。[Pi Durable 和 Chord 1.12.0](../packages/gateway/package.json)。默认进程内执行，可选[多 Worker](gateway.md#多-worker-分库)。 |
+| [macOS 原生实验](desktop-mac.md) · [Windows 原生实验](desktop-windows.md) | 暂停开发，仅保留源码与复现说明。                                                                                                            |
+| [desktop-tauri](desktop-tauri.md)                                         | 三端共用的桌面壳。完整版可管理本机网关，纯客户端只连接已有网关。                                                                            |
+| [relay](../packages/relay/src/main.ts)                                    | 独立 Bun + ws 中转服务。登记网关、转发通道，可托管 Web。隧道两端在客户端和网关。                                                            |
+| [gui-sdk](../packages/gui-sdk/src/index.ts)                               | 前端宿主与 GUI 模块间的类型契约，另有[内置接口](../packages/gui-sdk/src/builtin.ts)。                                                       |
+| [gui-plugins](../packages/gui-plugins/src/catalog.ts)                     | 内置 GUI 目录和部分实现，依赖 SDK。另一些目录项由 Web 适配器实现。目录里有名称也可能缺少网关能力。                                          |
 
 ## 运行方式
 

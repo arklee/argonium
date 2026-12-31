@@ -258,7 +258,8 @@ export function createGatewayServer(options: {
 			if (!client) {
 				clearTimeout(helloTimer);
 				const capabilities = frame.kind === "hello" && Array.isArray(frame.capabilities) ? frame.capabilities : [];
-				const control = !!options.workerControl && capabilities.includes("workers.manage.v1");
+				const wantsControl = capabilities.includes("workers.manage.v1");
+				const control = !!options.workerControl && wantsControl;
 				const workers = !control && capabilities.includes("sessions.worker.v1") ? options.workers?.() : undefined;
 				if (!control && options.ready && !options.ready() && !workers?.some((worker) => worker.ready))
 					return transport.close(1012, "execution restarting");
@@ -289,7 +290,15 @@ export function createGatewayServer(options: {
 				if (!user) return refuse("Unknown user");
 				const role = roleOf(user);
 				const loopback = transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, ""));
-				if (control && (!loopback || device || user.id !== OWNER_ID)) return refuse("Local gateway owner required.");
+				if (wantsControl && (!loopback || device || user.id !== OWNER_ID))
+					return refuse("Local gateway owner required.");
+				if (wantsControl && !control) {
+					sendFrame(transport, {
+						kind: "fatal",
+						error: { code: "not_found", message: "Gateway is not in worker mode." },
+					});
+					return transport.close(4404, "no workers");
+				}
 				if (device) devices.touch(device.id);
 				client = createConnection(
 					{
