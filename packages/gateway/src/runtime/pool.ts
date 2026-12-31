@@ -1,9 +1,12 @@
+import { statSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { type MethodName, type MethodResult, type SharedConversation, sessionWorker } from "@argonium/shared";
 import { type GatewayConfig, log } from "../config.ts";
 import { projectKey } from "../devices.ts";
-import { canonical } from "../exec/policy.ts";
+import { canonical, within } from "../exec/policy.ts";
 import { RequestError, type RequestHandler } from "../server.ts";
 import type { TemporaryTrust } from "../settings.ts";
+import { resolveDisplayTarget } from "../workspace/path-target.ts";
 import type { executionConnection } from "./connection.ts";
 import type { Refresh } from "./execution.ts";
 
@@ -51,13 +54,26 @@ export function sessionSlot(method: MethodName, params: Params) {
 	return typeof id === "string" ? sessionWorker(id) : 0;
 }
 
-/** Durable session ids are authoritative. The affinity map only places new conversations.
- * Reconstruct it from each complete private index, including drafts, before serving any client. */
-export function projectPlacement(projects: string[][]) {
-	const owners = new Map<string, number>();
+// A pathname alone is insufficient during an outage: a project can be replaced by another
+// directory or a symlink while the only worker that knows all managed chat directories is down.
+function directoryId(path: string) {
+	try {
+		const stat = statSync(path, { bigint: true });
+		if (stat.isDirectory()) return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+	} catch {
+		// A project on a detached volume keeps its affinity, but cannot be used as an offline fallback.
+	}
+}
+
+/** Durable session ids are authoritative. Reconstruct affinity from the complete private indexes,
+ * including drafts. Never assign a new owner to an existing project during a partial outage. */
+export function projectPlacement(projects: string[][], chats: string[] = []) {
+	const owners = new Map<string, { slot: number; identity?: string }>();
+	const managed = chats.map((path) => projectKey(canonical(path)));
 	const sizes = projects.map(() => 0);
 	function assign(path: string, slot: number) {
-		owners.set(path, slot);
+		const identity = slot && !managed.some((root) => within(path, root)) ? directoryId(path) : undefined;
+		owners.set(path, { slot, identity });
 		sizes[slot] = sizes[slot]! + 1;
 		return slot;
 	}
@@ -67,10 +83,58 @@ export function projectPlacement(projects: string[][]) {
 			if (!owners.has(path)) assign(path, slot);
 		}
 	}
-	return (cwd: string, primaryOnly = false) => {
-		const path = projectKey(canonical(cwd));
-		return owners.get(path) ?? assign(path, primaryOnly ? 0 : sizes.indexOf(Math.min(...sizes)));
+	return {
+		place(cwd: string, primaryOnly = false, online?: boolean[]) {
+			const path = projectKey(canonical(cwd));
+			const owner = owners.get(path);
+			if (owner) return owner.slot;
+			if (primaryOnly) return assign(path, 0);
+			const loads = sizes.map((size, i) => (online && !online[i] ? Infinity : size));
+			if (!loads.some(Number.isFinite)) throw unavailable();
+			return assign(path, loads.indexOf(Math.min(...loads)));
+		},
+		known(target: unknown, descendants = false) {
+			if (typeof target !== "string" || !isAbsolute(target)) throw unavailable();
+			let path = projectKey(canonical(target));
+			if (managed.some((root) => within(path, root))) throw unavailable();
+			for (;;) {
+				const owner = owners.get(path);
+				if (owner) {
+					if (!owner.identity || directoryId(path) !== owner.identity) throw unavailable();
+					return owner.slot;
+				}
+				const parent = dirname(path);
+				if (!descendants || path === parent) throw unavailable();
+				path = parent;
+			}
+		},
 	};
+}
+
+// Only read-only operations on a known project can substitute its worker for the primary.
+// Keep the path interpretation identical to the workspace handlers. Session images use sessionSlot.
+function workspaceRead(method: MethodName, params: Params): unknown {
+	switch (method) {
+		case "fs.listDir":
+		case "fs.downloadFile":
+			return params.path;
+		case "fs.search":
+		case "fs.findFiles":
+			return params.root;
+		case "fs.readFile":
+			if (params.inlineImageSessionId !== undefined || typeof params.target !== "string") return;
+			return params.literal
+				? params.target
+				: resolveDisplayTarget(params.target, typeof params.cwd === "string" ? params.cwd : undefined).path;
+		case "git.repositories":
+			return params.cwd;
+		case "git.status":
+		case "git.diff":
+		case "git.log":
+		case "git.commitFiles":
+		case "git.commitDiff":
+			return params.repoRoot;
+	}
 }
 
 function refreshAfter(method: MethodName, params: Params): Refresh | undefined {
@@ -94,7 +158,7 @@ function refreshAfter(method: MethodName, params: Params): Refresh | undefined {
 
 export function poolRouter(
 	config: GatewayConfig,
-	place: (cwd: string, primaryOnly: boolean) => number,
+	placement: ReturnType<typeof projectPlacement>,
 	snapshot: () => (Peer | undefined)[],
 	rememberTrust: (entries: TemporaryTrust) => void,
 ): RequestHandler {
@@ -181,6 +245,15 @@ export function poolRouter(
 				return views;
 			}
 		}
+		if (!peers[0]) {
+			if (method === "models.list") {
+				const online = peers.findIndex(Boolean);
+				if (online < 0) throw unavailable();
+				return dispatch(online);
+			}
+			const path = workspaceRead(method, params);
+			if (path !== undefined) return dispatch(placement.known(path, true));
+		}
 		switch (method) {
 			case "sessions.list": {
 				const sessions = (await list(method, sessionsBySlot)).flatMap((result) => result.sessions);
@@ -213,11 +286,17 @@ export function poolRouter(
 				if ("folderless" in params) return dispatch(0);
 				const cwd = params.cwd ?? config.defaultCwd;
 				if (typeof cwd !== "string") throw new RequestError("bad_request", "Invalid project path");
+				if (!peers[0]) {
+					const owner = placement.known(cwd);
+					const target = await onSlot(owner, (peer) => peer.projectTarget(cwd, client.userId));
+					if (target !== "any" || placement.known(cwd) !== owner) throw unavailable();
+					return dispatch(owner);
+				}
 				const target = await onSlot(0, (primary) => primary.projectTarget(cwd, client.userId));
 				if (snapshot()[0] !== peers[0]) throw unavailable();
 				if (target === "denied")
 					throw new RequestError("bad_request", "A project must be a directory outside managed chat folders.");
-				const id = place(cwd, target === "primary");
+				const id = placement.place(cwd, target === "primary", peers.map(Boolean));
 				if (id !== 0 && target === "primary")
 					throw new RequestError(
 						"conflict",

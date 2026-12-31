@@ -743,10 +743,8 @@ export const useApp = create<AppState>((set, get) => ({
 							applyList(sessions);
 						});
 					} else void refresh.refresh();
-					if (!connection.workers?.some((worker) => worker.slot === 0 && !worker.ready)) {
-						void get().refreshModels();
-						void get().refreshOnboarding();
-					}
+					void get().refreshModels();
+					if (!connection.workers?.some((worker) => worker.slot === 0 && !worker.ready)) void get().refreshOnboarding();
 					void get().refreshProjects();
 					void restoreLastSession(connection.environment.id);
 				}

@@ -5,8 +5,9 @@ import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/sh
 import { dependencies, version as gatewayVersion } from "../../package.json";
 import { AuthFlows } from "../auth.ts";
 import { type GatewayConfig, log } from "../config.ts";
-import type { UserStore } from "../devices.ts";
+import { projectKey, type UserStore } from "../devices.ts";
 import { openEngine } from "../engine.ts";
+import { canonical } from "../exec/policy.ts";
 import { checkProjectPath, defaultChatRoot } from "../folderless.ts";
 import { magpieCapabilities } from "../magpie/handlers.ts";
 import { CAPABILITIES, createHandler } from "../methods.ts";
@@ -231,6 +232,12 @@ async function initialize(
 			databaseId: engine.databaseId,
 			model: `${provider}/${modelId}`,
 			// Private bootstrap information, includes empty sessions omitted by sessions.list.
+			managed:
+				config.shard?.slot === 0
+					? Object.values(engine.sessions())
+							.filter((record) => !record.deleted && !record.parent && !!record.folderless)
+							.map((record) => record.cwd)
+					: [],
 			projects: config.shard
 				? [
 						...new Set(
@@ -253,6 +260,22 @@ async function initialize(
 				if (!statSync(cwd).isDirectory()) return "denied";
 			} catch {
 				return "denied";
+			}
+			if (config.shard?.slot) {
+				// A secondary is only asked for a new conversation while zero is unavailable.
+				// A stale placement or a missing plugin preference must not silently change models.
+				const key = projectKey(canonical(cwd));
+				if (
+					!Object.values(engine.sessions()).some(
+						(s) => !s.deleted && !s.folderless && !s.parent && projectKey(canonical(s.cwd)) === key,
+					)
+				)
+					return "denied";
+				const wanted = engine.settings.piFor(userId).defaultModel;
+				if (wanted && !engine.models.has({ provider: wanted.provider, modelId: wanted.id })) return "primary";
+				if (!wanted && engine.models.model.provider === "faux" && config.providerEnv.ARGONIUM_FAUX !== "1")
+					return "primary";
+				return "any";
 			}
 			// The plugin host and its active sign-ins belong to worker zero.
 			return engine.models.magpie?.accounts.has(engine.defaultFor(userId).provider) ? "primary" : "any";

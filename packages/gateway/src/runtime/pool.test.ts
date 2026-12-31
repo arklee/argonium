@@ -1,4 +1,4 @@
-import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -64,7 +64,7 @@ it("upgrades count-only pools and validates the complete database identity list"
 
 it("retains existing projects and allocates new paths once to the least populated database", () => {
 	const { home } = fixture();
-	const place = projectPlacement([[home, join(home, "other")], [], []]);
+	const { place } = projectPlacement([[home, join(home, "other")], [], []]);
 	expect(place(join(home, "child", ".."))).toBe(0);
 	expect(place(join(home, "first"))).toBe(1);
 	expect(place(join(home, "first"))).toBe(1);
@@ -110,7 +110,7 @@ it("routes only the identity consumed by the method and preserves parent affinit
 function peer() {
 	return {
 		handle: vi.fn<RequestHandler>(async () => ({})),
-		projectTarget: vi.fn(async (): Promise<"any" | "denied"> => "any"),
+		projectTarget: vi.fn(async (): Promise<"any" | "denied" | "primary"> => "any"),
 		temporaryTrust: vi.fn(async (): Promise<TemporaryTrust> => []),
 		refresh: vi.fn(async (_change: Refresh) => {}),
 	};
@@ -125,7 +125,12 @@ function pool() {
 	const rememberTrust = vi.fn<(entries: TemporaryTrust) => void>();
 	const handle = poolRouter(
 		config,
-		() => 1,
+		{
+			place: () => 1,
+			known: () => {
+				throw new RequestError("unavailable", "no primary");
+			},
+		},
 		() => peers,
 		rememberTrust,
 	);
@@ -158,6 +163,53 @@ it("keeps healthy sessions usable without the primary, including approvals and r
 	await expect(handle("sessions.prompt", { sessionId: "c1" }, client)).rejects.toMatchObject({ code: "unavailable" });
 	await expect(handle("sessions.create", {}, client)).rejects.toMatchObject({ code: "unavailable" });
 	await expect(handle("sessions.setModel", { sessionId }, client)).rejects.toMatchObject({ code: "unavailable" });
+	expect(second.handle).toHaveBeenCalledTimes(5);
+});
+
+it("only routes new projects to live workers and never moves a bound one", () => {
+	const { home } = fixture();
+	const missing = join(home, "missing");
+	const p = projectPlacement([[home], [missing], []]);
+	const available = [true, false, true];
+	expect(p.place(missing, false, available)).toBe(1);
+	expect(p.place(join(home, "available"), false, available)).toBe(2);
+	expect(p.place(join(home, "special"), true, available)).toBe(0);
+});
+
+it("allows only previously assigned directories and safe reads on a healthy secondary", async () => {
+	const { config, client, peers, second, rememberTrust } = pool();
+	const project = join(config.home, "project");
+	const managed = join(config.home, "managed");
+	const unknown = join(config.home, "unknown");
+	for (const dir of [project, managed, unknown]) mkdirSync(dir);
+	const placement = projectPlacement([[], [project, managed]], [managed]);
+	const handle = poolRouter(config, placement, () => peers, rememberTrust);
+	peers[0] = undefined;
+	const offline = { code: "unavailable" };
+	for (const cwd of [unknown, managed, join(project, "nested")])
+		await expect(handle("sessions.create", { cwd }, client)).rejects.toMatchObject(offline);
+	await expect(handle("sessions.create", { folderless: true }, client)).rejects.toMatchObject(offline);
+	second.projectTarget.mockResolvedValueOnce("primary");
+	await expect(handle("sessions.create", { cwd: project }, client)).rejects.toMatchObject(offline);
+	second.projectTarget.mockResolvedValueOnce("denied");
+	await expect(handle("sessions.create", { cwd: project }, client)).rejects.toMatchObject(offline);
+	const spoof = { sessionId: "w1-c42", cwd: project, target: "file.ts", path: project };
+	for (const m of ["terminal.create", "fs.writeFile", "files.uploadBegin", "providers.list"] as const)
+		await expect(handle(m, spoof, client)).rejects.toMatchObject(offline);
+	await expect(handle("fs.readFile", { ...spoof, inlineImageSessionId: "c42" }, client)).rejects.toMatchObject(offline);
+	await expect(handle("fs.readFile", { ...spoof, target: "../unknown/file" }, client)).rejects.toMatchObject(offline);
+	symlinkSync(unknown, join(project, "link"), "junction");
+	await expect(handle("fs.listDir", { path: join(project, "link") }, client)).rejects.toMatchObject(offline);
+	expect(second.handle).not.toHaveBeenCalled();
+	await handle("sessions.create", { cwd: project }, client);
+	await handle("models.list", {}, client);
+	await handle("fs.readFile", { ...spoof, target: "file.ts:3" }, client);
+	await handle("fs.listDir", { path: project }, client);
+	await handle("git.status", { repoRoot: project }, client);
+	expect(second.handle).toHaveBeenCalledTimes(5);
+	renameSync(project, join(config.home, "previous"));
+	mkdirSync(project);
+	await expect(handle("sessions.create", { cwd: project }, client)).rejects.toMatchObject(offline);
 	expect(second.handle).toHaveBeenCalledTimes(5);
 });
 

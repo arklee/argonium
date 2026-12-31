@@ -379,6 +379,18 @@ async function exercise(original: string) {
 						mirrors.every((mirror) => mirror.get(sessionId)?.status === "idle"),
 					);
 					assert.equal(readFileSync(join(secondary, "runs.txt"), "utf8").trim(), "approved");
+					assert((await late.client.request("models.list", {})).models.length > 0);
+					const file = await late.client.request("fs.readFile", { cwd: secondary, target: "runs.txt" });
+					assert("kind" in file && file.kind === "text" && file.text?.trim() === "approved");
+					const draft = await late.client.request("sessions.create", { cwd: secondary });
+					assert.match(draft.state.sessionId, /^w1-c/);
+					for (const cwd of [primary, root])
+						await assert.rejects(late.client.request("sessions.create", { cwd }), { code: "unavailable" });
+					await assert.rejects(late.client.request("sessions.create", { folderless: true }), { code: "unavailable" });
+					await assert.rejects(member.client.request("fs.readFile", { cwd: secondary, target: "runs.txt" }), {
+						code: "forbidden",
+					});
+					await assert.rejects(member.client.request("sessions.create", { cwd: secondary }), { code: "forbidden" });
 				}
 				intact = mirrors.map((mirror) => mirror.get(healthy));
 			} finally {

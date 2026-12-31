@@ -264,9 +264,17 @@ export async function supervise(
 		}
 		signal.throwIfAborted();
 		handle = multiple
-			? poolRouter(config, projectPlacement(slots.map((slot) => slot.current!.info.projects)), snapshot, (entries) => {
-					trust = entries;
-				})
+			? poolRouter(
+					config,
+					projectPlacement(
+						slots.map((slot) => slot.current!.info.projects),
+						slots[0]!.current!.info.managed,
+					),
+					snapshot,
+					(entries) => {
+						trust = entries;
+					},
+				)
 			: (...args) => {
 					const peer = slots[0]!.current?.connection;
 					if (!peer) throw new Error("Execution restarting");
