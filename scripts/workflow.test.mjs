@@ -109,10 +109,39 @@ test("busy dev ports fail before a gateway profile is created", async () => {
 	}
 });
 
+test("packaging defaults to stable and refuses stale Web assets from the other profile", () => {
+	const dir = fixture();
+	const web = join(dir, "packages/web/dist");
+	mkdirSync(web, { recursive: true });
+	mkdirSync(join(dir, "scripts"));
+	for (const name of ["build.mjs", "features.ts"])
+		copyFileSync(join(root, "scripts", name), join(dir, "scripts", name));
+	writeFileSync(join(dir, "package.json"), "{}");
+	const verify = (flag) => {
+		const env = { ...process.env };
+		if (flag === undefined) delete env.ARGONIUM_EXPERIMENTAL;
+		else env.ARGONIUM_EXPERIMENTAL = flag;
+		return spawnSync(
+			process.execPath,
+			["--no-env-file", "-e", 'import {buildWeb} from "./scripts/build.mjs"; buildWeb(true)'],
+			{ cwd: dir, env, encoding: "utf8" },
+		);
+	};
+	for (const profile of ["stable", "experimental"]) {
+		writeFileSync(join(web, "index.html"), `<meta name="argonium-profile" content="${profile}">`);
+		for (const flag of [undefined, "0", "1"]) {
+			const run = verify(flag);
+			if ((flag === "1") === (profile === "experimental")) assert.equal(run.status, 0, run.stderr);
+			else assert.match(run.stderr, /Web build profile mismatch/);
+		}
+	}
+});
+
 test("cleanup is scoped, can be previewed, and refuses linked output folders", () => {
 	const dir = fixture();
 	mkdirSync(join(dir, "scripts"));
-	for (const name of ["clean.mjs", "build.mjs"]) copyFileSync(join(root, "scripts", name), join(dir, "scripts", name));
+	for (const name of ["clean.mjs", "build.mjs", "features.ts"])
+		copyFileSync(join(root, "scripts", name), join(dir, "scripts", name));
 	writeFileSync(join(dir, "package.json"), "{}");
 	const app = join(dir, ".build.noindex", "tauri", "Argonium.app");
 	const target = join(dir, "packages/desktop-tauri/src-tauri/target/release");
