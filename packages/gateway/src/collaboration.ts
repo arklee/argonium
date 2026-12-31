@@ -65,6 +65,11 @@ export function collaboration(
 		for (const [k, t] of threads)
 			if (!describe(t.userId, t.sessionId, engine.sessions()[t.sessionId])?.canAsk) discard(k);
 	});
+	// A private answer follows this person across devices, never another member of the project.
+	function answersChanged(userId: string) {
+		for (const client of connections())
+			if (client.userId === userId) client.send({ kind: "global_event", event: { type: "shared_changed" } });
+	}
 	function changed(id: string, removed = false) {
 		if (removed) for (const [k, t] of threads) if (t.sessionId === id) discard(k);
 		const record = engine.sessions()[id];
@@ -132,6 +137,7 @@ export function collaboration(
 		"collaboration.clear": ({ sessionId }, { userId }) => {
 			requireAccess(userId, sessionId, true);
 			discard(key(userId, sessionId));
+			answersChanged(userId);
 			return {};
 		},
 		"collaboration.ask": async ({ sessionId, question }, { userId }) => {
@@ -176,6 +182,7 @@ export function collaboration(
 					{ role: "user" as const, text: question.trim() },
 					{ role: "assistant" as const, text },
 				].slice(-40);
+				answersChanged(userId);
 				return { answers: thread.answers };
 			} finally {
 				delete thread.pending;

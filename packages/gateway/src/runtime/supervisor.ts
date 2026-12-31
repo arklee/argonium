@@ -5,6 +5,7 @@ import type { UserStore } from "../devices.ts";
 import type { ClientConnection, RequestHandler } from "../server.ts";
 import { executionConnection } from "./connection.ts";
 import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
+import { connectSync } from "./sync.ts";
 
 export type Mode = "chord" | "worker";
 
@@ -179,6 +180,7 @@ export async function supervise(
 		},
 		ready: () => !!current && !stopping,
 		connected: (client: ClientConnection) => current?.connection.connected(client),
+		connectSync,
 		handle,
 
 		async close() {

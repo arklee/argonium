@@ -95,6 +95,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   Does not imply support for the legacy mode settings or agent access.
  */
 export type Capability =
+	| "sync.chord.v1"
 	| "collaboration.roles"
 	| "collaboration.owner"
 	| "collaboration.member"
@@ -2686,7 +2687,11 @@ export interface ProtocolMismatch {
 	upgrade: "backend" | "client";
 }
 
+/** Chord link bytes multiplexed on an authenticated connection that negotiated sync.chord.v1. */
+type ChordFrame = { kind: "chord"; data: string };
+
 export type ClientFrame =
+	| ChordFrame
 	| {
 			kind: "hello";
 			protocolVersion: number;
@@ -2702,6 +2707,8 @@ export type ClientFrame =
 	| { kind: "ping"; nonce: string };
 
 export type ServerFrame =
+	| ChordFrame
+	| { kind: "chord_unavailable" }
 	| {
 			kind: "welcome";
 			protocolVersion: number;

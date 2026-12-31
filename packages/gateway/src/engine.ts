@@ -1650,7 +1650,8 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 			(bind || previous?.permissionMode !== record.permissionMode || previous?.planMode !== record.planMode)
 		)
 			resources.sync(id);
-		if (!!previous?.shared !== !!record.shared) for (const listener of sharingListeners) listener(id, !!record.shared);
+		if (!!previous?.shared !== !!record.shared || (record.shared && previous?.name !== record.name))
+			for (const listener of sharingListeners) listener(id, !!record.shared);
 	};
 	const changeSessionRule = (id: string, rule: PermissionRule, add: boolean) =>
 		serializeRecord(id, async () => {

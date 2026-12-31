@@ -7,6 +7,14 @@ import { type AgentClient, AgentClientError } from "./client.ts";
 import type { SessionEvent, SessionEventEnvelope, SessionSnapshot, SessionState } from "./protocol.ts";
 import { applySessionEvent } from "./reducer.ts";
 
+interface Opening {
+	sessionId?: string;
+	sessionPath?: string;
+	/** A create or open by path does not know its id until the snapshot arrives. */
+	early?: Map<string, number>;
+	gap?: boolean;
+}
+
 interface Tracked {
 	state: SessionState;
 	earlier?: Promise<boolean>;
@@ -15,6 +23,8 @@ interface Tracked {
 	unloaded?: boolean;
 	reopening?: Promise<SessionState>;
 	unloadedWhileReopening?: boolean;
+	/** A gap after the current read started requires one more read, even if the first was empty. */
+	gap?: boolean;
 	/** Events received while resyncing; applied after the snapshot when contiguous. */
 	buffered: SessionEventEnvelope[];
 }
@@ -28,7 +38,7 @@ export type SessionNotificationListener = (
 export class SessionMirror {
 	private readonly tracked = new Map<string, Tracked>();
 	private readonly detaching = new Map<string, { sessionPath?: string; done: Promise<void> }>();
-	private readonly opening = new Set<{ sessionId?: string; sessionPath?: string }>();
+	private readonly opening = new Set<Opening>();
 	private readonly listeners = new Set<SessionMirrorListener>();
 	private readonly notificationListeners = new Set<SessionNotificationListener>();
 	private wasConnected = false;
@@ -39,6 +49,16 @@ export class SessionMirror {
 		private readonly client: AgentClient,
 		private readonly options: { paged?: boolean } = {},
 	) {
+		if (client.onSessionGap)
+			this.disposers.push(
+				client.onSessionGap(() => {
+					for (const target of this.opening) target.gap = true;
+					for (const [id, tracked] of this.tracked) {
+						if (tracked.resyncing || tracked.reopening) tracked.gap = true;
+						else void this.resync(id);
+					}
+				}),
+			);
 		this.disposers.push(client.onSessionEvent((envelope) => this.handleEnvelope(envelope)));
 		this.disposers.push(
 			client.onGlobalEvent((event) => {
@@ -48,6 +68,8 @@ export class SessionMirror {
 				else {
 					tracked.unloaded = true;
 					if (tracked.reopening) tracked.unloadedWhileReopening = true;
+					tracked.resyncing = false;
+					tracked.gap = false;
 					tracked.buffered = [];
 					this.emit(event.sessionId);
 				}
@@ -179,21 +201,13 @@ export class SessionMirror {
 		const sessionPath = tracked.state.sessionPath;
 		if (!sessionPath) return Promise.reject(new Error("Session has no path"));
 		tracked.unloadedWhileReopening = false;
+		tracked.gap = false;
+		tracked.buffered = [];
 		tracked.reopening = this.client
 			.request("sessions.open", { sessionPath, ...this.paging() })
 			.then((snapshot) => {
 				if (this.tracked.get(sessionId) !== tracked) throw staleRequest();
-				if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
-				this.adopt(snapshot, true);
-				const current = this.tracked.get(snapshot.state.sessionId)!;
-				for (const envelope of tracked.buffered.sort((a, b) => a.seq - b.seq)) {
-					if (envelope.seq === current.seq + 1) this.apply(current, envelope);
-					else if (envelope.seq > current.seq + 1) current.buffered.push(envelope);
-				}
-				current.unloaded = tracked.unloadedWhileReopening;
-				this.emit(snapshot.state.sessionId);
-				if (current.buffered.length > 0) void this.resync(snapshot.state.sessionId);
-				return current.state;
+				return this.adopt(snapshot, { reopened: tracked });
 			})
 			.catch((error: unknown) => {
 				if (this.tracked.get(sessionId) === tracked && error instanceof AgentClientError && error.code === "not_found")
@@ -243,7 +257,7 @@ export class SessionMirror {
 		});
 	}
 
-	private async load(target: { sessionId?: string; sessionPath?: string }, request: () => Promise<SessionSnapshot>) {
+	private async load(target: Opening, request: () => Promise<SessionSnapshot>) {
 		this.opening.add(target);
 		try {
 			for (const [id, pending] of this.detaching) {
@@ -254,7 +268,7 @@ export class SessionMirror {
 			}
 			const snapshot = await request();
 			if (!this.opening.has(target)) throw staleRequest();
-			return this.adopt(snapshot, this.isUnloaded(snapshot.state.sessionId));
+			return this.adopt(snapshot, { target });
 		} finally {
 			this.opening.delete(target);
 		}
@@ -291,16 +305,30 @@ export class SessionMirror {
 		this.notificationListeners.clear();
 	}
 
-	/** `force` replaces even a newer local state (the backend restarted and its seq began again). */
-	private adopt(snapshot: SessionSnapshot, force = false): SessionState {
+	private adopt(
+		snapshot: SessionSnapshot,
+		{ target, reopened }: { target?: Opening; reopened?: Tracked },
+	): SessionState {
 		const sessionId = snapshot.state.sessionId;
+		if (reopened && reopened.state.sessionId !== sessionId) this.forget(reopened.state.sessionId);
 		const existing = this.tracked.get(sessionId);
-		// A snapshot older than what we already applied would move state backwards.
-		if (!force && existing && existing.seq > snapshot.seq) return existing.state;
-		this.tracked.set(sessionId, { state: snapshot.state, seq: snapshot.seq, resyncing: false, buffered: [] });
-		this.emit(sessionId);
+		// Only a restart or an unload can reset the sequence.
+		if (!reopened && existing && !existing.unloaded && existing.seq > snapshot.seq) return existing.state;
+		const tracked: Tracked = {
+			state: snapshot.state,
+			seq: snapshot.seq,
+			unloaded: reopened?.unloadedWhileReopening,
+			resyncing: false,
+			buffered: reopened || !existing?.unloaded ? (existing?.buffered ?? []) : [],
+		};
+		this.tracked.set(sessionId, tracked);
 		this.deliverNotifications(snapshot);
-		return snapshot.state;
+		this.drain(tracked);
+		const missed = (target?.early?.get(sessionId) ?? 0) > tracked.seq || target?.gap || reopened?.gap;
+		const interrupted = !reopened && existing?.resyncing;
+		if (!tracked.unloaded && (missed || interrupted || tracked.buffered.length)) void this.resync(sessionId);
+		else this.emit(sessionId);
+		return tracked.state;
 	}
 
 	private readonly notifiedSnapshots = new WeakSet<SessionSnapshot>();
@@ -319,14 +347,21 @@ export class SessionMirror {
 
 	private handleEnvelope(envelope: SessionEventEnvelope): void {
 		const tracked = this.tracked.get(envelope.sessionId);
-		if (!tracked) return;
-		if (tracked.reopening) {
-			tracked.buffered.push(envelope);
-			return;
+		if (!tracked || tracked.unloaded) {
+			// Keep only sequence numbers while awaiting an initial snapshot. If many ids race a
+			// path-based open, conservatively replay once instead of retaining an unbounded map.
+			for (const target of this.opening) {
+				if (target.gap || (target.sessionId && target.sessionId !== envelope.sessionId)) continue;
+				target.early ??= new Map();
+				const early = target.early;
+				if (early.size >= 16 && !early.has(envelope.sessionId)) target.gap = true;
+				else early.set(envelope.sessionId, Math.max(early.get(envelope.sessionId) ?? 0, envelope.seq));
+			}
+			if (!tracked?.reopening) return;
 		}
-		if (tracked.unloaded) return;
-		if (tracked.resyncing) {
-			tracked.buffered.push(envelope);
+		if (tracked.reopening || tracked.resyncing) {
+			if (tracked.buffered.length < 128) tracked.buffered.push(envelope);
+			else tracked.gap = true;
 			return;
 		}
 		if (envelope.seq <= tracked.seq) return; // duplicate
@@ -341,6 +376,15 @@ export class SessionMirror {
 			return;
 		}
 		this.emit(envelope.sessionId);
+	}
+
+	private drain(tracked: Tracked) {
+		const buffered = tracked.buffered.sort((a, b) => a.seq - b.seq);
+		tracked.buffered = [];
+		for (const envelope of buffered) {
+			if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+			if (envelope.seq > tracked.seq) tracked.buffered.push(envelope);
+		}
 	}
 
 	private apply(tracked: Tracked, envelope: SessionEventEnvelope): boolean {
@@ -381,9 +425,7 @@ export class SessionMirror {
 				...this.paging(),
 			});
 			if (this.tracked.get(sessionId) !== replacement) return;
-			if (snapshot.state.sessionId !== sessionId) this.forget(sessionId);
-			this.adopt(snapshot, true);
-			for (const envelope of replacement.buffered.sort((a, b) => a.seq - b.seq)) this.handleEnvelope(envelope);
+			this.adopt(snapshot, { reopened: replacement });
 		} catch {
 			if (this.tracked.get(sessionId) === replacement) this.forget(sessionId);
 		}
@@ -394,37 +436,29 @@ export class SessionMirror {
 		if (!tracked || tracked.unloaded || tracked.resyncing) return;
 		tracked.resyncing = true;
 		this.emit(sessionId);
-		const startSeq = tracked.seq;
 		try {
-			const result = await this.client.request("sessions.attach", {
-				sessionId,
-				sinceSeq: tracked.seq,
-				...this.paging(),
-			});
-			const current = this.tracked.get(sessionId);
-			if (current !== tracked || tracked.unloaded) return;
-			if ("snapshot" in result) {
-				tracked.state = result.snapshot.state;
-				tracked.seq = result.snapshot.seq;
-				this.deliverNotifications(result.snapshot);
-			} else {
-				for (const envelope of result.events) {
-					if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+			for (;;) {
+				const sinceSeq = tracked.seq;
+				tracked.gap = false;
+				const result = await this.client.request("sessions.attach", { sessionId, sinceSeq, ...this.paging() });
+				if (this.tracked.get(sessionId) !== tracked || tracked.unloaded) return;
+				if ("snapshot" in result) {
+					tracked.state = result.snapshot.state;
+					tracked.seq = result.snapshot.seq;
+					this.deliverNotifications(result.snapshot);
+				} else {
+					for (const envelope of result.events) {
+						if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
+					}
 				}
+				this.drain(tracked);
+				// A fresh gap always gets one more read. A persistent sequence hole alone
+				// may retry only while making progress, so an empty replay cannot spin.
+				if (!tracked.gap && (!tracked.buffered.length || tracked.seq <= sinceSeq)) break;
 			}
-			const buffered = tracked.buffered.splice(0).sort((a, b) => a.seq - b.seq);
-			for (const envelope of buffered) {
-				if (envelope.seq === tracked.seq + 1) this.apply(tracked, envelope);
-			}
+			tracked.buffered = [];
 			tracked.resyncing = false;
 			this.emit(sessionId);
-			// Still a gap before some buffered events: keep them and replay again, as long as this
-			// round made progress (otherwise the next live event retries).
-			const ahead = buffered.filter((envelope) => envelope.seq > tracked.seq);
-			if (ahead.length > 0 && tracked.seq > startSeq) {
-				tracked.buffered.push(...ahead);
-				void this.resync(sessionId);
-			}
 		} catch (error) {
 			if (this.tracked.get(sessionId) !== tracked || tracked.unloaded) return;
 			tracked.resyncing = false;

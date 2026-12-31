@@ -35,6 +35,12 @@ export interface ClientConnection {
 	/** Sessions whose events this client receives. */
 	readonly attached: Set<string>;
 	readonly closed?: boolean;
+	/** A negotiated, read-only projection on the outer gateway only. */
+	sync?: {
+		receive(data: string): void;
+		publish(envelope: SessionEventEnvelope): void;
+		refresh(): void;
+	};
 	paged?: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
 	readonly deviceId?: string;
@@ -65,7 +71,11 @@ export function createConnection(identity: ClientIdentity, send: ClientConnectio
 			return closed;
 		},
 		send(frame) {
-			if (!closed) send(frame);
+			if (closed) return;
+			if (client.sync && frame.kind === "session_event") return client.sync.publish(frame.envelope);
+			if (client.sync && frame.kind === "global_event" && frame.event.type === "shared_changed")
+				return client.sync.refresh();
+			send(frame);
 		},
 		onClose(listener) {
 			if (closed) listener();
@@ -128,6 +138,12 @@ export function createGatewayServer(options: {
 	handle: RequestHandler;
 	ready?(): boolean;
 	connected?(client: ClientConnection): void;
+	connectSync?(
+		client: ClientConnection,
+		developer: boolean,
+		read: RequestHandler,
+		lost: () => void,
+	): NonNullable<ClientConnection["sync"]>;
 }): GatewayServer {
 	const { config, devices } = options;
 	let instanceId = randomUUID();
@@ -275,6 +291,18 @@ export function createGatewayServer(options: {
 				clients.set(transport, client);
 				versions.set(client, accessVersion(user)!);
 				options.connected?.(client);
+				if (options.connectSync && Array.isArray(frame.capabilities) && frame.capabilities.includes("sync.chord.v1")) {
+					client.sync = options.connectSync(client, isAdmin(user), options.handle, () => {
+						const peer = clients.get(transport);
+						if (!peer) return;
+						clients.delete(transport);
+						peer.close();
+						// Relay tunnels propagate frames but do not preserve WebSocket close codes.
+						sendFrame(transport, { kind: "chord_unavailable" });
+						transport.close(4002, "sync unavailable");
+					});
+				}
+				const sync = client.sync ? ["sync.chord.v1"] : [];
 				sendFrame(transport, {
 					kind: "welcome",
 					protocolVersion: PROTOCOL_VERSION,
@@ -292,8 +320,9 @@ export function createGatewayServer(options: {
 					instanceId,
 					capabilities:
 						role === "member"
-							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member"]
+							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member", ...sync]
 							: [
+									...sync,
 									...(client.localDesktop ? options.desktopMethods : []),
 									...options.capabilities.filter(
 										(c) =>
@@ -321,6 +350,12 @@ export function createGatewayServer(options: {
 				return;
 			}
 			if (!clients.has(transport)) return;
+			if (frame.kind === "chord") {
+				if (!client.sync || typeof frame.data !== "string" || frame.data.length > 64 * 1024)
+					return transport.close(4400, "invalid sync frame");
+				client.sync.receive(frame.data);
+				return;
+			}
 			if (frame.kind === "ping") {
 				sendFrame(transport, { kind: "pong", nonce: frame.nonce });
 				return;
@@ -421,6 +456,10 @@ export function createGatewayServer(options: {
 			for (const [transport, client] of clients) {
 				if (!isAdmin(devices.users.get(client.userId))) continue;
 				if ((event.type === "auth_flow" || event.type === "plugins_status") && client.userId !== OWNER_ID) continue;
+				if (client.sync && (event.type === "sessions_changed" || event.type === "session_unloaded")) {
+					client.sync.refresh();
+					if (event.type === "sessions_changed") continue;
+				}
 				sendFrame(transport, { kind: "global_event", event });
 			}
 		},

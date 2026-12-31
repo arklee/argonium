@@ -109,32 +109,90 @@ test("busy dev ports fail before a gateway profile is created", async () => {
 	}
 });
 
-test("packaging defaults to stable and refuses stale Web assets from the other profile", () => {
+function profileFixture() {
 	const dir = fixture();
 	const web = join(dir, "packages/web/dist");
 	mkdirSync(web, { recursive: true });
 	mkdirSync(join(dir, "scripts"));
-	for (const name of ["build.mjs", "features.ts"])
+	for (const name of ["build.mjs", "features.ts", "verify-profile.mjs"])
 		copyFileSync(join(root, "scripts", name), join(dir, "scripts", name));
 	writeFileSync(join(dir, "package.json"), "{}");
-	const verify = (flag) => {
+	function index(profile, withWorker) {
+		const worker = withWorker === undefined ? "" : `<meta name="argonium-with-worker" content="${withWorker}">`;
+		writeFileSync(join(web, "index.html"), `<meta name="argonium-profile" content="${profile}">${worker}`);
+	}
+	function run(args, execution, experimental) {
 		const env = { ...process.env };
-		if (flag === undefined) delete env.ARGONIUM_EXPERIMENTAL;
-		else env.ARGONIUM_EXPERIMENTAL = flag;
-		return spawnSync(
-			process.execPath,
-			["--no-env-file", "-e", 'import {buildWeb} from "./scripts/build.mjs"; buildWeb(true)'],
-			{ cwd: dir, env, encoding: "utf8" },
-		);
-	};
+		delete env.ARGONIUM_EXPERIMENTAL;
+		delete env.ARGONIUM_EXECUTION;
+		if (experimental !== undefined) env.ARGONIUM_EXPERIMENTAL = experimental;
+		if (execution !== undefined) env.ARGONIUM_EXECUTION = execution;
+		return spawnSync(process.execPath, ["--no-env-file", ...args], { cwd: dir, env, encoding: "utf8" });
+	}
+	return { dir, web, index, run };
+}
+
+test("skip-web requires matching experimental and Worker settings, including for legacy assets", () => {
+	const { index, run } = profileFixture();
+	const check = ["-e", 'import {buildWeb} from "./scripts/build.mjs"; buildWeb(true)'];
+	index("stable");
+	assert.match(run(check).stderr, /Web build profile mismatch.*argonium-with-worker/);
 	for (const profile of ["stable", "experimental"]) {
-		writeFileSync(join(web, "index.html"), `<meta name="argonium-profile" content="${profile}">`);
-		for (const flag of [undefined, "0", "1"]) {
-			const run = verify(flag);
-			if ((flag === "1") === (profile === "experimental")) assert.equal(run.status, 0, run.stderr);
-			else assert.match(run.stderr, /Web build profile mismatch/);
+		const flag = profile === "experimental" ? "1" : undefined;
+		for (const worker of [false, true]) {
+			index(profile, worker);
+			for (const mode of [undefined, "inline", "worker", "chord"]) {
+				const result = run(check, mode, flag);
+				if ((mode === "worker" || mode === "chord") === worker) assert.equal(result.status, 0, result.stderr);
+				else assert.match(result.stderr, /Web build profile mismatch.*argonium-with-worker/);
+			}
+			assert.match(
+				run(check, worker ? "worker" : "inline", flag ? "0" : "1").stderr,
+				/profile mismatch.*argonium-profile/,
+			);
 		}
 	}
+});
+
+test("profile verification checks lazy Web sync contracts and the private Gateway boundary", () => {
+	const { dir, web, index, run } = profileFixture();
+	const desktop = join(dir, "packages/desktop-tauri");
+	const runtime = join(desktop, "src-tauri/runtime/gateway");
+	const lazy = join(web, "assets/lazy");
+	for (const path of [lazy, runtime, join(desktop, "dist/web")]) mkdirSync(path, { recursive: true });
+	writeFileSync(join(desktop, "dist/web/host.js"), "");
+	const gateway = join(runtime, "gateway.mjs");
+	const entry = join(web, "assets/index.js");
+	const chunk = join(lazy, "sync.js");
+	const verify = (mode) => run(["scripts/verify-profile.mjs"], mode);
+	const internal = "argonium.execution argonium.delivery";
+	const development = "argonium.sync.development";
+	const shared = "argonium.sync.shared";
+	const contracts = `${internal} ${development} ${shared}`;
+	index("stable", true);
+	writeFileSync(entry, development);
+	writeFileSync(chunk, shared);
+	writeFileSync(gateway, contracts);
+	const worker = verify("worker");
+	assert.equal(worker.status, 0, worker.stderr);
+	writeFileSync(gateway, `${internal} ${development}`);
+	assert.match(verify("chord").stderr, /Gateway .*argonium\.sync\.shared/);
+	writeFileSync(gateway, `${development} ${shared}`);
+	assert.match(verify("worker").stderr, /Gateway .*argonium\.execution/);
+	writeFileSync(gateway, contracts);
+	writeFileSync(chunk, "");
+	assert.match(verify("worker").stderr, /Web .*argonium\.sync\.shared/);
+	writeFileSync(chunk, `${shared} ${internal}`);
+	assert.match(verify("worker").stderr, /Web .*argonium\.execution/);
+
+	index("stable", false);
+	writeFileSync(gateway, "");
+	writeFileSync(entry, "");
+	writeFileSync(chunk, shared);
+	assert.match(verify().stderr, /Web .*argonium\.sync\.shared/);
+	writeFileSync(chunk, "");
+	const stable = verify();
+	assert.equal(stable.status, 0, stable.stderr);
 });
 
 test("cleanup is scoped, can be previewed, and refuses linked output folders", () => {

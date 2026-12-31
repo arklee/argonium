@@ -68,9 +68,18 @@
 
 ### 其他连接如何得知变化
 
-[gateway.ts](../packages/gateway/src/gateway.ts) 合并短时间内的 `sessions_changed`，Web [调度列表刷新](../packages/web/src/lib/session-list-refresh.ts)后重取摘要。摘要来自索引及装载状态，过滤已删除、子代理和通常的空会话。它不包含完整对话。
+默认模式下，网关合并短时间内的 `sessions_changed`，Web [调度列表刷新](../packages/web/src/lib/session-list-refresh.ts)后重取摘要。摘要来自索引及装载状态，过滤已删除、子代理和通常的空会话。它不包含完整对话。
 
-`global_event` 发给所有已连接客户端，包括列表失效通知、项目和提供方变化、登录流程及实时系统通知。`session_event` 只发给该会话的订阅者。`terminal_event` 另按终端订阅单播。会话的 `sinceSeq` 不能补回全局通知或终端输出。尤其要注意，工作开始、结束和待输入通知由特定事件触发，[通知逻辑](../packages/gateway/src/gateway.ts)没有从 `reset` 重新推导它们。
+`global_event` 按用户权限分发，包括列表失效通知、项目和提供方变化、登录流程及实时系统通知。`session_event` 只发给该会话的订阅者。`terminal_event` 另按终端订阅单播。会话的 `sinceSeq` 不能补回全局通知或终端输出。尤其要注意，工作开始、结束和待输入通知由特定事件触发，[通知逻辑](../packages/gateway/src/gateway.ts)没有从 `reset` 重新推导它们。
+
+### Chord 多端订阅
+
+[试用模式](gateway.md#试用独立执行进程)下，Web 和桌面 WebView 在 `hello` 中声明 `sync.chord.v1`。通过认证且 `welcome` 确认该能力后，[客户端](../packages/shared/src/chord.ts)在原连接上传递 Chord 帧。旧客户端、未启用的网关和原生手机端沿用原协议。如果模块加载失败、网关报告订阅不可用或握手超时，客户端会重连并回退到原协议。
+
+[网关](../packages/gateway/src/runtime/sync.ts)按连接创建独立的 Chord Host，只开放当前身份对应的视图。它通过原有权限检查读取数据，和执行进程的内部 Host 隔离。Chord 的 `follow` 和 `watch` 负责初始值、增量、流量控制和取消订阅。发消息、审批、共享等操作仍走 RPC。
+
+- 创建者和管理员订阅会话摘要与已打开会话的事件。Worker 继续按普通和分页两种方式生成事件。Chord 可能合并相邻更新，网关为每条连接保留最近 128 个事件，合计最多约 52 万个字符，单条超长事件可单独保留。客户端发现缺口时，使用每个会话自己的 `sinceSeq` 调用 `sessions.attach` 补读或更新快照。
+- 成员订阅获准查看的共享列表和当前对话。选择对话只改变本连接的视图。个人问答及清空操作同步到同一用户的其他设备。停止共享会移除对话，调整项目权限会断开旧连接，重连后按新权限建立订阅。
 
 ## 断线、重启与卸载
 

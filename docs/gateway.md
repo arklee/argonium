@@ -6,22 +6,22 @@
 
 ## 试用独立执行进程
 
-默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev:gateway` 启动。先停止正在使用同一数据目录的网关。要回退，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
+默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev` 同时启动网关和支持 Chord 订阅的 Web。只启动后端可用 `dev:gateway`。先停止正在使用同一数据目录的网关。要回退，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
 
-| `ARGONIUM_EXECUTION` | 执行方式                                             | 用途                   |
-| -------------------- | ---------------------------------------------------- | ---------------------- |
-| `inline` 或未设置    | Gateway 直接调用执行层                               | 默认运行，对照基线     |
-| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信  | 单独验证请求和事件传递 |
-| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个常驻 Bun 子进程 | 验证进程隔离和崩溃恢复 |
+| `ARGONIUM_EXECUTION` | 执行方式                                             | 用途                             |
+| -------------------- | ---------------------------------------------------- | -------------------------------- |
+| `inline` 或未设置    | Gateway 直接调用执行层                               | 默认运行，对照基线               |
+| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信  | 验证请求、事件和多端订阅         |
+| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个常驻 Bun 子进程 | 验证多端订阅、进程隔离和崩溃恢复 |
 
-默认打包剔除 Chord 通信和子进程管理模块。要试用打包版，构建时运行 `ARGONIUM_EXECUTION=worker bun run package:gateway`，启动产物时也设置 `ARGONIUM_EXECUTION=worker`。单独启用它不会打开浏览器或 Skydive。该变量由启动进程读取，写入供应商配置文件无效。
+默认打包剔除 Chord 运行库和子进程管理模块。启用 `worker` 或 `chord` 后，Web 仅在网关协商成功时加载 Chord。切换构建模式时要重建 Web。要试用打包版，构建时运行 `ARGONIUM_EXECUTION=worker bun run package:gateway`，启动产物时也设置 `ARGONIUM_EXECUTION=worker`。单独启用它不会打开浏览器或 Skydive。该变量由启动进程读取，写入供应商配置文件无效。
 
 - [Gateway](../packages/gateway/src/gateway.ts) 持有 HTTP、WebSocket、Relay、设备和用户目录。[权限检查](../packages/gateway/src/device-methods.ts)在请求分发前执行。设备令牌留在 Gateway，执行端接收网关生成的连接标识和用户权限快照。两端使用同一系统账号，进程隔离不提供额外沙箱。
 - [执行层](../packages/gateway/src/runtime/execution.ts) 独占 Durable、会话索引、模型、工具、工作区和审批。网关与执行层分别对同一数据目录的身份文件和执行状态[加锁](../packages/gateway/src/runtime/storage-lock.ts)，避免重启时同时写库或重复清理后台任务。
 - [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口，更新 `instanceId` 并断开旧客户端。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
-- 多端继续使用 [SessionMirror](sessions.md) 的快照和增量机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
+- 多端通过 [Chord 订阅](sessions.md#chord-多端订阅)接收更新，继续使用 SessionMirror 的快照和补读机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
 
-用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、双客户端重连、重复提交、审批竞争、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。当前每个数据目录只允许一个执行者，多 Worker 分库和客户端直接订阅 Chord 尚未启用。
+用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、新旧客户端并存、断线重连、重复提交、审批竞争、共享内容更新、私人问答隔离、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。当前每个数据目录只允许一个执行者，尚未支持多 Worker 分库。
 
 ## 谁可以做什么
 

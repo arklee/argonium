@@ -458,6 +458,7 @@ export const useApp = create<AppState>((set, get) => ({
 			url: config.url,
 			token: config.token,
 			clientName: "argon-web",
+			loadSync: __ARGONIUM_WITH_WORKER__ ? () => import("@argonium/shared/chord") : undefined,
 			// A relay URL gets an end-to-end encrypted tunnel; a direct one the plain socket.
 			WebSocketImpl: socketFor(config.url, config.token),
 		});
@@ -465,8 +466,12 @@ export const useApp = create<AppState>((set, get) => ({
 		const c = client;
 		const m = mirror;
 		let lastInstanceId: string | undefined;
+		let stopSessions: (() => void) | undefined;
 		let notifications: ReturnType<typeof notificationService> | undefined;
-		disposers.push(() => notifications?.dispose());
+		disposers.push(
+			() => notifications?.dispose(),
+			() => stopSessions?.(),
+		);
 		const cache = new SessionRetention(m, () => {
 			const { activeSessionId, sendingPrompt } = get();
 			return {
@@ -644,24 +649,21 @@ export const useApp = create<AppState>((set, get) => ({
 							},
 						},
 					});
-				if (event.type === "sessions_changed" || event.type === "session_unloaded") listRefresh?.notify();
+				if (!c.sync && (event.type === "sessions_changed" || event.type === "session_unloaded")) listRefresh?.notify();
 			}),
 			c.onConnectionChange((connection) => {
 				notifications?.dispose();
 				notifications = undefined;
 				listRefresh?.dispose();
-				listRefresh =
-					connection.status === "connected"
-						? sessionListRefresh(async () => (await c.request("sessions.list", {})).sessions, applyList)
-						: undefined;
+				listRefresh = undefined;
+				stopSessions?.();
+				stopSessions = undefined;
 				const member = connection.status === "connected" && connection.capabilities.includes("collaboration.member");
 				if (member) {
 					navigationEpoch++;
 					discardPendingStates();
 					cache.listed([]);
 					useUsers.getState().clear();
-					listRefresh?.dispose();
-					listRefresh = undefined;
 					useSidePanel.getState().forgetViews();
 					clearTranscriptCache();
 					useSettings.getState().reset();
@@ -701,7 +703,26 @@ export const useApp = create<AppState>((set, get) => ({
 						);
 					if (connection.capabilities.includes("users")) void useUsers.getState().refresh(c);
 					else useUsers.getState().clear();
-					void get().refreshSessions();
+					// Explicit refreshes still use sessions.list. A newer push wins over a pending response.
+					let revision = 0;
+					let requestedAt = 0;
+					const refresh = sessionListRefresh(
+						async () => {
+							requestedAt = revision;
+							return (await c.request("sessions.list", {})).sessions;
+						},
+						(sessions) => {
+							if (requestedAt === revision) applyList(sessions);
+						},
+					);
+					listRefresh = refresh;
+					if (c.sync) {
+						stopSessions = c.sync.onSessions((sessions) => {
+							if (listRefresh !== refresh) return;
+							revision++;
+							applyList(sessions);
+						});
+					} else void refresh.refresh();
 					void get().refreshModels();
 					void get().refreshOnboarding();
 					void get().refreshProjects();

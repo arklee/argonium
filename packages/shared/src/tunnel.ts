@@ -26,6 +26,8 @@ import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
+import { fromBase64, toBase64 } from "./base64.ts";
+
 export const TUNNEL_VERSION = 1;
 
 export interface TunnelHello {
@@ -46,19 +48,6 @@ export const pairingIdOf = (code: string): string =>
 export function parseDeviceToken(token: string): { id: string; secret: string } | undefined {
 	const match = /^dev_([a-z0-9]+)\.([A-Za-z0-9_-]+)$/.exec(token);
 	return match ? { id: match[1]!, secret: match[2]! } : undefined;
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
-}
-
-function fromBase64(text: string): Uint8Array {
-	const binary = atob(text);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-	return bytes;
 }
 
 function nonce(counter: number): Uint8Array {

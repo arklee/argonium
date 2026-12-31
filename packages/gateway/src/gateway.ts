@@ -89,7 +89,9 @@ async function listen(
 		get desktopMethods() {
 			return execution.info.desktopMethods;
 		},
-		...("ready" in execution ? { ready: execution.ready, connected: execution.connected } : {}),
+		...("ready" in execution
+			? { ready: execution.ready, connected: execution.connected, connectSync: execution.connectSync }
+			: {}),
 		handle: withAccess(devices, (method, params, client) =>
 			(isDeviceMethod(method) ? deviceHandler : execution.handle)(method, params, client),
 		),

@@ -2,8 +2,8 @@ import { fileURLToPath } from "node:url";
 import { code } from "@streamdown/code";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
-import { featureDefines, profile } from "../../scripts/features.ts";
+import { defineConfig, normalizePath } from "vite";
+import { featureDefines, webMeta, withWorker } from "../../scripts/features.ts";
 
 export default defineConfig({
 	plugins: [
@@ -12,7 +12,15 @@ export default defineConfig({
 		{
 			name: "argonium-profile",
 			transformIndexHtml() {
-				return [{ tag: "meta", attrs: { name: "argonium-profile", content: profile } }];
+				return Object.entries(webMeta).map(([name, content]) => ({ tag: "meta", attrs: { name, content } }));
+			},
+			generateBundle(_, bundle) {
+				if (withWorker) return;
+				for (const chunk of Object.values(bundle)) {
+					if (chunk.type !== "chunk") continue;
+					if (chunk.moduleIds.some((id) => normalizePath(id).includes("/@earendil-works/chord/")))
+						this.error(`Unexpected Chord dependency in ${chunk.fileName} without Worker support`);
+				}
 			},
 		},
 	],
