@@ -21,7 +21,7 @@ import { checkDatabase } from "./topology.ts";
 export type ExecutionEndpoint = Pick<
 	GatewayServer,
 	"connections" | "broadcastGlobalEvent" | "broadcastSessionEvent"
-> & { turnEnded?(cwd: string): void };
+> & { turnEnded?(cwd: string): void; fallbackChanged?(fallback: string): void };
 export type Refresh =
 	| { kind: "turnEnded"; cwd: string }
 	| { kind: "settings" | "resources" | "defaults" | "providers" | "services" }
@@ -163,8 +163,15 @@ async function initialize(
 		(flow) => endpoint.broadcastGlobalEvent({ type: "auth_flow", flow }),
 		() => engine.models.refresh(),
 	);
+	// A private key for comparing effective defaults. An empty key disallows a secondary
+	// from substituting its own default for a plugin-only model when the primary is down.
+	const fallback = () => {
+		const model = engine.models.model;
+		return engine.models.magpie?.accounts.has(model.provider) ? "" : JSON.stringify([model.provider, model.modelId]);
+	};
 	// Signing in or out, or editing a provider, changes what sessions may run with and what their model offers.
 	engine.models.onChanged(() => {
+		if (config.shard?.slot === 0) endpoint.fallbackChanged?.(fallback());
 		if (!config.shard?.slot) endpoint.broadcastGlobalEvent({ type: "providers_changed" });
 		void registry
 			.refreshAll()
@@ -230,6 +237,7 @@ async function initialize(
 	return {
 		info: {
 			databaseId: engine.databaseId,
+			fallback: fallback(),
 			model: `${provider}/${modelId}`,
 			// Private bootstrap information, includes empty sessions omitted by sessions.list.
 			managed:
@@ -254,7 +262,7 @@ async function initialize(
 		registry,
 		handle,
 		modifiedAt: (id: string) => engine.sessions()[id]?.modifiedAt ?? 0,
-		projectTarget(cwd: string, userId: string): "denied" | "primary" | "any" {
+		projectTarget(cwd: string, userId: string, primaryFallback: string): "denied" | "primary" | "any" {
 			try {
 				checkProjectPath(cwd, engine.sessions());
 				if (!statSync(cwd).isDirectory()) return "denied";
@@ -273,8 +281,7 @@ async function initialize(
 					return "denied";
 				const wanted = engine.settings.piFor(userId).defaultModel;
 				if (wanted && !engine.models.has({ provider: wanted.provider, modelId: wanted.id })) return "primary";
-				if (!wanted && engine.models.model.provider === "faux" && config.providerEnv.ARGONIUM_FAUX !== "1")
-					return "primary";
+				if (!wanted && (!primaryFallback || primaryFallback !== fallback())) return "primary";
 				return "any";
 			}
 			// The plugin host and its active sign-ins belong to worker zero.

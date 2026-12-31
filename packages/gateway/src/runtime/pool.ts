@@ -3,7 +3,8 @@ import { dirname, isAbsolute } from "node:path";
 import { type MethodName, type MethodResult, type SharedConversation, sessionWorker } from "@argonium/shared";
 import { type GatewayConfig, log } from "../config.ts";
 import { projectKey } from "../devices.ts";
-import { canonical, within } from "../exec/policy.ts";
+import { canonical } from "../exec/policy.ts";
+import { defaultChatRoot } from "../folderless.ts";
 import { RequestError, type RequestHandler } from "../server.ts";
 import type { TemporaryTrust } from "../settings.ts";
 import { resolveDisplayTarget } from "../workspace/path-target.ts";
@@ -69,10 +70,18 @@ function directoryId(path: string) {
  * including drafts. Never assign a new owner to an existing project during a partial outage. */
 export function projectPlacement(projects: string[][], chats: string[] = []) {
 	const owners = new Map<string, { slot: number; identity?: string }>();
-	const managed = chats.map((path) => projectKey(canonical(path)));
+	const managed = new Set(chats.map((path) => projectKey(canonical(path))));
+	function inChat(path: string) {
+		for (;;) {
+			if (managed.has(path)) return true;
+			const parent = dirname(path);
+			if (parent === path) return false;
+			path = parent;
+		}
+	}
 	const sizes = projects.map(() => 0);
 	function assign(path: string, slot: number) {
-		const identity = slot && !managed.some((root) => within(path, root)) ? directoryId(path) : undefined;
+		const identity = slot && !inChat(path) ? directoryId(path) : undefined;
 		owners.set(path, { slot, identity });
 		sizes[slot] = sizes[slot]! + 1;
 		return slot;
@@ -84,6 +93,9 @@ export function projectPlacement(projects: string[][], chats: string[] = []) {
 		}
 	}
 	return {
+		protect(cwd: string) {
+			managed.add(projectKey(canonical(cwd)));
+		},
 		place(cwd: string, primaryOnly = false, online?: boolean[]) {
 			const path = projectKey(canonical(cwd));
 			const owner = owners.get(path);
@@ -96,7 +108,7 @@ export function projectPlacement(projects: string[][], chats: string[] = []) {
 		known(target: unknown, descendants = false) {
 			if (typeof target !== "string" || !isAbsolute(target)) throw unavailable();
 			let path = projectKey(canonical(target));
-			if (managed.some((root) => within(path, root))) throw unavailable();
+			if (inChat(path)) throw unavailable();
 			for (;;) {
 				const owner = owners.get(path);
 				if (owner) {
@@ -161,7 +173,9 @@ export function poolRouter(
 	placement: ReturnType<typeof projectPlacement>,
 	snapshot: () => (Peer | undefined)[],
 	rememberTrust: (entries: TemporaryTrust) => void,
+	primaryFallback: () => string = () => "",
 ): RequestHandler {
+	placement.protect(defaultChatRoot(config.home));
 	// Only developers can read these two indexes. Never retain a member's authorized view.
 	const sessionsBySlot: Summaries<"sessions.list"> = [];
 	const projectsBySlot: Summaries<"projects.list"> = [];
@@ -283,12 +297,16 @@ export function poolRouter(
 				};
 			}
 			case "sessions.create": {
-				if ("folderless" in params) return dispatch(0);
+				if ("folderless" in params) {
+					const created = (await dispatch(0)) as MethodResult<"sessions.create">;
+					placement.protect(created.state.cwd);
+					return created;
+				}
 				const cwd = params.cwd ?? config.defaultCwd;
 				if (typeof cwd !== "string") throw new RequestError("bad_request", "Invalid project path");
 				if (!peers[0]) {
 					const owner = placement.known(cwd);
-					const target = await onSlot(owner, (peer) => peer.projectTarget(cwd, client.userId));
+					const target = await onSlot(owner, (peer) => peer.projectTarget(cwd, client.userId, primaryFallback()));
 					if (target !== "any" || placement.known(cwd) !== owner) throw unavailable();
 					return dispatch(owner);
 				}

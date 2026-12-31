@@ -65,6 +65,7 @@ export async function serveExecution(link: Link) {
 					connections: () => [...clients.values()],
 					broadcastGlobalEvent: (global) => push({ global }),
 					turnEnded: (turnEnded) => push({ turnEnded }),
+					fallbackChanged: (fallback) => push({ fallback }),
 					broadcastSessionEvent(envelope, previous) {
 						// Send at most two frames. The old, potentially very large state stays in the worker.
 						const full: string[] = [],
@@ -99,8 +100,8 @@ export async function serveExecution(link: Link) {
 				return null;
 			},
 
-			async projectTarget({ cwd, userId }) {
-				return (await opening)!.projectTarget(cwd, userId);
+			async projectTarget({ cwd, userId, fallback }) {
+				return (await opening)!.projectTarget(cwd, userId, fallback);
 			},
 			async temporaryTrust() {
 				return JSON.stringify((await opening)!.temporaryTrust());

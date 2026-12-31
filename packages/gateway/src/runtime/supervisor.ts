@@ -142,6 +142,7 @@ export async function supervise(
 	let booting = true;
 	let stopping = false;
 	let info: ExecutionInfo;
+	let placement: ReturnType<typeof projectPlacement> | undefined;
 
 	// Each slot has its own sequence generation. Rotate it on loss so delayed feed frames
 	// cannot match the replacement, even when the old and new session sequences overlap.
@@ -166,6 +167,9 @@ export async function supervise(
 		}
 		const delivery: ExecutionEndpoint = {
 			...endpoint,
+			fallbackChanged(fallback) {
+				if (!slot && current && !stopping) current.info.fallback = fallback;
+			},
 			turnEnded(cwd) {
 				if (!current || stopping) return;
 				void slots[0]?.current?.connection
@@ -203,7 +207,10 @@ export async function supervise(
 			const started = Date.now();
 			current = generation;
 			current.connection.updateUsers();
-			if (!slot) info = generation.info;
+			if (!slot) {
+				info = generation.info;
+				if (placement) for (const cwd of info.managed) placement.protect(cwd);
+			}
 			if (multiple && !booting) {
 				for (const client of endpoint.connections()) current.connection.connected(client);
 				invalidate(state());
@@ -263,23 +270,28 @@ export async function supervise(
 			throw error;
 		}
 		signal.throwIfAborted();
-		handle = multiple
-			? poolRouter(
-					config,
-					projectPlacement(
-						slots.map((slot) => slot.current!.info.projects),
-						slots[0]!.current!.info.managed,
-					),
-					snapshot,
-					(entries) => {
-						trust = entries;
-					},
-				)
-			: (...args) => {
-					const peer = slots[0]!.current?.connection;
-					if (!peer) throw new Error("Execution restarting");
-					return peer.handle(...args);
-				};
+		if (multiple) {
+			const primary = slots[0]!.current!.info;
+			placement = projectPlacement(
+				slots.map((slot) => slot.current!.info.projects),
+				primary.managed,
+			);
+			handle = poolRouter(
+				config,
+				placement,
+				snapshot,
+				(entries) => {
+					trust = entries;
+				},
+				() => info.fallback,
+			);
+		} else {
+			handle = (...args) => {
+				const peer = slots[0]!.current?.connection;
+				if (!peer) throw new Error("Execution restarting");
+				return peer.handle(...args);
+			};
+		}
 		topology.commit(slots.map((slot) => slot.current!.info.databaseId));
 		for (const shard of topology.slots) {
 			shard.existing = true;

@@ -35,6 +35,10 @@ export function executionConnection(
 			async deliver(json) {
 				if (!active) return null;
 				const message: Push = JSON.parse(json);
+				if ("fallback" in message) {
+					endpoint.fallbackChanged?.(message.fallback);
+					return null;
+				}
 				if ("turnEnded" in message) {
 					endpoint.turnEnded?.(message.turnEnded);
 					return null;
@@ -112,7 +116,8 @@ export function executionConnection(
 			return JSON.parse(info);
 		},
 		handle,
-		projectTarget: (cwd: string, userId: string) => remote!.projectTarget({ cwd, userId }, context),
+		projectTarget: (cwd: string, userId: string, fallback = "") =>
+			remote!.projectTarget({ cwd, userId, fallback }, context),
 		async temporaryTrust(): Promise<TemporaryTrust> {
 			return JSON.parse(await remote!.temporaryTrust(context));
 		},

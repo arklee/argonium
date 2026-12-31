@@ -126,6 +126,7 @@ function pool() {
 	const handle = poolRouter(
 		config,
 		{
+			protect: vi.fn(),
 			place: () => 1,
 			known: () => {
 				throw new RequestError("unavailable", "no primary");
@@ -143,6 +144,7 @@ it("does not fall back to a different database or create a project inside a chat
 	await expect(handle("sessions.attach", { sessionId: "w7-c1" }, client)).rejects.toMatchObject({ code: "not_found" });
 	await expect(handle("sessions.create", { cwd: config.home }, client)).rejects.toMatchObject({ code: "bad_request" });
 	for (const p of [primary, second]) expect(p.handle).not.toHaveBeenCalled();
+	primary.handle.mockResolvedValueOnce({ state: { cwd: config.home } });
 	await handle("sessions.create", { folderless: true }, client);
 	expect(primary.handle).toHaveBeenCalledOnce();
 	second.handle.mockRejectedValueOnce(new Error("lost"));
@@ -183,7 +185,17 @@ it("allows only previously assigned directories and safe reads on a healthy seco
 	const unknown = join(config.home, "unknown");
 	for (const dir of [project, managed, unknown]) mkdirSync(dir);
 	const placement = projectPlacement([[], [project, managed]], [managed]);
-	const handle = poolRouter(config, placement, () => peers, rememberTrust);
+	const handle = poolRouter(
+		config,
+		placement,
+		() => peers,
+		rememberTrust,
+		() => "primary-model",
+	);
+	const chat = join(project, "new-chat");
+	mkdirSync(chat);
+	peers[0]!.handle.mockResolvedValueOnce({ state: { cwd: chat } });
+	await handle("sessions.create", { folderless: true }, client);
 	peers[0] = undefined;
 	const offline = { code: "unavailable" };
 	for (const cwd of [unknown, managed, join(project, "nested")])
@@ -193,6 +205,8 @@ it("allows only previously assigned directories and safe reads on a healthy seco
 	await expect(handle("sessions.create", { cwd: project }, client)).rejects.toMatchObject(offline);
 	second.projectTarget.mockResolvedValueOnce("denied");
 	await expect(handle("sessions.create", { cwd: project }, client)).rejects.toMatchObject(offline);
+	await expect(handle("fs.listDir", { path: chat }, client)).rejects.toMatchObject(offline);
+	expect(second.projectTarget).toHaveBeenCalledWith(project, client.userId, "primary-model");
 	const spoof = { sessionId: "w1-c42", cwd: project, target: "file.ts", path: project };
 	for (const m of ["terminal.create", "fs.writeFile", "files.uploadBegin", "providers.list"] as const)
 		await expect(handle(m, spoof, client)).rejects.toMatchObject(offline);
