@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -60,6 +60,7 @@ function pool(count?: number) {
 		},
 	);
 	let port = 0;
+	let stderr = "";
 	let failure: Error | undefined;
 	const clients: WebSocketAgentClient[] = [];
 	const workers = new Map<number, number>();
@@ -68,6 +69,7 @@ function pool(count?: number) {
 		failure = error;
 	});
 	gateway.stderr!.on("data", (data) => {
+		stderr = (stderr + data).slice(-16384);
 		if (process.env.VERBOSE) process.stderr.write(data);
 	});
 	gateway.on(
@@ -158,6 +160,16 @@ function pool(count?: number) {
 		until,
 		connect,
 		close,
+		async refused(pattern: RegExp) {
+			try {
+				const [status] = await once(gateway, "exit", { signal: AbortSignal.timeout(30000) });
+				assert.notEqual(status, 0);
+				assert.equal(port, 0);
+				assert.match(stderr, pattern);
+			} finally {
+				await close();
+			}
+		},
 		health: async () => (await fetch(`http://127.0.0.1:${port}/healthz`)).status,
 		async legacy() {
 			// An old client cannot distinguish a new worker from the previous writer.
@@ -430,6 +442,17 @@ try {
 	mkdirSync(primary);
 	mkdirSync(secondary);
 	const { first, second, credential } = await exercise(await originalSession());
+	// A healthy SQLite file with the right prefix can still be an unrelated database.
+	const rootDir = join(root, "home", "workers");
+	const file = join(rootDir, "pool.json");
+	const manifest = JSON.parse(readFileSync(file, "utf8"));
+	assert.equal(new Set(manifest.databases).size, 2);
+	const mismatched = { count: 2, databases: [manifest.databases[0], randomUUID()] };
+	writeFileSync(file, JSON.stringify(mismatched));
+	await pool().refused(/Unexpected database for worker 1/);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), mismatched);
+	// Simulate a count-only manifest from the first multi-worker build.
+	writeFileSync(file, JSON.stringify({ count: 2 }));
 	// Discover the existing databases from pool metadata without an explicit process count.
 	const { connect, close, until } = pool();
 	try {
@@ -455,6 +478,7 @@ try {
 	} finally {
 		await close();
 	}
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), manifest);
 	console.log("PASS  Clean shutdown, durable histories in both databases, stable placement after Gateway restart");
 
 	const expanded = pool(3);
@@ -476,6 +500,16 @@ try {
 		await expanded.close();
 	}
 	console.log("PASS  Expansion to three workers preserves old paths and managed chat isolation");
+	const expandedManifest = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(expandedManifest.databases.slice(0, 2), manifest.databases);
+	assert.equal(new Set(expandedManifest.databases).size, 3);
+	// Swap complete directories while stopped, including any SQLite sidecar files.
+	renameSync(join(rootDir, "1"), join(rootDir, "temp"));
+	renameSync(join(rootDir, "2"), join(rootDir, "1"));
+	renameSync(join(rootDir, "temp"), join(rootDir, "2"));
+	await pool(3).refused(/belongs to another slot/);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), expandedManifest);
+	console.log("PASS  Durable database identities survive manifest upgrades and reject mismatched or swapped shards");
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }

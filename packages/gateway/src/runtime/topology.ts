@@ -2,12 +2,35 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { join } from "node:path";
 import type { GatewayConfig } from "../config.ts";
 
+interface Manifest {
+	count: number;
+	// Pre-identity pools only recorded the count. Adopt them once, after checking all session prefixes.
+	databases?: string[];
+}
+
+function manifest(home: string): Manifest | undefined {
+	const path = join(home, "workers", "pool.json");
+	const stat = lstatSync(path, { throwIfNoEntry: false });
+	if (!stat) return;
+	if (!stat.isFile()) throw new Error("Invalid worker pool metadata file");
+	const data = JSON.parse(readFileSync(path, "utf8"));
+	if (!Number.isInteger(data?.count) || data.count < 1 || data.count > 8)
+		throw new Error("Invalid worker pool metadata");
+	if (
+		data.databases !== undefined &&
+		(!Array.isArray(data.databases) ||
+			data.databases.length !== data.count ||
+			new Set(data.databases).size !== data.count ||
+			data.databases.some((id: unknown) => typeof id !== "string" || !id))
+	)
+		throw new Error("Invalid worker database identities");
+	return data;
+}
+
 /** Read under the gateway lock. Never silently omit existing databases on a restart or a mode change. */
 export function workerCount(config: GatewayConfig, mode: string) {
-	const path = join(config.home, "workers", "pool.json");
-	const recorded = existsSync(path);
-	const previous = recorded ? JSON.parse(readFileSync(path, "utf8"))?.count : 1;
-	if (!Number.isInteger(previous) || previous < 1 || previous > 8) throw new Error("Invalid worker pool metadata");
+	const recorded = manifest(config.home);
+	const previous = recorded?.count ?? 1;
 	const count = config.workers ?? previous;
 	if (!Number.isInteger(count) || count < 1 || count > 8) throw new Error("ARGONIUM_WORKERS must be from 1 to 8");
 	if (count < previous)
@@ -42,20 +65,25 @@ export function prepareWorkers(home: string, count: number) {
 		if (!lstatSync(path).isDirectory()) throw new Error(`Worker storage must be a directory: ${path}`);
 	};
 	if (count > 1) prepare(root);
+	const recorded = manifest(home);
 	const slots = Array.from({ length: count }, (_, slot) => {
 		const path = storage(home, slot);
 		if (slot) prepare(path);
-		if (count > 1 && existsSync(join(path, "argonium.sqlite"))) checkDatabase(path);
-		return { slot, count, storage: path };
+		const existing =
+			slot < (recorded?.count ?? 0) || !!lstatSync(join(path, "argonium.sqlite"), { throwIfNoEntry: false });
+		if (count > 1 && existing) checkDatabase(path);
+		return { slot, count, storage: path, existing, databaseId: recorded?.databases?.[slot] };
 	});
 	return {
 		slots,
 		// Commit only after every database has opened. No client can create sessions before this point.
-		commit() {
+		commit(databases: (string | undefined)[]) {
 			if (count === 1) return;
+			if (databases.length !== count || databases.some((id) => !id) || new Set(databases).size !== count)
+				throw new Error("Missing or duplicate worker database identity");
 			const file = join(root, "pool.json");
 			const temp = `${file}.${process.pid}.tmp`;
-			writeFileSync(temp, JSON.stringify({ count }), { mode: 0o600 });
+			writeFileSync(temp, JSON.stringify({ count, databases }), { mode: 0o600, flush: true });
 			renameSync(temp, file);
 		},
 	};

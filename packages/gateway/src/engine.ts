@@ -190,7 +190,7 @@ export interface SessionRecord {
 
 /** The gateway's index of conversations. Durable has no "list conversations", and titles, pins and so on are ours. */
 // Stored as plain JSON; `SessionRecord` is its shape.
-const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject> }>({
+const SessionIndex = defineDoc<{ sessions: Record<string, JsonObject>; worker?: { slot: number; id: string } }>({
 	kind: "argonium.sessions",
 	version: 1,
 	scope: "session",
@@ -216,6 +216,8 @@ export type ApprovalAnswer = "delivered" | "duplicate" | "closed" | "not_found" 
 export type ApprovalDecision = "allow" | "allow_session" | "allow_project" | "allow_always" | "deny";
 
 export interface Engine {
+	/** Private Durable database identity, independent of process restarts. */
+	readonly databaseId?: string;
 	readonly resources: Resources;
 	readonly services: AiServices;
 	readonly edits: EditUndo;
@@ -368,8 +370,6 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	const edits = new EditUndo();
 	const sandbox = openSandbox(config.sandbox);
 	const jobs = new JobManager(storage, sandbox);
-	// What a gateway that died left running is stopped; the sessions are told once the Harness is open.
-	const lostJobs = await jobs.reconcile();
 	let index: Record<string, SessionRecord> = {};
 	const owners = new Map<string, string>();
 	function rememberOwner(id: string, record: SessionRecord) {
@@ -1549,8 +1549,33 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 		},
 		context,
 	);
-	index = ((await harness.snapshot(SessionIndex, context))?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
-	index = structuredClone(index);
+	// Validate the Durable index before aborting tasks, replaying jobs or changing any session.
+	let databaseId: string | undefined;
+	try {
+		const stored = await harness.snapshot(SessionIndex, context);
+		index = structuredClone(stored?.sessions ?? {}) as unknown as Record<string, SessionRecord>;
+		const owner = stored?.worker;
+		if (owner && owner.slot !== (slot ?? 0)) throw new Error("Worker database belongs to another slot");
+		if (config.shard) {
+			const prefix = slot ? `w${slot}-c` : "c";
+			if (Object.keys(index).some((id) => !id.startsWith(prefix)))
+				throw new Error(`Session index does not belong to worker ${slot}`);
+			if (config.shard.databaseId && config.shard.databaseId !== owner?.id)
+				throw new Error(`Unexpected database for worker ${slot}. Restore the matching database and pool.json.`);
+			const identity = owner ?? { slot: config.shard.slot, id: randomUUID() };
+			if (!owner)
+				await harness.commit(async (tx) => {
+					(await tx.doc(SessionIndex)).worker = identity;
+				}, context);
+			databaseId = identity.id;
+		}
+	} catch (error) {
+		jobs.dispose();
+		predictions.close();
+		await harness.close(context).finally(() => models.magpie?.close());
+		throw error;
+	}
+	const lostJobs = await jobs.reconcile();
 	const resumeIds = new Set(lostJobs.map((job) => job.sessionId));
 	const backfill = new Map<string, NonNullable<SessionRecord["result"]>>();
 	for (const [id, record] of Object.entries(index)) rememberOwner(id, record);
@@ -1838,6 +1863,7 @@ async function createEngine(config: GatewayConfig, settings: SettingsStore): Pro
 	// Concurrent clicks (including another device) must not interrupt the replacement run.
 	const delivering = new Set<string>();
 	const engine: Engine = {
+		databaseId,
 		resources,
 		resumeIds,
 		edits,

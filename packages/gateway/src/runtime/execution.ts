@@ -15,6 +15,7 @@ import { SessionRegistry, sessionPathOf } from "../sessions.ts";
 import type { TemporaryTrust } from "../settings.ts";
 import { createWorkspace } from "../workspace/index.ts";
 import { acquireStorageLock } from "./storage-lock.ts";
+import { checkDatabase } from "./topology.ts";
 
 export type ExecutionEndpoint = Pick<
 	GatewayServer,
@@ -30,13 +31,10 @@ type Users = Pick<UserStore, "get" | "onChanged">;
 export async function openExecution(config: GatewayConfig, users: Users, endpoint: ExecutionEndpoint) {
 	const release = await acquireStorageLock(config.shard?.storage ?? config.home);
 	try {
+		// A replacement may have waited for the previous process to release the Chord lock.
+		if (config.shard?.existing) checkDatabase(config.shard.storage);
 		const engine = await openEngine(config);
 		try {
-			if (config.shard) {
-				const prefix = config.shard.slot ? `w${config.shard.slot}-c` : "c";
-				if (Object.keys(engine.sessions()).some((id) => !id.startsWith(prefix)))
-					throw new Error(`Session index does not belong to worker ${config.shard.slot}`);
-			}
 			const execution = await initialize(config, users, endpoint, engine);
 			return {
 				...execution,
@@ -230,6 +228,7 @@ async function initialize(
 
 	return {
 		info: {
+			databaseId: engine.databaseId,
 			model: `${provider}/${modelId}`,
 			// Private bootstrap information, includes empty sessions omitted by sessions.list.
 			projects: config.shard

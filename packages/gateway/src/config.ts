@@ -12,7 +12,14 @@ export const WORKER_FLAG = "--argonium-execution-child";
 export interface GatewayConfig {
 	/** Opt-in process count. The gateway assigns shard details, never a public request. */
 	workers?: number;
-	shard?: { slot: number; count: number; storage: string; trust?: TemporaryTrust };
+	shard?: {
+		slot: number;
+		count: number;
+		storage: string;
+		databaseId?: string;
+		existing?: boolean;
+		trust?: TemporaryTrust;
+	};
 	/** Set only by the entrypoint when Desktop owns the gateway lifetime. */
 	desktopPipe?: boolean;
 	home: string;

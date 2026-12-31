@@ -24,7 +24,7 @@ it("retains the legacy database, remembers expansion and refuses to hide a shard
 	expect(topology.slots[0]?.storage).toBe(config.home);
 	for (const { storage } of topology.slots) writeFileSync(join(storage, "argonium.sqlite"), "existing");
 	expect(() => workerCount(config, "inline")).toThrow("Unlisted");
-	topology.commit();
+	topology.commit(["main", "two", "three"]);
 	expect(workerCount(config, "worker")).toBe(3);
 	expect(workerCount({ ...config, workers: 4 }, "worker")).toBe(4);
 	expect(() => workerCount({ ...config, workers: 2 }, "worker")).toThrow("omit");
@@ -36,6 +36,30 @@ it("retains the legacy database, remembers expansion and refuses to hide a shard
 	expect(() => checkDatabase(dir)).toThrow("Missing");
 	linkSync(join(config.home, "argonium.sqlite"), join(dir, "argonium.sqlite"));
 	expect(() => checkDatabase(dir)).toThrow("Invalid");
+});
+
+it("upgrades count-only pools and validates the complete database identity list", () => {
+	const config = fixture();
+	const { home } = config;
+	const initial = prepareWorkers(home, 2);
+	const file = join(home, "workers", "pool.json");
+	for (const { storage } of initial.slots) writeFileSync(join(storage, "argonium.sqlite"), "existing");
+	writeFileSync(file, JSON.stringify({ count: 2 }));
+	expect(workerCount(config, "worker")).toBe(2);
+	const legacy = prepareWorkers(home, 2);
+	expect(legacy.slots.every((slot) => slot.existing && !slot.databaseId)).toBe(true);
+	expect(() => legacy.commit(["one", "one"])).toThrow("duplicate");
+	expect(() => legacy.commit(["one", undefined])).toThrow("Missing");
+	legacy.commit(["A", "B"]);
+	expect(prepareWorkers(home, 3).slots.map(({ databaseId, existing }) => [databaseId, existing])).toEqual([
+		["A", true],
+		["B", true],
+		[undefined, false],
+	]);
+	for (const databases of [null, "id", [], ["A"], ["A", ""], ["A", "A"], [1, 2]]) {
+		writeFileSync(file, JSON.stringify({ count: 2, databases }));
+		expect(() => workerCount(config, "worker")).toThrow("identities");
+	}
 });
 
 it("retains existing projects and allocates new paths once to the least populated database", () => {

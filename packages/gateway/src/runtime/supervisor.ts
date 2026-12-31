@@ -186,7 +186,7 @@ export async function supervise(
 			},
 		};
 		async function start() {
-			if (!booting && multiple) checkDatabase(shard.storage);
+			if (!booting) checkDatabase(shard.storage);
 			let applied = trust;
 			const options = multiple ? { ...config, shard: { ...shard, trust: applied } } : config;
 			const generation = await launch(mode, options, users, delivery, signal, multiple ? epoch : undefined);
@@ -272,7 +272,11 @@ export async function supervise(
 					if (!peer) throw new Error("Execution restarting");
 					return peer.handle(...args);
 				};
-		topology.commit();
+		topology.commit(slots.map((slot) => slot.current!.info.databaseId));
+		for (const shard of topology.slots) {
+			shard.existing = true;
+			shard.databaseId = slots[shard.slot]!.current!.info.databaseId;
+		}
 		booting = false;
 	} catch (error) {
 		await close();
