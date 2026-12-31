@@ -80,6 +80,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  *   its own provider instance whose models are `<account provider id>/<model id>`. There is no account pool.
  * - "sessions.worker.v1": multi-worker connections survive individual restarts. Developer clients use
  *   welcome.workers and worker_changed to reopen affected sessions and discard previous generations.
+ * - "workers.manage.v1": dedicated local owner connection for worker status and retry during outages.
  * - "sessions.tree": visual session tree inspection, navigation (`sessions.getTree`,
  *   `sessions.navigateTree`), entry bookmarking (`sessions.setEntryLabel`), and cloning from a
  *   specific leaf (`sessions.clone { leafId }`).
@@ -98,6 +99,7 @@ export const MIN_PROTOCOL_VERSION = 5;
  */
 export type Capability =
 	| "sessions.worker.v1"
+	| "workers.manage.v1"
 	| "sync.chord.v1"
 	| "collaboration.roles"
 	| "collaboration.owner"
@@ -1550,6 +1552,16 @@ export interface WorkerState {
 	ready: boolean;
 }
 
+/** Local owner diagnostics only. Times are Unix milliseconds. */
+export interface WorkerStatus extends WorkerState {
+	phase: "starting" | "ready" | "closing" | "backoff";
+	since: number;
+	pid?: number;
+	restarts: number;
+	failures: number;
+	retryAt?: number;
+}
+
 /** Legacy ids live on worker zero. Child ids inherit the prefix of the parent. */
 export function sessionWorker(sessionId: string): number {
 	return Number(/^w([1-9]\d*)-c/.exec(sessionId)?.[1] ?? 0);
@@ -1826,6 +1838,11 @@ export type TerminalEvent =
 	| { type: "title"; terminalId: string; title: string };
 
 export interface Methods {
+	"workers.status": { params: Record<string, never>; result: { workers: WorkerStatus[] } };
+	"workers.retry": {
+		params: { slot: number; generation: string; attempt: number };
+		result: { accepted: boolean };
+	};
 	"extensions.call": {
 		params: { sessionId?: string; namespace: string; method: string; params?: unknown };
 		result: { result: unknown };

@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import type { WorkerState } from "@argonium/shared";
 import { ipcLink, memoryLinkPair } from "@earendil-works/chord";
 import { type GatewayConfig, log, nativeRoot, WORKER_FLAG } from "../config.ts";
@@ -9,6 +8,7 @@ import type { TemporaryTrust } from "../settings.ts";
 import { executionConnection } from "./connection.ts";
 import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
 import { poolRouter, projectPlacement } from "./pool.ts";
+import { workerRecovery } from "./recovery.ts";
 import { connectSync } from "./sync.ts";
 import { checkDatabase, prepareWorkers } from "./topology.ts";
 
@@ -149,22 +149,14 @@ export async function supervise(
 	function manage(shard: (typeof topology.slots)[number]) {
 		const { slot } = shard;
 		let current: Awaited<ReturnType<typeof launch>> | undefined;
-		let retry: ReturnType<typeof setTimeout> | undefined;
 		let pending: Promise<void> | undefined;
-		let failures = 0;
-		let epoch = randomUUID();
-		const state = (): WorkerState => ({ slot, generation: epoch, ready: !!current });
-		function schedule() {
-			if (stopping) return;
-			const delay = Math.min(250 * 2 ** Math.min(failures++, 6), 10_000);
-			retry = setTimeout(() => {
-				pending = start().catch((error) => {
-					if (stopping) return;
-					log(`Could not restart worker ${slot}`, error);
-					schedule();
-				});
-			}, delay);
-		}
+		const recovery = workerRecovery(slot, () => {
+			pending = start().catch((error) => {
+				if (stopping || signal.aborted) return;
+				log(`Could not restart worker ${slot}`, error);
+				recovery.schedule();
+			});
+		});
 		const delivery: ExecutionEndpoint = {
 			...endpoint,
 			fallbackChanged(fallback) {
@@ -190,10 +182,18 @@ export async function supervise(
 			},
 		};
 		async function start() {
+			signal.throwIfAborted();
 			if (!booting) checkDatabase(shard.storage);
 			let applied = trust;
 			const options = multiple ? { ...config, shard: { ...shard, trust: applied } } : config;
-			const generation = await launch(mode, options, users, delivery, signal, multiple ? epoch : undefined);
+			const generation = await launch(
+				mode,
+				options,
+				users,
+				delivery,
+				signal,
+				multiple ? recovery.state().generation : undefined,
+			);
 			try {
 				while (!stopping && applied !== trust) {
 					applied = trust;
@@ -204,7 +204,7 @@ export async function supervise(
 				throw error;
 			}
 			if (stopping || signal.aborted) return generation.close();
-			const started = Date.now();
+			recovery.online(generation.pid);
 			current = generation;
 			current.connection.updateUsers();
 			if (!slot) {
@@ -213,35 +213,32 @@ export async function supervise(
 			}
 			if (multiple && !booting) {
 				for (const client of endpoint.connections()) current.connection.connected(client);
-				invalidate(state());
+				invalidate(recovery.state());
 			}
 			if (current.pid) process.send?.({ type: "worker-ready", slot, pid: current.pid });
 			void generation.failure.then(() => {
-				if (stopping || generation !== current) return;
+				if (stopping || signal.aborted || generation !== current) return;
 				current = undefined;
+				recovery.lost();
 				if (booting) shutdown.abort(new Error(`Worker ${slot} exited during pool startup`));
-				else if (multiple) {
-					epoch = randomUUID();
-					invalidate(state());
-				} else invalidate();
-				if (Date.now() - started > 30_000) failures = 0;
+				else if (multiple) invalidate(recovery.state());
+				else invalidate();
 				log(`Execution worker ${slot} interrupted, restarting`);
 				pending = generation
 					.close()
 					.catch((error) => log(`Could not close worker ${slot}`, error))
 					.then(() => {
-						if (!signal.aborted) schedule();
+						if (!signal.aborted) recovery.schedule();
 					});
 			});
 		}
 		return {
-			state,
+			recovery,
 			get current() {
 				return current;
 			},
 			start,
 			async close() {
-				clearTimeout(retry);
 				await pending;
 				await current?.close();
 				current = undefined;
@@ -253,6 +250,7 @@ export async function supervise(
 	const snapshot = () => slots.map((slot) => slot.current?.connection);
 	async function close() {
 		stopping = true;
+		for (const slot of slots) slot.recovery.stop();
 		shutdown.abort();
 		await Promise.all(slots.map((slot) => slot.close()));
 	}
@@ -310,7 +308,15 @@ export async function supervise(
 			return info;
 		},
 		ready,
-		workers: multiple ? () => slots.map((slot) => slot.state()) : undefined,
+		workers: multiple ? () => slots.map((slot) => slot.recovery.state()) : undefined,
+		control:
+			mode === "worker"
+				? {
+						status: () => slots.map((slot) => slot.recovery.status()),
+						retry: (slot: number, generation: string, attempt: number) =>
+							slots[slot]?.recovery.retry(generation, attempt) ?? false,
+					}
+				: undefined,
 		connected(client: ClientConnection) {
 			for (const peer of snapshot()) peer?.connected(client);
 		},

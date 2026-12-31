@@ -98,6 +98,8 @@ export interface WebSocketAgentClientOptions {
 	url: string;
 	token: string;
 	clientName: string;
+	/** Request a local, management-only connection, even if all execution workers are down. */
+	workerControl?: boolean;
 	requestTimeoutMs?: number;
 	/** Injected for tests or non-browser runtimes. Defaults to globalThis.WebSocket. */
 	WebSocketImpl?: typeof WebSocket;
@@ -243,11 +245,13 @@ export class WebSocketAgentClient implements AgentClient {
 				minProtocolVersion: MIN_PROTOCOL_VERSION,
 				token: this.options.token,
 				clientName: this.options.clientName,
-				capabilities: [
-					"interaction.ask",
-					"sessions.worker.v1",
-					...(this.options.loadSync && !this.skipSync ? ["sync.chord.v1"] : []),
-				],
+				capabilities: this.options.workerControl
+					? ["workers.manage.v1"]
+					: [
+							"interaction.ask",
+							"sessions.worker.v1",
+							...(this.options.loadSync && !this.skipSync ? ["sync.chord.v1"] : []),
+						],
 			});
 		};
 		socket.onmessage = (message) => {

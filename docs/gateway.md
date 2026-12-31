@@ -38,7 +38,19 @@ ARGONIUM_HOME="$HOME/.argonium-pool-dev" ARGONIUM_EXECUTION=worker ARGONIUM_WORK
 - **0 号离线**。其他在线 Worker 仍能列出本地可用的模型，读取已有项目的文件和 Git 状态，并在原项目新建普通会话。网关核对目录归属及文件系统标识，目标进程核对会话索引和用户默认模型。新项目、无文件夹会话、依赖 Magpie 的模型、人工终端、上传和文件管理写入需要等 0 号恢复。原人工终端需手动新开。
 - **扩容与回退**。`ARGONIUM_WORKERS` 接受 1–8 的整数。多库启动成功后，`workers/pool.json` 记录数量和每个库的唯一标识。标识也保存在各库的 Durable 会话索引中。旧清单只有数量时，首次成功启动会补齐标识。以后用 `worker` 模式启动可省略数量，也可以调大后重启。当前不自动迁移旧会话或合库，直接减少数量、改用单库模式或缺少已登记数据库会拒绝启动。如果清单与数据库不匹配，网关拒绝接管该库。备份时先停网关，再复制整个数据目录，恢复时使用同一份备份里的清单和所有数据库。不要删除清单来绕过校验。
 
-用 `bun run verify:pool` 验证从单库到多库、多端同步、交替终止两个进程、故障期间登录和审批、成员权限、旧客户端重连、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
+### 查看和重试 Worker
+
+在网关所在机器上使用同一份 `ARGONIUM_HOME` 和端口。管理连接只接受本机直连和网关自身令牌。即使所有子进程都在恢复，只要网关还在监听就能查询。配对设备和中转连接无权使用，公开的 `/healthz` 仍只报告整体健康状态。
+
+```sh
+argonium workers
+argonium workers --json
+argonium workers retry 1
+```
+
+从源码运行时，把 `argonium` 换成 `bun run --cwd packages/gateway cli`。列表会显示进程号、状态、成功重启次数、退避计数和下次重试时间。退避从 250 毫秒增加到最多 10 秒，进程稳定运行 30 秒后再掉线会从头计数。`retry` 只提前执行当前等待中的一次重试。进程健康、正在启动、正在退出或这次重试已被执行时，命令会拒绝操作。数据库和进程锁检查始终有效。
+
+用 `bun run verify:pool` 验证从单库到多库、多端同步、交替和同时终止两个进程、故障期间登录和审批、成员权限、管理命令、旧客户端重连、完整重启和扩容。用 `ARGONIUM_EXECUTION=worker ARGONIUM_WORKERS=2 bun run verify` 跑双进程网关回归。
 
 ## 谁可以做什么
 

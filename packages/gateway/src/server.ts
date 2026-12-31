@@ -50,6 +50,7 @@ export interface ClientConnection {
 	readonly userId: string;
 	readonly via: "direct" | "relay";
 	readonly loopback?: boolean;
+	readonly workerControl?: boolean;
 	readonly localDesktop?: boolean;
 	/** Push a frame to this client alone (terminal output, uploads): everything that is not a broadcast. */
 	send(frame: ServerFrame): void;
@@ -59,7 +60,7 @@ export interface ClientConnection {
 
 export type ClientIdentity = Pick<
 	ClientConnection,
-	"id" | "name" | "userId" | "deviceId" | "via" | "loopback" | "localDesktop"
+	"id" | "name" | "userId" | "deviceId" | "via" | "loopback" | "localDesktop" | "workerControl"
 >;
 
 /** Revocation must take effect even when a transport never completes its close handshake. */
@@ -142,6 +143,7 @@ export function createGatewayServer(options: {
 	handle: RequestHandler;
 	ready?(): boolean;
 	workers?(): WorkerState[];
+	workerControl?: boolean;
 	connected?(client: ClientConnection): void;
 	connectSync?(
 		client: ClientConnection,
@@ -255,12 +257,10 @@ export function createGatewayServer(options: {
 			}
 			if (!client) {
 				clearTimeout(helloTimer);
-				const recovery =
-					frame.kind === "hello" &&
-					Array.isArray(frame.capabilities) &&
-					frame.capabilities.includes("sessions.worker.v1");
-				const workers = recovery ? options.workers?.() : undefined;
-				if (options.ready && !options.ready() && !workers?.some((worker) => worker.ready))
+				const capabilities = frame.kind === "hello" && Array.isArray(frame.capabilities) ? frame.capabilities : [];
+				const control = !!options.workerControl && capabilities.includes("workers.manage.v1");
+				const workers = !control && capabilities.includes("sessions.worker.v1") ? options.workers?.() : undefined;
+				if (!control && options.ready && !options.ready() && !workers?.some((worker) => worker.ready))
 					return transport.close(1012, "execution restarting");
 				const refuse = (message: string) => {
 					sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message } });
@@ -288,8 +288,9 @@ export function createGatewayServer(options: {
 				const user = devices.users.get(device ? devices.userOf(device) : OWNER_ID);
 				if (!user) return refuse("Unknown user");
 				const role = roleOf(user);
-				if (device) devices.touch(device.id);
 				const loopback = transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, ""));
+				if (control && (!loopback || device || user.id !== OWNER_ID)) return refuse("Local gateway owner required.");
+				if (device) devices.touch(device.id);
 				client = createConnection(
 					{
 						id: randomUUID(),
@@ -298,6 +299,7 @@ export function createGatewayServer(options: {
 						userId: device ? devices.userOf(device) : OWNER_ID,
 						via: transport.via,
 						loopback,
+						...(control ? { workerControl: true } : {}),
 						localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
 					},
 					(pushed) => sendFrame(transport, pushed),
@@ -305,8 +307,8 @@ export function createGatewayServer(options: {
 				clients.set(transport, client);
 				versions.set(client, accessVersion(user)!);
 				if (workers) selective.add(client);
-				options.connected?.(client);
-				if (options.connectSync && Array.isArray(frame.capabilities) && frame.capabilities.includes("sync.chord.v1")) {
+				if (!control) options.connected?.(client);
+				if (!control && options.connectSync && capabilities.includes("sync.chord.v1")) {
 					client.sync = options.connectSync(client, isAdmin(user), options.handle, () => {
 						const peer = clients.get(transport);
 						if (!peer) return;
@@ -334,8 +336,9 @@ export function createGatewayServer(options: {
 							: options.environment,
 					instanceId: workers ? instanceId : legacyId,
 					...(workers && role !== "member" ? { workers } : {}),
-					capabilities:
-						role === "member"
+					capabilities: control
+						? ["heartbeat", "workers.manage.v1"]
+						: role === "member"
 							? ["heartbeat", "users", "devices", "collaboration.roles", "collaboration.member", ...sync]
 							: [
 									...sync,
@@ -446,10 +449,11 @@ export function createGatewayServer(options: {
 	return {
 		http,
 		accept,
-		connections: () => [...clients.values()],
+		connections: () => [...clients.values()].filter((client) => !client.workerControl),
 		workerChanged(worker) {
 			if (!worker.ready) legacyId = randomUUID();
 			for (const [transport, client] of clients) {
+				if (client.workerControl) continue;
 				if (!selective.has(client)) {
 					if (worker.ready) continue;
 					clients.delete(transport);
@@ -467,6 +471,7 @@ export function createGatewayServer(options: {
 		reset() {
 			instanceId = legacyId = randomUUID();
 			for (const [transport, client] of clients) {
+				if (client.workerControl) continue;
 				clients.delete(transport);
 				client.close();
 				transport.close(1012, "execution restarting");
@@ -488,7 +493,7 @@ export function createGatewayServer(options: {
 		},
 		broadcastGlobalEvent(event) {
 			for (const [transport, client] of clients) {
-				if (!isAdmin(devices.users.get(client.userId))) continue;
+				if (client.workerControl || !isAdmin(devices.users.get(client.userId))) continue;
 				if ((event.type === "auth_flow" || event.type === "plugins_status") && client.userId !== OWNER_ID) continue;
 				if (client.sync && (event.type === "sessions_changed" || event.type === "session_unloaded")) {
 					client.sync.refresh();

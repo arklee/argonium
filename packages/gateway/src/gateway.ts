@@ -1,4 +1,5 @@
 /** The gateway owns public transports, authenticated identities and access decisions. */
+import type { MethodParams } from "@argonium/shared";
 import type { GatewayConfig } from "./config.ts";
 import { createDeviceHandler, isDeviceMethod, withAccess } from "./device-methods.ts";
 import { DeviceStore } from "./devices.ts";
@@ -7,7 +8,7 @@ import type { ExecutionEndpoint } from "./runtime/execution.ts";
 import { acquireStorageLock } from "./runtime/storage-lock.ts";
 import type { Mode } from "./runtime/supervisor.ts";
 import { workerCount } from "./runtime/topology.ts";
-import { createGatewayServer, type GatewayServer } from "./server.ts";
+import { createGatewayServer, type GatewayServer, RequestError } from "./server.ts";
 import type { SessionRegistry } from "./sessions.ts";
 
 declare const ARGONIUM_WITH_WORKER: boolean;
@@ -79,9 +80,11 @@ async function listen(
 					)
 				: unavailable();
 	const deviceHandler = createDeviceHandler(config, devices, endpoint.connections);
+	const control = "control" in execution ? execution.control : undefined;
 	const options: Parameters<typeof createGatewayServer>[0] = {
 		config,
 		devices,
+		workerControl: !!control,
 		get environment() {
 			return execution.info.environment;
 		},
@@ -99,9 +102,27 @@ async function listen(
 					connectSync: execution.connectSync,
 				}
 			: {}),
-		handle: withAccess(devices, (method, params, client) =>
-			(isDeviceMethod(method) ? deviceHandler : execution.handle)(method, params, client),
-		),
+		handle: withAccess(devices, async (method, params, client) => {
+			if (method === "workers.status" || method === "workers.retry") {
+				if (!control) throw new RequestError("not_found", "Gateway is not running in worker mode.");
+				if (!client.workerControl) throw new RequestError("forbidden", "Local worker management connection required.");
+				if (method === "workers.status") return { workers: control.status() };
+				if (!params || typeof params !== "object") throw new RequestError("bad_request", "Missing retry parameters.");
+				const { slot, generation, attempt } = params as MethodParams<"workers.retry">;
+				if (
+					!Number.isSafeInteger(slot) ||
+					slot < 0 ||
+					slot >= control.status().length ||
+					typeof generation !== "string" ||
+					!Number.isSafeInteger(attempt) ||
+					attempt < 1
+				)
+					throw new RequestError("bad_request", "Expected a slot, generation and retry attempt.");
+				return { accepted: control.retry(slot, generation, attempt) };
+			}
+			if (client.workerControl) throw new RequestError("forbidden", "Worker management only.");
+			return (isDeviceMethod(method) ? deviceHandler : execution.handle)(method, params, client);
+		}),
 	};
 	try {
 		server = createGatewayServer(options);

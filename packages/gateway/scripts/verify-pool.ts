@@ -1,18 +1,20 @@
 /** Real worker crashes with Chord and direct mirrors, a legacy socket and a project-scoped member. Uses only temporary data. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import {
 	PROTOCOL_VERSION,
 	SessionMirror,
 	type SessionSummary,
 	type SharedView,
 	WebSocketAgentClient,
+	type WorkerStatus,
 } from "@argonium/shared";
 import WebSocket from "ws";
 import { acquireStorageLock } from "../src/runtime/storage-lock.ts";
@@ -30,32 +32,33 @@ const worker = (client: WebSocketAgentClient, slot: number) =>
 	client.connection.status === "connected" ? client.connection.workers?.find((w) => w.slot === slot) : undefined;
 
 function pool(count?: number) {
+	const env = {
+		PATH: process.env.PATH,
+		HOME: root,
+		USERPROFILE: root,
+		SystemRoot: process.env.SystemRoot,
+		COMSPEC: process.env.COMSPEC,
+		TMPDIR: process.env.TMPDIR,
+		TMP: process.env.TMP,
+		TEMP: process.env.TEMP,
+		ARGONIUM_HOME: join(root, "home"),
+		ARGONIUM_CWD: primary,
+		ARGONIUM_HOST: "127.0.0.1",
+		ARGONIUM_PORT: "0",
+		ARGONIUM_TOKEN: token,
+		ARGONIUM_EXECUTION: "worker",
+		...(count === undefined ? {} : { ARGONIUM_WORKERS: String(count) }),
+		ARGONIUM_EXTERNAL_AGENTS: "off",
+		ARGONIUM_SANDBOX: "off",
+		ARGONIUM_FAUX: "1",
+		ARGONIUM_FAUX_TPS: "800",
+	};
 	const gateway = spawn(
 		executable ?? process.execPath,
 		executable ? ["serve"] : ["--no-install", "--no-env-file", entry, "serve"],
 		{
 			cwd: join(import.meta.dirname, ".."),
-			env: {
-				PATH: process.env.PATH,
-				HOME: root,
-				USERPROFILE: root,
-				SystemRoot: process.env.SystemRoot,
-				COMSPEC: process.env.COMSPEC,
-				TMPDIR: process.env.TMPDIR,
-				TMP: process.env.TMP,
-				TEMP: process.env.TEMP,
-				ARGONIUM_HOME: join(root, "home"),
-				ARGONIUM_CWD: primary,
-				ARGONIUM_HOST: "127.0.0.1",
-				ARGONIUM_PORT: "0",
-				ARGONIUM_TOKEN: token,
-				ARGONIUM_EXECUTION: "worker",
-				...(count === undefined ? {} : { ARGONIUM_WORKERS: String(count) }),
-				ARGONIUM_EXTERNAL_AGENTS: "off",
-				ARGONIUM_SANDBOX: "off",
-				ARGONIUM_FAUX: "1",
-				ARGONIUM_FAUX_TPS: "800",
-			},
+			env,
 			stdio: ["ignore", "ignore", "pipe", "ipc"],
 		},
 	);
@@ -140,6 +143,27 @@ function pool(count?: number) {
 		await until(`${name} connected`, () => !!instance(client));
 		return { client, sessions: () => sessions, shared: () => shared };
 	}
+	function control(credential: string = token) {
+		const client = new WebSocketAgentClient({
+			url: `ws://127.0.0.1:${port}`,
+			token: credential,
+			clientName: "Monitor",
+			workerControl: true,
+			requestTimeoutMs: 5000,
+			WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
+		});
+		clients.push(client);
+		return client;
+	}
+	async function cliStatus() {
+		const cli = process.env.ARGONIUM_VERIFY_BUNDLE ?? join(import.meta.dirname, "../src/cli.ts");
+		const prefix = executable ? [] : ["--no-install", "--no-env-file", cli];
+		const { stdout } = await promisify(execFile)(executable ?? process.execPath, [...prefix, "workers", "--json"], {
+			env: { ...env, ARGONIUM_PORT: String(port) },
+			timeout: 15000,
+		});
+		return JSON.parse(stdout).workers as WorkerStatus[];
+	}
 	async function close() {
 		for (const client of clients) client.close();
 		if (!gateway.pid || gateway.exitCode !== null || gateway.signalCode !== null) return;
@@ -159,6 +183,8 @@ function pool(count?: number) {
 		starts,
 		until,
 		connect,
+		control,
+		cliStatus,
 		close,
 		async refused(pattern: RegExp) {
 			try {
@@ -187,9 +213,9 @@ function pool(count?: number) {
 			});
 			return () => closed;
 		},
-		async pair(owner: WebSocketAgentClient) {
+		async pair(owner: WebSocketAgentClient, own = false) {
 			const { code } = await owner.request("devices.createPairing", {
-				newUser: { name: "Reader", projects: [secondary] },
+				...(own ? { name: "Other device" } : { newUser: { name: "Reader", projects: [secondary] } }),
 			});
 			const response = await fetch(`http://127.0.0.1:${port}/pair`, { method: "POST", body: JSON.stringify({ code }) });
 			assert(response.ok);
@@ -213,7 +239,7 @@ async function originalSession() {
 }
 
 async function exercise(original: string) {
-	const { connect, pair, workers, starts, until, close, legacy, health } = pool(2);
+	const { connect, control, pair, workers, starts, until, close, legacy, health } = pool(2);
 	try {
 		const [a, b, plain] = await Promise.all([connect("A"), connect("B"), connect("Direct", token, false)]);
 		const full = new SessionMirror(a.client);
@@ -276,6 +302,28 @@ async function exercise(original: string) {
 		}
 		const credential = await pair(a.client);
 		const member = await connect("Reader", credential);
+		const ownerDevice = await pair(a.client, true);
+		const monitor = control();
+		for (const auth of [credential, ownerDevice]) {
+			await assert.rejects(control(auth).request("workers.status", {}), { code: "unauthorized" });
+		}
+		for (const client of [a.client, member.client])
+			await assert.rejects(client.request("workers.status", {}), { code: "forbidden" });
+		await assert.rejects(monitor.request("sessions.list", {}), { code: "forbidden" });
+		const initial = (await monitor.request("workers.status", {})).workers;
+		assert.deepEqual(
+			initial.map((w) => w.pid),
+			[workers.get(0), workers.get(1)],
+		);
+		assert.deepEqual(Object.keys(worker(a.client, 0)!).sort(), ["generation", "ready", "slot"]);
+		await assert.rejects(monitor.request("workers.retry", { slot: -1, generation: "invalid", attempt: 1 }), {
+			code: "bad_request",
+		});
+		assert.equal(
+			(await monitor.request("workers.retry", { slot: 1, generation: initial[1]!.generation, attempt: 1 })).accepted,
+			false,
+		);
+		console.log("PASS  Dedicated owner-only worker management, no paired-device access or public PIDs");
 		const isolated = () =>
 			member.shared()?.sessions.length === 1 && member.shared()?.detail?.sessionId === second.sessionId;
 		await until("project-scoped sharing", isolated);
@@ -413,6 +461,11 @@ async function exercise(original: string) {
 					),
 			);
 			assert.equal(await health(), 200);
+			const status = (await monitor.request("workers.status", {})).workers[slot]!;
+			assert.equal(status.phase, "ready");
+			assert.equal(status.restarts, 1);
+			assert.equal(status.pid, workers.get(slot));
+			assert.equal(status.generation, worker(a.client, slot)?.generation);
 			const restored = await late.client.request("sessions.list", {});
 			assert(!restored.sessions.some((session) => session.name === "Must not apply"));
 			await assert.rejects(member.client.request("collaboration.read", { sessionId: first.sessionId }), {
@@ -466,7 +519,7 @@ try {
 	// Simulate a count-only manifest from the first multi-worker build.
 	writeFileSync(file, JSON.stringify({ count: 2 }));
 	// Discover the existing databases from pool metadata without an explicit process count.
-	const { connect, close, until } = pool();
+	const { connect, close, until, health, workers, starts, control, cliStatus } = pool();
 	try {
 		const owner = await connect("Returned");
 		const mirror = new SessionMirror(owner.client);
@@ -487,6 +540,43 @@ try {
 		const added = await mirror.create({ cwd: secondary });
 		assert.match(added.sessionId, /^w1-c/);
 		assert.notEqual(added.sessionId, b.sessionId);
+
+		// Block both replacements on Chord's locks. A new CLI connection must still work.
+		const locks = [acquireStorageLock(join(root, "home")), acquireStorageLock(join(rootDir, "1"))];
+		for (const pid of workers.values()) process.kill(pid, "SIGKILL");
+		const releases = await Promise.all(locks);
+		try {
+			await until("pool offline", () => [0, 1].every((slot) => worker(owner.client, slot)?.ready === false));
+			assert.equal(await health(), 503);
+			const statuses = await cliStatus();
+			assert.equal(statuses.length, 2);
+			assert(statuses.every((w) => !w.ready && !w.pid));
+			const monitor = control();
+			const deadline = Date.now() + 20000;
+			for (;;) {
+				assert(Date.now() < deadline, "No failed restart entered backoff");
+				const [worker] = (await monitor.request("workers.status", {})).workers;
+				if (worker?.retryAt && worker.failures >= 2 && worker.retryAt - Date.now() > 100) {
+					const ticket = { slot: 0, generation: worker.generation, attempt: worker.failures };
+					const results = await Promise.all([
+						monitor.request("workers.retry", ticket),
+						monitor.request("workers.retry", ticket),
+					]);
+					assert.deepEqual(
+						results.map((r) => r.accepted),
+						[true, false],
+					);
+					break;
+				}
+				await sleep(30);
+			}
+		} finally {
+			await Promise.all(releases.map((release) => release()));
+		}
+		await until("both workers restored", () => [0, 1].every((slot) => worker(owner.client, slot)?.ready));
+		assert.equal(await health(), 200);
+		assert.deepEqual(starts.slice(2).sort(), [0, 1]);
+		console.log("PASS  Local CLI during total outage, duplicate retries start only one replacement");
 	} finally {
 		await close();
 	}
