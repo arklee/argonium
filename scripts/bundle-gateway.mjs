@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { installBunLicense } from "./desktop-bun.mjs";
-import { experimental } from "./features.ts";
+import { experimental, withWorker } from "./features.ts";
 import { installWindowsSandbox } from "./windows-sandbox.mjs";
 
 // esbuild uses its server platform to resolve built-ins supported by Bun.
@@ -62,6 +62,7 @@ function bundleModules(root, dir, registry, aot) {
 		outfile: join(dir, "gateway.mjs"),
 		define: {
 			ARGONIUM_AOT: String(aot),
+			ARGONIUM_WITH_WORKER: String(withWorker),
 			"process.env.ARGONIUM_EXPERIMENTAL": JSON.stringify(experimental ? "1" : "0"),
 		},
 		banner: {

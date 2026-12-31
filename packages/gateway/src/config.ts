@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 
+export const WORKER_FLAG = "--argonium-execution-child";
+
 export interface GatewayConfig {
 	/** Set only by the entrypoint when Desktop owns the gateway lifetime. */
 	desktopPipe?: boolean;

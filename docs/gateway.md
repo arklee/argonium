@@ -4,15 +4,34 @@
 
 [startGateway](../packages/gateway/src/gateway.ts) 把几组服务接到同一个协议入口。[methods.ts](../packages/gateway/src/methods.ts) 决定 RPC 交给谁，[sessions.ts](../packages/gateway/src/sessions.ts) 管已打开的会话和用户操作，[engine.ts](../packages/gateway/src/engine.ts) 把项目规则接到 Pi Durable。工作区的文件、Git 和人工终端走[独立处理表](../packages/gateway/src/workspace/index.ts)。
 
+## 试用独立执行进程
+
+默认仍在一个进程里运行。源码开发时，在仓库根目录用 `ARGONIUM_EXECUTION=worker bun run dev:gateway` 启动。先停止正在使用同一数据目录的网关。要回退，去掉环境变量并重启即可。三种模式共用原有的 SQLite 库、会话 ID 和 WebSocket 协议，无需迁移。
+
+| `ARGONIUM_EXECUTION` | 执行方式                                             | 用途                   |
+| -------------------- | ---------------------------------------------------- | ---------------------- |
+| `inline` 或未设置    | Gateway 直接调用执行层                               | 默认运行，对照基线     |
+| `chord`              | 同进程内两个 Chord Host，通过 `memoryLinkPair` 通信  | 单独验证请求和事件传递 |
+| `worker`             | Gateway 通过 Chord `ipcLink` 连接一个常驻 Bun 子进程 | 验证进程隔离和崩溃恢复 |
+
+默认打包剔除 Chord 通信和子进程管理模块。要试用打包版，构建时运行 `ARGONIUM_EXECUTION=worker bun run package:gateway`，启动产物时也设置 `ARGONIUM_EXECUTION=worker`。单独启用它不会打开浏览器或 Skydive。该变量由启动进程读取，写入供应商配置文件无效。
+
+- [Gateway](../packages/gateway/src/gateway.ts) 持有 HTTP、WebSocket、Relay、设备和用户目录。[权限检查](../packages/gateway/src/device-methods.ts)在请求分发前执行。设备令牌留在 Gateway，执行端接收网关生成的连接标识和用户权限快照。两端使用同一系统账号，进程隔离不提供额外沙箱。
+- [执行层](../packages/gateway/src/runtime/execution.ts) 独占 Durable、会话索引、模型、工具、工作区和审批。网关与执行层分别对同一数据目录的身份文件和执行状态[加锁](../packages/gateway/src/runtime/storage-lock.ts)，避免重启时同时写库或重复清理后台任务。
+- [进程管理](../packages/gateway/src/runtime/supervisor.ts)在 Worker 退出或 Chord 判定连接失效时保留监听端口，更新 `instanceId` 并断开旧客户端。恢复期间 `/healthz` 返回 503。确认旧进程退出后退避重启，新进程完成 Durable 恢复后再接受会话请求。首次启动失败会退出并报告错误。进程卡住时需要等 Chord 心跳超时，通常约 30 秒。
+- 多端继续使用 [SessionMirror](sessions.md) 的快照和增量机制。普通和分页订阅在执行层分开发送。重连后重新拉取会话，同一分支沿用原消息 ID 去重。待审批可恢复，终端连接、语音流和成员个人问答等内存状态会丢失。已经开始的外部操作可能产生副作用，恢复时要核对执行记录。
+
+用 `bun run verify:worker` 在临时目录验证真实子进程崩溃、双客户端重连、重复提交、审批竞争、成员撤权和关停。用 `ARGONIUM_EXECUTION=worker bun run verify` 跑完整网关回归。当前每个数据目录只允许一个执行者，多 Worker 分库和客户端直接订阅 Chord 尚未启用。
+
 ## 谁可以做什么
 
 用“改一个文件”区分三层判断。开发者在编辑器按保存、要求模型改文件、在终端运行命令，会进入三条不同的执行路径。
 
-| 层次         | 谁做判断                                                                                                                                                              | 实际范围                                                                                                      |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| 人和设备     | [devices.ts](../packages/gateway/src/devices.ts)、[accessTo](../packages/gateway/src/access.ts)                                                                       | 创建者管理网关身份和配置。管理员操作所有项目。成员只能使用个人资料、本人设备和共享对话的专用接口。            |
-| 模型工具     | [beforeTool](../packages/gateway/src/engine.ts)、[needsApproval](../packages/gateway/src/permissions.ts)                                                              | 子代理约束、计划模式、文件路径保护、会话权限模式和规则共同决定拦截、等待或放行。这里主要依据会话和工作目录。  |
-| 模型命令进程 | [policyFor](../packages/gateway/src/exec/policy.ts)、[openSandbox](../packages/gateway/src/exec/sandbox.ts)、[JobManager.start](../packages/gateway/src/exec/jobs.ts) | 在启动命令时应用系统沙箱。网关进程内的文件工具靠代码检查。编辑器 RPC 和人工终端不会作为模型工具再走一次审批。 |
+| 层次         | 谁做判断                                                                                                                                                              | 实际范围                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 人和设备     | [devices.ts](../packages/gateway/src/devices.ts)、[accessTo](../packages/gateway/src/access.ts)                                                                       | 创建者管理网关身份和配置。管理员操作所有项目。成员只能使用个人资料、本人设备和共享对话的专用接口。           |
+| 模型工具     | [beforeTool](../packages/gateway/src/engine.ts)、[needsApproval](../packages/gateway/src/permissions.ts)                                                              | 子代理约束、计划模式、文件路径保护、会话权限模式和规则共同决定拦截、等待或放行。这里主要依据会话和工作目录。 |
+| 模型命令进程 | [policyFor](../packages/gateway/src/exec/policy.ts)、[openSandbox](../packages/gateway/src/exec/sandbox.ts)、[JobManager.start](../packages/gateway/src/exec/jobs.ts) | 在启动命令时应用系统沙箱。执行层内的文件工具靠代码检查。编辑器 RPC 和人工终端不会作为模型工具再走一次审批。  |
 
 ### 可信协作
 
@@ -28,7 +47,7 @@
 
 - 创建者沿用 `OWNER_ID`，不可降级或删除。旧管理员保留开发权限。旧成员的项目列表迁移为仅查看明确共享的对话，无权提问。项目按会话根目录匹配，不向子目录的独立项目继承。新成员默认没有项目。
 - 创建者在「设置 → 成员」为每个项目选择不可见、仅查看或可提问。开发者从会话顶栏预览并开启共享。成员通过 [collaboration.ts](../packages/gateway/src/collaboration.ts) 查看标题、项目名和当前对话正文，含后续完成的回复。正文可能包含代码和敏感信息，不自动脱敏。工具参数、思考、附件、审批、终端、执行记录和开发会话重放都不提供给成员。分叉和复制不会继承共享。编辑历史消息或切换对话分支时自动停止共享并清空个人问答。重新共享前需重新预览当前分支。
-- 可提问的成员通过独立模型请求，使用源会话模型、最近共享正文和个人追问，消耗网关模型额度。每次最多取最近 60 条正文、12 条个人问答消息，合并后截取末尾 32,000 个字符。无工具、项目文件、系统终端和原会话的隐藏提示。问答按人和会话分别在网关内存保留最近 20 轮，可清空。网关重启、关闭共享、归档、删除或失去提问权会清除问答。模型提供方仍按其服务配置处理输入。
+- 可提问的成员通过独立模型请求，使用源会话模型、最近共享正文和个人追问，消耗网关模型额度。每次最多取最近 60 条正文、12 条个人问答消息，合并后截取末尾 32,000 个字符。无工具、项目文件、系统终端和原会话的隐藏提示。问答按人和会话分别在执行层内存保留最近 20 轮，可清空。执行进程重启、关闭共享、归档、删除或失去提问权会清除问答。模型提供方仍按其服务配置处理输入。
 - [协议服务](../packages/gateway/src/server.ts)在角色或项目变化时立即停止旧连接的推送和响应，客户端重连并重新授权。成员使用独立的 `collaboration.member` 界面。旧客户端不能通过开发接口恢复成员会话。已送达的内容和已经启动的开发任务不随撤权回收。
 - 在仓库根目录运行 `bun --no-env-file packages/gateway/scripts/verify-collaboration.ts` 可用临时网关和脚本模型验证邀请、跨项目拒绝、问答、撤权与重连。
 

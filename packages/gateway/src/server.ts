@@ -34,6 +34,7 @@ export interface ClientConnection {
 	readonly name: string;
 	/** Sessions whose events this client receives. */
 	readonly attached: Set<string>;
+	readonly closed?: boolean;
 	paged?: Set<string>;
 	/** The paired device behind this connection; undefined for the gateway's own token. */
 	readonly deviceId?: string;
@@ -46,6 +47,40 @@ export interface ClientConnection {
 	send(frame: ServerFrame): void;
 	/** Run when this client goes away, to drop what it subscribed to. */
 	onClose(listener: () => void): void;
+}
+
+export type ClientIdentity = Pick<
+	ClientConnection,
+	"id" | "name" | "userId" | "deviceId" | "via" | "loopback" | "localDesktop"
+>;
+
+/** Revocation must take effect even when a transport never completes its close handshake. */
+export function createConnection(identity: ClientIdentity, send: ClientConnection["send"]) {
+	const listeners = new Set<() => void>();
+	let closed = false;
+	const client: ClientConnection & { close(): void } = {
+		...identity,
+		attached: new Set(),
+		get closed() {
+			return closed;
+		},
+		send(frame) {
+			if (!closed) send(frame);
+		},
+		onClose(listener) {
+			if (closed) listener();
+			else listeners.add(listener);
+		},
+		close() {
+			if (closed) return;
+			closed = true;
+			client.attached.clear();
+			client.paged?.clear();
+			for (const listener of listeners) listener();
+			listeners.clear();
+		},
+	};
+	return client;
 }
 
 /** One client's byte pipe, whatever carries it: a WebSocket, or an encrypted relay tunnel. */
@@ -76,6 +111,8 @@ export interface GatewayServer {
 	/** Run a protocol session over a transport. */
 	accept(transport: Transport): void;
 	connections(): ClientConnection[];
+	/** A replacement execution owner has a new replay sequence. Disconnect all old consumers. */
+	reset(): void;
 	broadcastSessionEvent(envelope: SessionEventEnvelope, previous: SessionState): void;
 	broadcastGlobalEvent(event: GlobalEvent): void;
 	listen(): Promise<void>;
@@ -89,10 +126,12 @@ export function createGatewayServer(options: {
 	capabilities: string[];
 	desktopMethods: readonly MethodName[];
 	handle: RequestHandler;
+	ready?(): boolean;
+	connected?(client: ClientConnection): void;
 }): GatewayServer {
 	const { config, devices } = options;
-	const instanceId = randomUUID();
-	const clients = new Map<Transport, ClientConnection>();
+	let instanceId = randomUUID();
+	const clients = new Map<Transport, ReturnType<typeof createConnection>>();
 	const versions = new WeakMap<ClientConnection, string>();
 	const limiter = new AttemptLimiter();
 
@@ -114,7 +153,10 @@ export function createGatewayServer(options: {
 			return;
 		}
 		const path = new URL(request.url ?? "/", "http://gateway").pathname;
-		if (path === "/healthz") return json(response, 200, { ok: true, name: options.environment.name });
+		if (path === "/healthz") {
+			const ok = options.ready?.() ?? true;
+			return json(response, ok ? 200 : 503, { ok, name: options.environment.name });
+		}
 		if (path === "/pair") {
 			if (request.method === "OPTIONS") return json(response, 204, {});
 			if (request.method !== "POST") return json(response, 405, { error: "POST only" });
@@ -176,9 +218,8 @@ export function createGatewayServer(options: {
 	const sendFrame = (transport: Transport, frame: ServerFrame) => transport.send(JSON.stringify(frame));
 
 	function accept(transport: Transport) {
-		let client: ClientConnection | undefined;
+		let client: ReturnType<typeof createConnection> | undefined;
 		const helloTimer = setTimeout(() => transport.close(4401, "hello timeout"), 10_000);
-		const closeListeners: (() => void)[] = [];
 
 		transport.onMessage((text) => {
 			let frame: ClientFrame;
@@ -190,6 +231,7 @@ export function createGatewayServer(options: {
 			}
 			if (!client) {
 				clearTimeout(helloTimer);
+				if (options.ready && !options.ready()) return transport.close(1012, "execution restarting");
 				const refuse = (message: string) => {
 					sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message } });
 					transport.close(4401, "unauthorized");
@@ -218,22 +260,21 @@ export function createGatewayServer(options: {
 				const role = roleOf(user);
 				if (device) devices.touch(device.id);
 				const loopback = transport.via === "direct" && LOOPBACK.has(transport.remote.replace(/^::ffff:/, ""));
-				client = {
-					id: randomUUID(),
-					name: String(frame.clientName ?? "client"),
-					attached: new Set(),
-					...(device ? { deviceId: device.id } : {}),
-					userId: device ? devices.userOf(device) : OWNER_ID,
-					via: transport.via,
-					loopback,
-					localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
-					send: (pushed) => {
-						if (clients.has(transport)) sendFrame(transport, pushed);
+				client = createConnection(
+					{
+						id: randomUUID(),
+						name: String(frame.clientName ?? "client"),
+						...(device ? { deviceId: device.id } : {}),
+						userId: device ? devices.userOf(device) : OWNER_ID,
+						via: transport.via,
+						loopback,
+						localDesktop: !!(config.desktopPipe && role === "owner" && loopback && !device && transport.desktopOrigin),
 					},
-					onClose: (listener) => void closeListeners.push(listener),
-				};
+					(pushed) => sendFrame(transport, pushed),
+				);
 				clients.set(transport, client);
 				versions.set(client, accessVersion(user)!);
+				options.connected?.(client);
 				sendFrame(transport, {
 					kind: "welcome",
 					protocolVersion: PROTOCOL_VERSION,
@@ -324,7 +365,7 @@ export function createGatewayServer(options: {
 		transport.onClose(() => {
 			clearTimeout(helloTimer);
 			clients.delete(transport);
-			for (const listener of closeListeners.splice(0)) listener();
+			client?.close();
 		});
 	}
 
@@ -334,7 +375,7 @@ export function createGatewayServer(options: {
 			if (versions.get(client) !== accessVersion(user)) {
 				// Invalidate attachments, terminal sends and outstanding responses before reconnect.
 				clients.delete(transport);
-				client.attached.clear();
+				client.close();
 				transport.close(4001, "access changed");
 			} else sendFrame(transport, { kind: "global_event", event: { type: "users_changed" } });
 		}
@@ -344,6 +385,7 @@ export function createGatewayServer(options: {
 		for (const [transport, client] of clients) {
 			if (client.deviceId !== deviceId) continue;
 			clients.delete(transport);
+			client.close();
 			sendFrame(transport, { kind: "fatal", error: { code: "unauthorized", message: "This device was revoked." } });
 			transport.close(4401, "revoked");
 		}
@@ -353,6 +395,14 @@ export function createGatewayServer(options: {
 		http,
 		accept,
 		connections: () => [...clients.values()],
+		reset() {
+			instanceId = randomUUID();
+			for (const [transport, client] of clients) {
+				clients.delete(transport);
+				client.close();
+				transport.close(1012, "execution restarting");
+			}
+		},
 		broadcastSessionEvent(envelope, previous) {
 			let full: string | undefined;
 			let paged: string | undefined;
@@ -374,11 +424,26 @@ export function createGatewayServer(options: {
 				sendFrame(transport, { kind: "global_event", event });
 			}
 		},
-		listen: () => new Promise((resolve) => http.listen(config.port, config.host, resolve)),
+		listen: () =>
+			new Promise((resolve, reject) => {
+				http.once("error", reject);
+				http.listen(config.port, config.host, () => {
+					http.off("error", reject);
+					resolve();
+				});
+			}),
 		async close() {
-			for (const transport of clients.keys()) transport.close(1001, "gateway shutting down");
+			for (const [transport, client] of clients) {
+				clients.delete(transport);
+				client.close();
+				transport.close(1001, "gateway shutting down");
+			}
 			wss.close();
-			await new Promise((resolve) => http.close(resolve));
+			await new Promise<void>((resolve) => {
+				http.close(() => resolve());
+				// An unfinished HTTP request must not hold the writer lock during shutdown.
+				http.closeAllConnections();
+			});
 		},
 	};
 }

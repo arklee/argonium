@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildWeb, root, webDist } from "./build.mjs";
-import { experimental, profile } from "./features.ts";
+import { experimental, profile, withWorker } from "./features.ts";
 
 function verify(component, source, markers) {
 	for (const marker of markers) {
@@ -35,4 +35,7 @@ const bridge = readFileSync(join(desktop, "dist/web/host.js"), "utf8");
 verify("Desktop", bridge, ["skydive_pointer_commit", "RTCPeerConnection"]);
 const gateway = readFileSync(join(desktop, "src-tauri/runtime/gateway/gateway.mjs"), "utf8");
 verify("Gateway", gateway, ["browser.launch", "browser.stop", "skydive.offer", "chatgpt.com/realtime/sd"]);
+for (const marker of ["argonium.execution", "argonium.delivery"]) {
+	assert.equal(gateway.includes(marker), withWorker, `Gateway: unexpected presence or absence of ${marker}`);
+}
 console.log(`Verified ${profile} Web, desktop bridge and Gateway.`);

@@ -33,7 +33,7 @@ const denied = () => new RequestError("forbidden", "This shared conversation is 
 export function collaboration(
 	engine: Engine,
 	registry: SessionRegistry,
-	users: UserStore,
+	users: Pick<UserStore, "get" | "onChanged">,
 	connections: () => ClientConnection[],
 ) {
 	// Older clients preview before sharing but do not echo the branch id.

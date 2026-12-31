@@ -110,7 +110,7 @@ export interface SettingsStore {
 	rememberLevel(user: string, model: ModelRef, level: ThinkingLevel): void;
 	hasDefault(provider: string): boolean;
 	forgetProvider(provider: string): void;
-	forgetUser(user: string): void;
+	retainUsers(known: (id: string) => boolean): void;
 	readonly pi: PiSettings;
 	readonly argon: ArgonSettings;
 	readonly prompt: PromptSettings;
@@ -232,9 +232,13 @@ export function openSettings(config: GatewayConfig): SettingsStore {
 			}
 			save();
 		},
-		forgetUser(user) {
-			delete preferences[user];
-			save();
+		retainUsers(known) {
+			const removed = Object.keys(preferences).filter((id) => !known(id));
+			if (!removed.length) return;
+			const next = { ...preferences };
+			for (const id of removed) delete next[id];
+			save({ ...stored, preferences: next });
+			for (const id of removed) delete preferences[id];
 		},
 		get pi() {
 			return { ...piDefaults, ...stored.pi };

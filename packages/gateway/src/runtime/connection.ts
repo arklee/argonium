@@ -1,0 +1,119 @@
+import { createHost, defineFacet, type Link, type Reference, TellingLink } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { isAdmin } from "../access.ts";
+import { type GatewayConfig, log } from "../config.ts";
+import type { UserStore } from "../devices.ts";
+import { type ClientConnection, type ClientIdentity, RequestError, type RequestHandler } from "../server.ts";
+import { Delivery, Execution, GatewayHost, type Push, type Response, WorkerHost } from "./channel.ts";
+import type { ExecutionEndpoint, ExecutionInfo } from "./execution.ts";
+
+/** One gateway host per execution generation. Never rebind an old call to a replacement writer. */
+export function executionConnection(link: Link, users: UserStore, endpoint: ExecutionEndpoint, lost: () => void) {
+	const host = createHost({ address: GatewayHost(), principal: { kind: "gateway" }, onError: log });
+	const clients = new Map<string, ClientConnection>();
+	const registered = new WeakMap<ClientConnection, Promise<unknown>>();
+	let synchronized: Promise<unknown> | undefined;
+	let remote: Reference<typeof Execution> | undefined;
+	let active = true;
+	function fail(error: unknown) {
+		if (!active) return;
+		active = false;
+		route.suspend(WorkerHost());
+		log("Execution channel closed", error);
+		lost();
+	}
+	const facet = defineFacet((f) =>
+		f.serve(Delivery, () => ({
+			async deliver(json) {
+				if (!active) return null;
+				const message: Push = JSON.parse(json);
+				if ("global" in message) {
+					endpoint.broadcastGlobalEvent(message.global);
+					return null;
+				}
+				for (const id of message.recipients) {
+					const client = clients.get(id);
+					if (!client || (message.frame.kind === "session_event" && !isAdmin(users.get(client.userId)))) continue;
+					client.send(message.frame);
+				}
+				return null;
+			},
+		})),
+	);
+	let routed = false;
+	const route = host.route(
+		WorkerHost,
+		{
+			authorize: (principal) => principal.kind === "gateway",
+			resolve: async () => {
+				if (routed || !active) throw new Error("Execution generation ended");
+				routed = true;
+				return {
+					principal: { kind: "worker" },
+					trusted: true,
+					link: new TellingLink(link, {
+						linkLost: () => fail("heartbeat or protocol failure"),
+						linkClosed: () => fail("worker disconnected"),
+					}),
+				};
+			},
+		},
+		context,
+	);
+
+	const handle: RequestHandler = async (name, params, client) => {
+		// Wait only for identity changes. A pending prompt must never block its approval.
+		await registered.get(client);
+		await synchronized;
+		if (!active || !clients.has(client.id)) throw new Error("Execution unavailable");
+		const result: Response = JSON.parse(
+			await remote!.request({ connection: client.id, name, params: JSON.stringify(params) }, context),
+		);
+		if (result.ok) return result.value;
+		// The public server redacts untyped errors for members.
+		if (result.internal) throw new Error(result.error.message);
+		throw new RequestError(result.error.code, result.error.message);
+	};
+
+	return {
+		async start(config: GatewayConfig): Promise<ExecutionInfo> {
+			await host.load([{ name: "@argonium/gateway", facet }], context);
+			remote = await host.get(Execution, {}, context);
+			const providerEnv = { ...config.providerEnv };
+			delete providerEnv.ARGONIUM_TOKEN;
+			const info = await remote.initialize(
+				{
+					config: JSON.stringify({ ...config, providerEnv, token: "", relay: undefined }),
+					users: JSON.stringify(users.list()),
+				},
+				context,
+			);
+			return JSON.parse(info);
+		},
+		handle,
+		connected(client: ClientConnection) {
+			const { id, name, userId, deviceId, via, loopback, localDesktop } = client;
+			const identity: ClientIdentity = { id, name, userId, deviceId, via, loopback, localDesktop };
+			clients.set(id, client);
+			registered.set(client, remote!.connectClient(JSON.stringify(identity), context).catch(fail));
+			client.onClose(() => {
+				if (clients.delete(id) && active) void remote!.disconnectClient(id, context).catch(fail);
+			});
+		},
+		updateUsers() {
+			synchronized = remote!.updateUsers(JSON.stringify(users.list()), context).catch(fail);
+		},
+
+		async close() {
+			const graceful = active && remote;
+			active = false;
+			clients.clear();
+			try {
+				if (graceful) await graceful.shutdown(context);
+			} finally {
+				await host.close(context);
+				link.close();
+			}
+		},
+	};
+}

@@ -55,3 +55,14 @@ it("keeps the previous live proxy, settings and prompt revision on a failed writ
 	expect(store.prompt).toEqual(initial);
 	expect(openSettings(config).argon.proxy).toEqual(proxy);
 });
+
+it("reconciles orphaned model defaults after an interrupted member removal", () => {
+	const { config } = fixture();
+	const store = openSettings(config);
+	store.saveDefaults("owner", { defaultModel: { provider: "kept", id: "m" } });
+	store.saveDefaults("removed", { defaultModel: { provider: "unused", id: "m" } });
+	openSettings(config).retainUsers((id) => id === "owner");
+	const restored = openSettings(config);
+	expect(restored.hasDefault("kept")).toBe(true);
+	expect(restored.hasDefault("unused")).toBe(false);
+});
