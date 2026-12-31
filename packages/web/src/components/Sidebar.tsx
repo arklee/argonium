@@ -973,7 +973,7 @@ export function Sidebar() {
 
 					<div className="flex items-center gap-2 border-t border-sidebar-border/60 px-3 py-2.5 text-xs text-muted-foreground">
 						<EnvironmentSwitcher />
-						{openSkydive && (
+						{__ARGONIUM_EXPERIMENTAL__ && openSkydive && (
 							<Button
 								variant="ghost"
 								size="icon-sm"

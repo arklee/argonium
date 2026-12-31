@@ -2,6 +2,14 @@
 
 [GitHub Actions 工作流](../.github/workflows/release.yml)统一构建 Tauri 完整版、纯客户端和两个 Gateway 归档。所有打包任务只读仓库，仅发布任务有写入 Release 的权限。
 
+## 构建配置
+
+默认构建 Stable，保留普通网页、外部链接、听写和实时语音。专用 Chrome、Skydive 和原生指针操作仅在实验版启用。手机原型独立开发，不进入这些安装包。
+
+本地用 `ARGONIUM_EXPERIMENTAL=1 bun run desktop` 体验实验版。单独构建 Web、Gateway、Client 或运行配套冒烟测试时，同样在命令前加 `ARGONIUM_EXPERIMENTAL=1`。切换配置后重新构建 Web，`--skip-web` 会拒绝复用另一种配置的产物。已打包的版本不读取此开关。
+
+Actions 默认验证正式版产物。只有手动运行时勾选 **experimental** 才构建实验包并执行 Skydive 媒体回环测试。实验包不签名、不公证，也不发布。版本标签始终使用 Stable。
+
 ## 触发方式
 
 - 提交到 `main` 或发起拉取请求时运行代码检查、类型检查、测试、Web 构建和 Gateway 集成测试。
@@ -22,7 +30,7 @@ Desktop 带本地网关和搜索工具，Client 只连接已有网关。Gateway 
 
 ## macOS 签名和公证
 
-在 `main` 上手动运行打包，或构建 `v*` 标签时，[签名脚本](../scripts/sign-macos.sh)使用 Developer ID Application 证书，依次签名 Desktop 内的 rg、fd、Bun 和外层 App。Client 只签名 App。两个版本分别重建并签名 DMG，提交 Apple 公证，把票据附到 DMG 并通过 Gatekeeper 检查。后续启动测试使用签名后的 App。缺少凭据或验证失败会中止发布。其他分支的测试包和独立 Gateway 归档不走这套签名流程。
+在 `main` 上手动运行正式版打包，或构建 `v*` 标签时，[签名脚本](../scripts/sign-macos.sh)使用 Developer ID Application 证书，依次签名 Desktop 内的 rg、fd、Bun 和外层 App。Client 只签名 App。两个版本分别重建并签名 DMG，提交 Apple 公证，把票据附到 DMG 并通过 Gatekeeper 检查。后续启动测试使用签名后的 App。缺少凭据或验证失败会中止发布。其他分支的测试包和独立 Gateway 归档不走这套签名流程。
 
 GitHub Actions 仓库 Secrets 沿用 Argon 的名称。证书续期或密钥轮换时，需分别更新两个仓库。
 

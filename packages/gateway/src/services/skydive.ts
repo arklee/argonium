@@ -75,7 +75,7 @@ export function skydiveHandlers(services: AiServices, request = requestJson, pla
 				: readOnly
 					? "Read-only screen sharing. Wait for typed or spoken questions. Answer in the user's language using computer.label text only. Do not attempt desktop actions."
 					: undefined;
-			const t = await services.liveTarget(source, "skydive").catch(() => {
+			const t = await services.liveTarget(source, { requireCodex: true }).catch(() => {
 				throw new RequestError("unauthorized", "Could not resolve the selected ChatGPT / Codex account.");
 			});
 			// AiServices overwrites configured account headers with the active API token's claim.

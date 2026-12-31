@@ -350,12 +350,12 @@ export class AiServices {
 								(!p.config?.baseUrl || /^https:\/\/api\.openai\.com\/v1\/?$/.test(p.config.baseUrl)))))),
 		);
 	}
-	async liveTarget(source: string, purpose: "voice" | "skydive" = "voice") {
+	async liveTarget(source: string, options?: { requireCodex: boolean }) {
 		const revision = this.models.revision;
 		const route = (await this.liveRoutes()).find((r) => r.id === source);
 		if (!route || revision !== this.models.revision) return fail("Choose a connected live voice provider.");
 		// getAuth may refresh credentials. Never do that for an unrelated Skydive source.
-		if (purpose === "skydive" && !route.codexOAuth) return fail("Select a signed-in ChatGPT / Codex account.");
+		if (options?.requireCodex && !route.codexOAuth) return fail("Select a signed-in ChatGPT / Codex account.");
 		return this.resolveTarget("voice", route, revision);
 	}
 	async target(kind: AiServiceKind, current?: ModelChoice, check = false): Promise<Target> {

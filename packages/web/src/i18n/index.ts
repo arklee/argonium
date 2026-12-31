@@ -9,9 +9,12 @@ const resources = { en: { translation: en }, "zh-CN": { translation: zhCN } };
 export type Language = keyof typeof resources;
 export type LanguagePreference = Language | "system";
 
+// Type-check both profiles, including the keys only present in experimental builds.
+type FullCatalog<T> = T extends object ? { [K in keyof T]-?: FullCatalog<T[K]> } : T;
+
 declare module "i18next" {
 	interface CustomTypeOptions {
-		resources: (typeof resources)["en"];
+		resources: FullCatalog<(typeof resources)["en"]>;
 		strictKeyChecks: true;
 	}
 }

@@ -5,13 +5,12 @@ import { homedir, hostname, platform } from "node:os";
 import type { EnvironmentInfo, Notice, SessionEventEnvelope } from "@argonium/shared";
 import { version as gatewayVersion } from "../package.json";
 import { AuthFlows } from "./auth.ts";
-import { createBrowser } from "./browser.ts";
 import { type GatewayConfig, log } from "./config.ts";
 import { DeviceStore } from "./devices.ts";
 import { openEngine } from "./engine.ts";
 import { defaultChatRoot } from "./folderless.ts";
 import { magpieCapabilities } from "./magpie/handlers.ts";
-import { CAPABILITIES, createHandler, DESKTOP_METHODS } from "./methods.ts";
+import { CAPABILITIES, createHandler } from "./methods.ts";
 import { connectRelay } from "./relay.ts";
 import { createGatewayServer, type GatewayServer } from "./server.ts";
 import { SessionRegistry, sessionPathOf } from "./sessions.ts";
@@ -143,20 +142,23 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 		},
 	});
 
-	const browser = config.desktopPipe ? createBrowser(config.home) : undefined;
+	const desktop =
+		process.env.ARGONIUM_EXPERIMENTAL === "1" && config.desktopPipe
+			? (await import("./desktop-automation.ts")).createAutomation(config.home, engine.services)
+			: undefined;
 	server = createGatewayServer({
 		config,
 		devices,
 		environment,
 		capabilities: [...CAPABILITIES, ...workspace.capabilities, ...(engine.models.magpie ? magpieCapabilities : [])],
-		desktopMethods: DESKTOP_METHODS,
+		desktopMethods: desktop?.methods ?? [],
 		handle: createHandler({
 			config,
 			engine,
 			registry,
 			devices,
 			auth,
-			browser,
+			desktop: desktop?.handlers,
 			workspace: workspace.handlers,
 			connections: () => server?.connections() ?? [],
 			broadcast: (event) => server?.broadcastGlobalEvent(event),
@@ -188,7 +190,7 @@ export async function startGateway(config: GatewayConfig): Promise<Gateway> {
 			if (listTimer) clearTimeout(listTimer);
 			relay?.close();
 			auth.dispose();
-			await Promise.all([running.close(), browser?.dispose()]);
+			await Promise.all([running.close(), desktop?.dispose()]);
 			await workspace.dispose();
 			await registry.flush();
 			await engine.close();

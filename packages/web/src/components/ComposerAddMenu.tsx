@@ -23,6 +23,9 @@ import { shortcutLabels } from "@/lib/shortcuts";
 import { useSlot } from "@/slots/hooks";
 import { useApp } from "@/stores/app";
 
+// The hook selection is fixed for the lifetime of this build.
+const useOptionalBrowser = __ARGONIUM_EXPERIMENTAL__ ? useBrowserControls : () => undefined;
+
 export interface ComposerAddMenuProps {
 	session: SessionState;
 	onAttachFiles: () => void;
@@ -68,19 +71,20 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 	const hasSkills = useApp(
 		(s) => s.connection?.status === "connected" && s.connection.capabilities.includes("sessions.skills"),
 	);
-	const browser = useBrowserControls();
+	const browser = useOptionalBrowser();
 	const pluginRows = useSlot("composer.menu", "session", session.sessionId);
 	const host = useMemo<ComposerMenuHost>(() => ({ insertCommand: onInsertCommand }), [onInsertCommand]);
 
 	const enabledSkills = (session.skills ?? []).filter((skill) => skill.enabled);
 	const showSkills = hasSkills && enabledSkills.length > 0;
-	const showBrowser = browserConnected(browser.status) || browserAvailable(browser.status);
+	const showBrowser =
+		__ARGONIUM_EXPERIMENTAL__ && browser && (browserConnected(browser.status) || browserAvailable(browser.status));
 
 	return (
 		<DropdownMenu
 			modal={false}
 			onOpenChange={(open) => {
-				if (open) void browser.refresh?.();
+				if (open) void browser?.refresh?.();
 			}}
 		>
 			<DropdownMenuTrigger asChild>
@@ -151,7 +155,7 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 							</DropdownMenuGroup>
 						</>
 					)}
-					{showBrowser && (
+					{__ARGONIUM_EXPERIMENTAL__ && showBrowser && (
 						<>
 							<DropdownMenuSeparator />
 							<DropdownMenuGroup>
@@ -161,7 +165,7 @@ export function ComposerAddMenu({ session, onAttachFiles, onInsertCommand, onFoc
 					)}
 				</ComposerMenuContext.Provider>
 			</DropdownMenuContent>
-			{browser.dialog}
+			{browser?.dialog}
 		</DropdownMenu>
 	);
 }

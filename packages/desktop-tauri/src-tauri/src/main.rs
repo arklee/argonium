@@ -5,7 +5,7 @@ mod gateway;
 #[cfg(target_os = "linux")]
 mod linux;
 mod overlays;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "experimental", target_os = "macos"))]
 mod pointer;
 #[cfg(feature = "bundled-gateway")]
 mod tray;
@@ -58,7 +58,7 @@ async fn bootstrap(
     active: Option<String>,
 ) -> Result<Value, String> {
     require_main(&window)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "experimental", target_os = "macos"))]
     pointer::invalidate();
     let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -182,7 +182,13 @@ fn smoke_result(app: AppHandle, result: Value) {
         println!("ARGONIUM_SMOKE {result}");
         let expected_local =
             cfg!(feature = "bundled-gateway") && env::var_os("ARGONIUM_OPEN_FRAGMENT").is_none();
+        let automation = cfg!(feature = "experimental") && result["managed"] == true;
+        let skydive = automation && cfg!(any(target_os = "macos", windows));
         let ok = result["local"] == expected_local
+            && result["managedBrowser"] == automation
+            && result["skydiveOffer"] == skydive
+            && result["skydiveLauncher"] == skydive
+            && result["skydivePointer"] == (skydive && cfg!(target_os = "macos"))
             && result["denied"] == !expected_local
             && result["rendered"] == true
             && result["nativeBackdrop"] == false
@@ -266,6 +272,7 @@ fn require_local(window: &WebviewWindow) -> Result<(), String> {
 }
 
 // Local paths may belong to another local gateway. Desktop automation may not.
+#[cfg(feature = "experimental")]
 fn require_managed(window: &WebviewWindow) -> Result<(), String> {
     require_local(window)?;
     let host = window.state::<Host>();
@@ -416,7 +423,7 @@ fn setup(app: &mut tauri::App, smoke: bool) -> Result<(), Box<dyn std::error::Er
         .on_navigation(trusted)
         .on_page_load(|window, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                #[cfg(target_os = "macos")]
+                #[cfg(all(feature = "experimental", target_os = "macos"))]
                 pointer::invalidate();
                 overlays::close_all(window.app_handle());
             }
@@ -572,11 +579,11 @@ fn main() {
             downloads::save_file,
             notify,
             focus_main,
-            #[cfg(target_os = "macos")]
+            #[cfg(all(feature = "experimental", target_os = "macos"))]
             pointer::skydive_pointer,
-            #[cfg(target_os = "macos")]
+            #[cfg(all(feature = "experimental", target_os = "macos"))]
             pointer::skydive_pointer_commit,
-            #[cfg(target_os = "macos")]
+            #[cfg(all(feature = "experimental", target_os = "macos"))]
             pointer::skydive_pointer_cancel,
             overlays::overlay_area,
             overlays::overlay_bounds,
@@ -601,7 +608,7 @@ fn main() {
                 overlays::close_all(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                #[cfg(target_os = "macos")]
+                #[cfg(all(feature = "experimental", target_os = "macos"))]
                 pointer::invalidate();
                 let host = window.state::<Host>();
                 let keep = host.gateway.try_lock().map_or_else(

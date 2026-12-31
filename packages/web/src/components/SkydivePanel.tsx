@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { hostFeatures } from "@/lib/host-features";
+import { automationFeatures } from "@/lib/host-features";
 import {
 	runSkydive,
 	type ScreenSession,
@@ -47,7 +47,7 @@ function SkydiveControls({ accounts }: { accounts: AiServiceChoice[] }) {
 	const [report, setReport] = useState(lastShareReport);
 	const [marks, setMarks] = useState<Mark[]>([]);
 	const [popup, setPopup] = useState<Window>();
-	const { overlays, pointer } = hostFeatures(getClient().connection);
+	const { overlays, pointer } = automationFeatures(getClient().connection);
 	const capture = typeof globalThis.navigator?.mediaDevices?.getDisplayMedia === "function";
 	const source = accounts.find((a) => a.id === selected)?.id;
 	const [phase, setPhase] = useState<SkydivePhase>();
@@ -95,7 +95,7 @@ function SkydiveControls({ accounts }: { accounts: AiServiceChoice[] }) {
 		let reported = false;
 		let layer: DesktopOverlayWindow | undefined;
 		async function overlay(aspect: number) {
-			if (c.signal.aborted || !hostFeatures(getClient().connection).skydive) return false;
+			if (c.signal.aborted || !automationFeatures(getClient().connection).skydive) return false;
 			try {
 				layer = overlays?.open();
 				if (!layer?.showAnnotations) return false;

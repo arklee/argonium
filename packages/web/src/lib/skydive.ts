@@ -1,5 +1,5 @@
 import type { AgentClient } from "@argonium/shared";
-import { hostFeatures } from "./host-features";
+import { automationFeatures } from "./host-features";
 import { annotation, type Frame, type Mark, pointerRequest, readyCommands, updateMarks } from "./skydive-commands";
 import { audioHealth, type SkydiveMicState, skydiveMic } from "./skydive-mic";
 import { type VideoHealth, videoMonitor } from "./skydive-video";
@@ -99,7 +99,7 @@ export async function runSkydive(
 	signal.throwIfAborted();
 	const connection = client.connection;
 	if (connection.status !== "connected") return "network";
-	const features = hostFeatures(connection);
+	const features = automationFeatures(connection);
 	if (!features.skydive) return "unsupported";
 	if (typeof RTCPeerConnection !== "function") return "unsupported";
 	if (screen && !screen.testCard && !globalThis.navigator?.mediaDevices?.getDisplayMedia) return "noDisplay";
@@ -156,7 +156,7 @@ export async function runSkydive(
 		finish(actual === "unknown" ? "unknownSurface" : "wrongSurface");
 		return false;
 	}
-	const authorized = () => client.connection === connection && hostFeatures(connection).skydive;
+	const authorized = () => client.connection === connection && automationFeatures(connection).skydive;
 	let armed = false;
 	let approving = false;
 	let queued = 0;

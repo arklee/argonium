@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 import { staging } from "../../scripts/build.mjs";
+import { experimental } from "../../scripts/features.ts";
 
 const mac = process.env.CARGO_TARGET_DIR
 	? join(process.env.CARGO_TARGET_DIR, "release/bundle/macos")
@@ -65,11 +66,13 @@ function check(binary, fragment, managed = false) {
 	assert.equal(result.local, !fragment);
 	assert.equal(result.edition, binary.endsWith("argonium-client") ? "client" : "desktop");
 	assert.equal(result.managed, managed);
-	assert.equal(result.skydiveOffer, managed);
-	assert.equal(result.skydiveLauncher, managed);
-	assert.equal(result.skydivePanel, managed);
-	assert.equal(result.skydivePointer, managed);
-	if (managed) assert.equal(result.mediaLoopback, "ok");
+	const automation = experimental && managed;
+	assert.equal(result.managedBrowser, automation);
+	assert.equal(result.skydiveOffer, automation);
+	assert.equal(result.skydiveLauncher, automation);
+	assert.equal(result.skydivePanel, automation);
+	assert.equal(result.skydivePointer, automation);
+	assert.equal(result.mediaLoopback, automation ? "ok" : undefined);
 	console.log(binary.split("/").at(-1), result);
 }
 let gateway;

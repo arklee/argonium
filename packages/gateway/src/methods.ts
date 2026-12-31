@@ -16,7 +16,6 @@ import { isKnownThinkingLevel } from "@argonium/shared";
 import { accessTo, isAdmin, roleOf } from "./access.ts";
 import { agentInfo, agentsDirOf, DEFAULT_MAX_TURNS, deleteAgent, exportBuiltins, saveAgent } from "./agents.ts";
 import type { AuthFlows } from "./auth.ts";
-import { browserHandlers, type createBrowser } from "./browser.ts";
 import { collaboration } from "./collaboration.ts";
 import type { GatewayConfig } from "./config.ts";
 import { type DeviceStore, OWNER_ID, validAccess } from "./devices.ts";
@@ -28,7 +27,6 @@ import { promptChange } from "./prompt.ts";
 import { proxyStatus, validateProxy } from "./proxy.ts";
 import { type ClientConnection, RequestError, type RequestHandler } from "./server.ts";
 import { liveHandlers } from "./services/live.ts";
-import { skydiveHandlers, skydivePlatform } from "./services/skydive.ts";
 import { audioHandlers } from "./services/voice.ts";
 import { type LoadedSession, SessionNotFound, type SessionRegistry, sessionIdOfPath } from "./sessions.ts";
 import { clientSettings, settingsChange } from "./settings.ts";
@@ -38,10 +36,6 @@ import { GOAL } from "./workflow-state.ts";
 export type Handlers = {
 	[M in MethodName]?: (params: MethodParams<M>, client: ClientConnection) => Promise<MethodResult<M>> | MethodResult<M>;
 };
-
-/** Advertised and callable only on the Desktop's direct connection to its own gateway. */
-export const DESKTOP_METHODS: MethodName[] = ["browser.status", "browser.launch", "browser.stop"];
-if (skydivePlatform) DESKTOP_METHODS.push("skydive.offer");
 
 /** Optional protocol features this gateway has. Everything else the clients hide or degrade. */
 export const CAPABILITIES: string[] = [
@@ -110,7 +104,7 @@ export function createHandler(options: {
 	registry: SessionRegistry;
 	devices: DeviceStore;
 	auth: AuthFlows;
-	browser?: ReturnType<typeof createBrowser>;
+	desktop?: Handlers;
 	/** Files, git, uploads and terminals (workspace/). */
 	workspace: Handlers;
 	connections: () => ClientConnection[];
@@ -224,8 +218,7 @@ export function createHandler(options: {
 		...sharing,
 		...audioHandlers(engine.services),
 		...liveHandlers(engine.services),
-		...(config.desktopPipe && options.browser ? browserHandlers(options.browser) : {}),
-		...(config.desktopPipe && skydivePlatform ? skydiveHandlers(engine.services) : {}),
+		...options.desktop,
 		...magpieHandlers(engine.models.magpie, auth, broadcast),
 		"aiServices.imageModels": async ({ source }) => ({ models: await engine.services.imageModels(source) }),
 		"aiServices.list": async () => ({ services: await engine.services.list() }),

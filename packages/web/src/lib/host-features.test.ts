@@ -1,6 +1,6 @@
 import type { ArgonDesktopBridge, ConnectionState, EnvironmentInfo } from "@argonium/shared";
 import { expect, it, vi } from "vitest";
-import { hostFeatures } from "./host-features";
+import { automationFeatures } from "./host-features";
 
 const connection: ConnectionState = {
 	status: "connected",
@@ -22,7 +22,7 @@ function shell(edition: "desktop" | "client", local: boolean, managed: boolean):
 }
 
 it("a welcome frame cannot turn a browser into Desktop", () => {
-	const features = hostFeatures(connection);
+	const features = automationFeatures(connection);
 	expect(features.edition).toBe("web");
 	expect(features.files).toBeUndefined();
 	expect(features.skydive).toBe(false);
@@ -39,7 +39,7 @@ it.each([
 	"checks %s local=%s managed=%s separately from shell features",
 	(edition, local, managed, paths, automation) => {
 		const host = shell(edition, local, managed);
-		const features = hostFeatures(connection, host);
+		const features = automationFeatures(connection, host);
 		expect(features.overlays).toBe(host.overlays);
 		expect(features.saveFile).toBe(host.saveFile);
 		expect(!!features.files?.openPath).toBe(paths);
@@ -50,10 +50,10 @@ it.each([
 
 it("requires the current gateway capability and keeps pointer support optional", () => {
 	const host = shell("desktop", true, true);
-	expect(hostFeatures(undefined, host).skydive).toBe(false);
-	expect(hostFeatures({ status: "connecting", attempt: 1 }, host).skydive).toBe(false);
-	expect(hostFeatures({ ...connection, capabilities: [] }, host).pointer).toBeUndefined();
-	const guide = hostFeatures(connection, { ...host, skydivePointer: undefined });
+	expect(automationFeatures(undefined, host).skydive).toBe(false);
+	expect(automationFeatures({ status: "connecting", attempt: 1 }, host).skydive).toBe(false);
+	expect(automationFeatures({ ...connection, capabilities: [] }, host).pointer).toBeUndefined();
+	const guide = automationFeatures(connection, { ...host, skydivePointer: undefined });
 	expect(guide.skydive).toBe(true);
 	expect(guide.pointer).toBeUndefined();
 });

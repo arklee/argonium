@@ -46,7 +46,7 @@ export function AiServicesSection() {
 			{(live || openSkydive) && (
 				<Group title={t("settings.aiServices.interactive")}>
 					{live && <VoiceSettings configureVoice={configureVoice} />}
-					{openSkydive && (
+					{__ARGONIUM_EXPERIMENTAL__ && openSkydive && (
 						<Row label={t("skydive.title")} description={t("skydive.hint")}>
 							<Button
 								type="button"

@@ -112,10 +112,12 @@ const overlays: DesktopOverlaysBridge = {
 		if (!popup) return;
 		return {
 			popup,
-			showAnnotations: async (aspect) => {
-				if (!isManaged()) throw new Error("Desktop-managed gateway required");
-				await invoke("overlay_bounds", { id, aspect });
-			},
+			showAnnotations: __ARGONIUM_EXPERIMENTAL__
+				? async (aspect) => {
+						if (!isManaged()) throw new Error("Desktop-managed gateway required");
+						await invoke("overlay_bounds", { id, aspect });
+					}
+				: undefined,
 			setBounds: (monitor, bounds) => invoke("overlay_bounds", { id, monitor, bounds }),
 			passThrough: (hits) => invoke("overlay_pass_through", { id, hits }),
 			close: () => invoke("overlay_close", { id }),
@@ -129,7 +131,7 @@ window.argonDesktop = {
 	edition: boot.edition,
 	managed: !!boot.managed,
 	skydivePointer:
-		boot.chrome === "darwin" && boot.managed
+		__ARGONIUM_EXPERIMENTAL__ && boot.chrome === "darwin" && boot.managed
 			? {
 					async approve(request) {
 						if (!isManaged()) throw new Error("Desktop-managed gateway required");

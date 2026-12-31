@@ -190,6 +190,11 @@ pub fn overlay_bounds(
     aspect: Option<f64>,
 ) -> Result<(), String> {
     let view = target(&window, &id)?;
+    #[cfg(not(feature = "experimental"))]
+    if aspect.is_some() {
+        return Err("Unsupported overlay bounds".into());
+    }
+    #[cfg(feature = "experimental")]
     if let Some(aspect) = aspect {
         super::require_managed(&window)?;
         // A capture track does not identify a Tauri monitor. Never guess which

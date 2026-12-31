@@ -38,6 +38,7 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 	}
 	let connected = false;
 	let skydiveOffer = false;
+	let managedBrowser = false;
 	window.WebSocket = class extends WebSocket {
 		constructor(...args: ConstructorParameters<typeof WebSocket>) {
 			super(...args);
@@ -47,6 +48,7 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 					if (welcome.kind !== "welcome") return;
 					connected = true;
 					skydiveOffer = welcome.capabilities.includes("skydive.offer");
+					managedBrowser = welcome.capabilities.some((name: string) => name.startsWith("browser."));
 				}
 			});
 		}
@@ -120,7 +122,7 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 		const local = host.isLocalGateway?.();
 		// Only open the account picker. Never start a session or ask for device permissions.
 		const launcher = document.querySelector<HTMLButtonElement>("[data-skydive-launcher]");
-		if (launcher && skydiveOffer) {
+		if (__ARGONIUM_EXPERIMENTAL__ && launcher && skydiveOffer) {
 			launcher.click();
 			while (!document.querySelector("[data-skydive-panel]") && performance.now() < deadline) {
 				await new Promise((resolve) => setTimeout(resolve, 100));
@@ -150,12 +152,16 @@ export async function startSmoke(host: ArgonDesktopBridge, expectConnection: boo
 				connected,
 				edition: host.edition,
 				managed: host.managed,
+				managedBrowser,
 				skydiveOffer,
 				skydiveLauncher: !!launcher,
 				skydivePanel: !!document.querySelector("[data-skydive-panel]"),
 				skydivePointer: !!host.skydivePointer,
 				screenCapture: typeof navigator.mediaDevices?.getDisplayMedia === "function",
-				mediaLoopback: host.managed && chrome === "darwin" ? await smokeMedia().catch((e) => String(e)) : undefined,
+				mediaLoopback:
+					__ARGONIUM_EXPERIMENTAL__ && host.managed && chrome === "darwin"
+						? await smokeMedia().catch((e) => String(e))
+						: undefined,
 				chrome,
 				controls,
 				saveDialog,

@@ -8,6 +8,7 @@ import { buildWeb, staging } from "../../scripts/build.mjs";
 import { bundleGateway } from "../../scripts/bundle-gateway.mjs";
 import { installBun, installSearchTools } from "../../scripts/desktop-bun.mjs";
 import { devEnv } from "../../scripts/dev-env.mjs";
+import { experimental, featureDefines } from "../../scripts/features.ts";
 
 const here = import.meta.dirname;
 const root = resolve(here, "../..");
@@ -44,10 +45,19 @@ const html = readFileSync(index, "utf8");
 const entry = html.match(/<script type="module"[^>]* src="(\/assets\/[^"]+\.js)"><\/script>/);
 if (!entry) throw new Error("Could not locate the Vite entry module");
 writeFileSync(index, html.replace(entry[0], `<script type="module" src="/host.js" data-entry="${entry[1]}"></script>`));
-buildSync({ entryPoints: [join(here, "host.ts")], bundle: true, format: "esm", outfile: join(web, "host.js") });
+buildSync({
+	entryPoints: [join(here, "host.ts")],
+	bundle: true,
+	define: featureDefines,
+	minifySyntax: true,
+	format: "esm",
+	outfile: join(web, "host.js"),
+});
 
 const config = `src-tauri/${variant}.json`;
-const features = full ? ["--features", aot ? "aot-gateway" : "bundled-gateway"] : [];
+const enabled = full ? [aot ? "aot-gateway" : "bundled-gateway"] : [];
+if (experimental) enabled.push("experimental");
+const features = enabled.length ? ["--features", enabled.join(",")] : [];
 if (args.includes("--prepare")) process.exit(0);
 if (args.includes("--package")) {
 	const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");

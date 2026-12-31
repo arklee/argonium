@@ -35,6 +35,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Registry"], optional
 
 [features]
 default = ["custom-protocol"]
+experimental = []
 bundled-gateway = ["tauri/tray-icon", "dep:windows-sys"]
 aot-gateway = ["bundled-gateway"]
 custom-protocol = ["tauri/custom-protocol"]

@@ -161,7 +161,9 @@ const SECTION_KEYWORDS: Readonly<Record<string, string>> = {
 	appearance: "language theme dark light font color scheme 主题 深色 浅色 字体 配色 语言",
 	conversation: "tool detail compact description predictions 工具 详略 对话 说明 预测 补全",
 	accounts: "provider openai anthropic google api key oauth base url 供应商 兼容接口 账号 密钥 登录 模型",
-	aiServices: "search voice dictation image tts live skydive 联网搜索 语音 听写 图像生成 屏幕",
+	aiServices:
+		"search voice dictation image tts live 联网搜索 语音 听写 图像生成" +
+		(__ARGONIUM_EXPERIMENTAL__ ? " skydive 屏幕" : ""),
 	plugins: "plugin marketplace account checkin 插件 商店 账号 登录 签到",
 	prompt: "system prompt preamble rules addendum additional instructions 系统提示词 角色 通用规则 附加指令",
 	permissions: "permission sandbox rule allow deny 权限 沙箱 规则",
@@ -734,7 +736,7 @@ function GeneralDefaults() {
 				<FolderlessRootRow />
 			</Group>
 			{(has("network.proxy") || (!capabilities && proxyDraft)) && <NetworkSettings />}
-			{(has("browser.launch") || has("browser.modes")) && <BrowserSettingsGroup />}
+			{__ARGONIUM_EXPERIMENTAL__ && (has("browser.launch") || has("browser.modes")) && <BrowserSettingsGroup />}
 			<SearchToolsSection />
 		</>
 	);

@@ -87,7 +87,7 @@ export function createBrowserStore(connection?: ConnectionState) {
 
 type BrowserStore = ReturnType<typeof createBrowserStore>;
 const browsers = new WeakMap<ConnectionState, BrowserStore>();
-const disabled = createBrowserStore();
+const disabled = /* @__PURE__ */ createBrowserStore();
 
 export function useBrowserControls() {
 	const { t } = useTranslation();

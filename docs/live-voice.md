@@ -22,6 +22,8 @@
 
 ## Skydive 桌面助手（实验性）
 
+此功能只随[实验版构建](release.md#构建配置)提供。
+
 仅限 macOS 或 Windows **完整版 Desktop 连接自己启动的本机网关**。点击侧栏底部设置按钮旁的「Skydive 桌面助手」，或从「设置 → AI 服务 → Skydive 桌面助手 → 打开助手」进入同一个面板。不需要先打开项目或开发会话。选择已登录的 ChatGPT / Codex 账户，登录不代表具备 [Skydive 使用资格](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。独立 Gateway、Client、浏览器、手机、配对设备和远程连接均不提供此功能。若本机已有独立 Gateway 占用端口，Desktop 复用它时也不提供此功能。
 
 - **测试连接**：只协商 WebRTC 音视频编码和数据通道，不采集画面。收到对应的 `session.created` 才算成功，随后自动断开。

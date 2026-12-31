@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AddProjectDialog } from "@/components/AddProjectDialog";
 import { AdminSetup } from "@/components/AdminSetup";
@@ -11,7 +11,7 @@ import { MemberWorkspace } from "@/components/MemberWorkspace";
 import { Onboarding } from "@/components/Onboarding";
 import { RenderBoundary } from "@/components/RenderBoundary";
 import { Sidebar, SidebarToggle } from "@/components/Sidebar";
-import { SkydiveHost } from "@/components/SkydiveHost";
+import { SkydiveHost as ExperimentalHost } from "@/components/SkydiveHost";
 import { StatusBanner } from "@/components/StatusBanner";
 import { SettingsDialog } from "@/components/settings/SettingsHost";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,8 @@ import { useBuiltinSlots } from "@/slots/builtin-gui";
 import { useActiveSession, useApp } from "@/stores/app";
 import { useSidebar } from "@/stores/sidebar";
 import { useUsers } from "@/stores/users";
+
+const SkydiveHost = __ARGONIUM_EXPERIMENTAL__ ? ExperimentalHost : Fragment;
 
 export function App() {
 	const theme = useResolvedTheme();

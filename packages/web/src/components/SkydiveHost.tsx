@@ -4,18 +4,21 @@ import { useTranslation } from "react-i18next";
 import { lazyFeature } from "@/components/lazyFeature";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { hostFeatures } from "@/lib/host-features";
+import { automationFeatures } from "@/lib/host-features";
 import { useApp } from "@/stores/app";
 
-const Panel = lazyFeature(() => import("./SkydivePanel").then((m) => m.SkydivePanel));
-const Launcher = createContext<(() => void) | undefined>(undefined);
-export const useOpenSkydive = () => useContext(Launcher);
+const Panel = /* @__PURE__ */ lazyFeature(() => import("./SkydivePanel").then((m) => m.SkydivePanel));
+const Launcher = /* @__PURE__ */ createContext<(() => void) | undefined>(undefined);
+function useLauncher() {
+	return useContext(Launcher);
+}
+export const useOpenSkydive = __ARGONIUM_EXPERIMENTAL__ ? useLauncher : () => undefined;
 
 /** One capture owner per Desktop window, independent of settings and the active chat. */
 export function SkydiveHost({ children }: { children: ReactNode }) {
 	const { t } = useTranslation(undefined, { keyPrefix: "skydive" });
 	const connection = useApp((s) => s.connection);
-	const available = hostFeatures(connection).skydive;
+	const available = automationFeatures(connection).skydive;
 	const [open, setOpen] = useState(false);
 	const launch = useCallback(() => setOpen(true), []);
 	useEffect(() => {
